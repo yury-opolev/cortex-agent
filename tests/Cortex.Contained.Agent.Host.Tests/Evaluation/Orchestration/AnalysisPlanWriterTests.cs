@@ -33,6 +33,43 @@ public sealed class AnalysisPlanWriterTests
     }
 
     [Fact]
+    public void RerankBase_SelectedIsHybrid_KeepsTheSelected()
+    {
+        var report = new AblationReport(
+            [],
+            [Summary("keyword-plain", 1), Summary("hybrid-rrf60", 0.95), Summary("hybrid-rrf20", 0.95)],
+            [Compare("hybrid-rrf60", 0.05, 0.06), Compare("hybrid-rrf20", 0.01, 0.02)]);
+
+        Assert.Equal("hybrid-rrf20", ConfigSelector.RerankBase(report, "keyword-plain", "hybrid-rrf20", ["hybrid-rrf60", "hybrid-rrf20"]));
+    }
+
+    [Fact]
+    public void RerankBase_SelectedIsKeywordOnly_BestQualifyingHybridOnDev()
+    {
+        var report = new AblationReport(
+            [],
+            [Summary("keyword-plain", 1), Summary("keyword-stemmed", 1), Summary("hybrid-rrf60", 0.95), Summary("hybrid-rrf20", 0.95), Summary("hybrid-poorly-judged", 0.5)],
+            [Compare("keyword-stemmed", 0.2, 0.3), Compare("hybrid-rrf60", 0.01, 0.05), Compare("hybrid-rrf20", 0.03, 0.04), Compare("hybrid-poorly-judged", 0.5, 0.6)]);
+
+        Assert.Equal("hybrid-rrf20", ConfigSelector.RerankBase(report, "keyword-plain", "keyword-stemmed", ["hybrid-rrf60", "hybrid-rrf20", "hybrid-poorly-judged"]));
+        Assert.Null(ConfigSelector.RerankBase(report, "keyword-plain", "keyword-stemmed", ["hybrid-poorly-judged"]));
+    }
+
+    [Fact]
+    public void WithRerankBase_AddsTheBaseUnderTheGateRRuleOnce()
+    {
+        var plan = AnalysisPlanWriter.Render(Facts() with { Reranker = true });
+
+        var once = AnalysisPlanWriter.WithRerankBase(plan, "hybrid-rrf20", "the selected configuration is keyword-only");
+        var twice = AnalysisPlanWriter.WithRerankBase(once, "hybrid-rrf20", "the selected configuration is keyword-only");
+
+        const string Line = "- Reranker (Gate R) base: hybrid-rrf20 (the best hybrid configuration on dev; the selected configuration is keyword-only).";
+        Assert.Equal(once, twice);
+        var lines = once.Split(Environment.NewLine);
+        Assert.Equal(Line, lines[Array.FindIndex(lines, l => l.StartsWith("- Gate R:", StringComparison.Ordinal)) + 1]);
+    }
+
+    [Fact]
     public void SelectCell_FastestQualifyingBestLowerBound()
     {
         RerankCurveRow[] rows =
@@ -49,28 +86,7 @@ public sealed class AnalysisPlanWriterTests
     [Fact]
     public void Render_StatesCountsModelsKappaAndTheSelectionRule()
     {
-        var plan = AnalysisPlanWriter.Render(new PlanFacts
-        {
-            Tool = "history-eval",
-            Date = new DateTimeOffset(2026, 11, 23, 0, 0, 0, TimeSpan.Zero),
-            Queries = 480,
-            Dev = 150,
-            Categories = new Dictionary<string, int> { ["lookup"] = 200, ["temporal"] = 80 },
-            Strata = new Dictionary<string, int> { ["real"] = 120, ["synthetic"] = 360 },
-            QueryModel = "gpt-6.1-sol",
-            JudgeModel = "claude-opus-5.5",
-            JudgeRubric = "sha256:0123456789ab",
-            PoolDepth = 10,
-            Kappa = 0.71,
-            ToolKappa = 0.68,
-            WeightedKappa = 0.76,
-            ToolWeightedKappa = 0.74,
-            KappaGateNote = "Gate amended after observing κ: test note.",
-            KappaItems = 75,
-            Baseline = "keyword-plain",
-            Margin = 0.02,
-            Reranker = false,
-        });
+        var plan = AnalysisPlanWriter.Render(Facts());
 
         Assert.Contains("480 queries, 150 dev / 330 test", plan, StringComparison.Ordinal);
         Assert.Contains("lookup 200, temporal 80", plan, StringComparison.Ordinal);
@@ -83,4 +99,27 @@ public sealed class AnalysisPlanWriterTests
         Assert.Contains("not part of this run", plan, StringComparison.Ordinal);
         Assert.Contains("pre-registered", plan, StringComparison.Ordinal);
     }
+
+    private static PlanFacts Facts() => new()
+    {
+        Tool = "history-eval",
+        Date = new DateTimeOffset(2026, 11, 23, 0, 0, 0, TimeSpan.Zero),
+        Queries = 480,
+        Dev = 150,
+        Categories = new Dictionary<string, int> { ["lookup"] = 200, ["temporal"] = 80 },
+        Strata = new Dictionary<string, int> { ["real"] = 120, ["synthetic"] = 360 },
+        QueryModel = "gpt-6.1-sol",
+        JudgeModel = "claude-opus-5.5",
+        JudgeRubric = "sha256:0123456789ab",
+        PoolDepth = 10,
+        Kappa = 0.71,
+        ToolKappa = 0.68,
+        WeightedKappa = 0.76,
+        ToolWeightedKappa = 0.74,
+        KappaGateNote = "Gate amended after observing κ: test note.",
+        KappaItems = 75,
+        Baseline = "keyword-plain",
+        Margin = 0.02,
+        Reranker = false,
+    };
 }

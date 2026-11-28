@@ -5,12 +5,14 @@ using Cortex.Contained.Agent.Host.Evaluation.Calibration;
 using Cortex.Contained.Agent.Host.Evaluation.Frozen;
 using Cortex.Contained.Agent.Host.Evaluation.Labelling;
 using Cortex.Contained.Agent.Host.Evaluation.Sanitising;
+using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.History.Evaluation;
 using Cortex.Contained.Agent.Host.Memory.Evaluation;
 using Cortex.Contained.Agent.Host.Reranking.Evaluation;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Security;
+using MemoryMcp.Core.Configuration;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Orchestration;
 
@@ -401,6 +403,14 @@ public sealed partial class EvaluationRunService : BackgroundService
             return;
         }
 
+        if (NeedsRerankBases(run))
+        {
+            // Choose the bases from the stored dev ablation and run the curve again on them.
+            this.ChooseRerankBases(run);
+            MoveTo(run, EvaluationRunPlan.RerankCurve);
+            return;
+        }
+
         if (EvaluationRunPlan.IsInternal(run.Phase))
         {
             this.Internal(run);
@@ -607,12 +617,69 @@ public sealed partial class EvaluationRunService : BackgroundService
                 run.Selected[tool] = chosen;
             }
         }
+
+        if (run.Reranker)
+        {
+            this.ChooseRerankBases(run);
+        }
     }
+
+    // Reranking is a stage of hybrid search: Gate R builds on the selected configuration when it is hybrid, otherwise on
+    // the best hybrid configuration on dev (same rule); a tool with no qualifying hybrid configuration has no Gate R.
+    private void ChooseRerankBases(EvaluationRunState run)
+    {
+        var protection = this.environment.Protection();
+        run.RerankBases.Clear();
+        foreach (var (tool, selected) in run.Selected.OrderBy(s => s.Key, StringComparer.Ordinal))
+        {
+            var dev = JsonSerializer.Deserialize<AblationReport>(ReadReport(run, tool + ":ablate", "results.json"), Json)
+                ?? throw new InvalidDataException("The dev ablation results are empty.");
+            var memory = tool == "memory-eval";
+            string baseline;
+            List<string> hybrids;
+            if (memory)
+            {
+                var plan = new MemoryEvalWorkspace(this.environment.MemoryWorkspace, protection).ReadPlan();
+                baseline = plan.Baseline;
+                hybrids = plan.Configs.Where(c => c.Mode == MemorySearchMode.Hybrid && c.RerankBudget() is null && !c.UseModelQuery).Select(c => c.Name).ToList();
+            }
+            else
+            {
+                var plan = new EvalWorkspace(this.environment.HistoryWorkspace, protection).ReadPlan();
+                baseline = plan.Baseline;
+                hybrids = plan.Configs.Where(c => c.Mode != HistorySearchMode.Keyword && c.RerankBudget() is null && !c.UseModelQuery).Select(c => c.Name).ToList();
+            }
+
+            var chosen = ConfigSelector.RerankBase(dev, baseline, selected, hybrids);
+            if (chosen is null)
+            {
+                run.Log.Add(new RunLogEntry(this.time.GetUtcNow(), run.Phase, tool + " rerank base", null, $"{selected} is not hybrid and no hybrid configuration qualifies on dev: no Gate R"));
+                continue;
+            }
+
+            run.RerankBases[tool] = chosen;
+            if (chosen != selected)
+            {
+                var reason = memory ? "the selected configuration is not hybrid" : "the selected configuration is keyword-only";
+                var planPath = Path.Combine(this.environment.Workspace(tool), "analysis-plan.md");
+                if (File.Exists(planPath))
+                {
+                    File.WriteAllText(planPath, AnalysisPlanWriter.WithRerankBase(File.ReadAllText(planPath), chosen, reason));
+                }
+
+                run.Log.Add(new RunLogEntry(this.time.GetUtcNow(), run.Phase, tool + " rerank base", null, $"{chosen} ({reason}: {selected})"));
+            }
+        }
+    }
+
+    // A run stopped in the reranker phases before Gate R bases existed (its curve used the selected configuration).
+    private static bool NeedsRerankBases(EvaluationRunState run) =>
+        run.Phase is EvaluationRunPlan.RerankCurve or EvaluationRunPlan.SelectRerank && run.Reranker && run.Selected.Count > 0 && run.RerankBases.Count == 0;
 
     private void SelectRerank(EvaluationRunState run)
     {
         var protection = this.environment.Protection();
-        foreach (var (tool, selected) in run.Selected)
+        foreach (var (tool, rerankBase) in run.RerankBases)
         {
             var curve = JsonSerializer.Deserialize<CurveFile>(ReadReport(run, tool + ":rerank-curve", "curve.json"), Json);
             if (RerankCellSelector.Select(curve?.Rows ?? []) is not { } budget)
@@ -620,19 +687,19 @@ public sealed partial class EvaluationRunService : BackgroundService
                 continue;
             }
 
-            var name = selected + "-rerank-" + budget.Label;
+            var name = rerankBase + "-rerank-" + budget.Label;
             if (tool == "memory-eval")
             {
                 var workspace = new MemoryEvalWorkspace(this.environment.MemoryWorkspace, protection);
                 var plan = workspace.ReadPlan();
-                var config = plan.Configs.Single(c => c.Name == selected) with { Name = name, RerankTopN = budget.TopN, RerankMaxDocChars = budget.MaxDocChars };
+                var config = plan.Configs.Single(c => c.Name == rerankBase) with { Name = name, RerankTopN = budget.TopN, RerankMaxDocChars = budget.MaxDocChars };
                 workspace.WritePlan(plan with { Configs = [.. plan.Configs.Where(c => c.Name != name), config] });
             }
             else
             {
                 var workspace = new EvalWorkspace(this.environment.HistoryWorkspace, protection);
                 var plan = workspace.ReadPlan();
-                var config = plan.Configs.Single(c => c.Name == selected) with { Name = name, RerankTopN = budget.TopN, RerankMaxDocChars = budget.MaxDocChars };
+                var config = plan.Configs.Single(c => c.Name == rerankBase) with { Name = name, RerankTopN = budget.TopN, RerankMaxDocChars = budget.MaxDocChars };
                 workspace.WritePlan(plan with { Configs = [.. plan.Configs.Where(c => c.Name != name), config] });
             }
 

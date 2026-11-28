@@ -103,6 +103,12 @@ public sealed class EvaluationRunState
     /// <summary>The holdout configuration chosen on dev, per tool.</summary>
     public Dictionary<string, string> Selected { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The hybrid configuration the rerank curve and Gate R build on, per tool: the selected one when it is hybrid,
+    /// otherwise the best hybrid one on dev; a tool without one has no Gate R.
+    /// </summary>
+    public Dictionary<string, string> RerankBases { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>The reranked configuration added for Gate R, per tool.</summary>
     public Dictionary<string, string> RerankConfigs { get; set; } = new(StringComparer.Ordinal);
 
@@ -213,7 +219,7 @@ public static partial class EvaluationRunPlan
             Validate => Both("validate"),
             Guard => Both("guard"),
             AblateDev => Both("ablate", "--split", "dev"),
-            RerankCurve => state.Selected.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => new RunJob(s.Key, ["rerank-curve", "--condition", "normal", "--base", s.Value])).ToList(),
+            RerankCurve => state.RerankBases.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => new RunJob(s.Key, ["rerank-curve", "--condition", "normal", "--base", s.Value])).ToList(),
             Register => Both("register"),
             HoldoutRaw => Both("holdout"),
             GateR => state.RerankConfigs.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => new RunJob(s.Key, ["gate-r", "--config", s.Value])).ToList(),
@@ -236,7 +242,7 @@ public static partial class EvaluationRunPlan
             var phase = Order[index];
             var skip = phase switch
             {
-                RerankCurve or SelectRerank => !state.Reranker || state.Selected.Count == 0,
+                RerankCurve or SelectRerank => !state.Reranker || state.RerankBases.Count == 0,
                 GateR => state.RerankConfigs.Count == 0,
                 _ => false,
             };
