@@ -38,8 +38,8 @@ public sealed record CalibrationContext(
 /// <param name="Items">Items graded (failed ones excluded).</param>
 /// <param name="Failed">Items the judge gave no valid answer for.</param>
 /// <param name="Calls">LLM calls made.</param>
-/// <param name="Kappa">Unweighted Cohen's κ (as the gate computes it).</param>
-/// <param name="LinearKappa">Linear-weighted κ.</param>
+/// <param name="Kappa">Unweighted Cohen's κ (reported).</param>
+/// <param name="LinearKappa">Linear-weighted κ (the gate, since 2026-11-28).</param>
 /// <param name="QuadraticKappa">Quadratic-weighted κ.</param>
 /// <param name="Agreement">Share of exact agreement (0–1).</param>
 /// <param name="HistoryKappa">κ over the history items.</param>
@@ -67,8 +67,8 @@ public sealed record CalibrationStats(
 /// <summary>
 /// <c>judge-calibration calibrate --models m1,m2 [--rubrics r1,r2] [--estimate]</c> (an evaluation job): pilots judge
 /// models × rubric variants on the calibration set — every locked κ sample (<see cref="CalibrationArchive"/> plus the
-/// current workspaces) — grading each item on its own, and compares each with the owner's grades: κ as the gate computes
-/// it, weighted κ, agreement, κ per tool and the confusion matrix, next to the stored judge's grades of the run. Output
+/// current workspaces) — grading each item on its own, and compares each with the owner's grades: linear-weighted κ (the
+/// gate, which ranks the combinations), unweighted and quadratic-weighted κ, agreement, κ per tool and the confusion matrix, next to the stored judge's grades of the run. Output
 /// and the plaintext report hold model ids, rubric names and ids and numbers only, never item text.
 /// </summary>
 public static partial class JudgeCalibrationCli
@@ -186,7 +186,7 @@ public static partial class JudgeCalibrationCli
         }
 
         var baseline = Stats(Baseline, "as labelled", null, items.Select(i => (i, (int?)i.LlmGrade)).ToList(), 0);
-        var ranked = results.OrderByDescending(r => r.Kappa ?? double.NegativeInfinity).ThenBy(r => r.Judge, StringComparer.Ordinal).ThenBy(r => r.Rubric, StringComparer.Ordinal).ToList();
+        var ranked = results.OrderByDescending(r => r.LinearKappa ?? double.NegativeInfinity).ThenByDescending(r => r.Kappa ?? double.NegativeInfinity).ThenBy(r => r.Judge, StringComparer.Ordinal).ThenBy(r => r.Rubric, StringComparer.Ordinal).ToList();
         await output.WriteAsync(Table(baseline, ranked)).ConfigureAwait(false);
         var report = await WriteReportAsync(archive, context.Time, items, models, rubrics, baseline, ranked, stopped, cancellationToken).ConfigureAwait(false);
         await output.WriteLineAsync("Report: " + report).ConfigureAwait(false);
@@ -327,17 +327,18 @@ public static partial class JudgeCalibrationCli
     {
         static string K(double? value) => value?.ToString("0.000", CultureInfo.InvariantCulture) ?? "-";
         static string Row(CalibrationStats s) => string.Create(CultureInfo.InvariantCulture,
-            $"{s.Judge,-26} {s.Rubric,-12} {K(s.Kappa),7} {K(s.LinearKappa),7} {K(s.QuadraticKappa),7} {(s.Agreement is { } a ? (a * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "-"),7} {K(s.HistoryKappa),7} {K(s.MemoryKappa),7} {s.Failed,6} {s.Calls,6}");
+            $"{s.Judge,-26} {s.Rubric,-12} {K(s.LinearKappa),10} {K(s.Kappa),7} {K(s.QuadraticKappa),7} {(s.Agreement is { } a ? (a * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "-"),7} {K(s.HistoryKappa),7} {K(s.MemoryKappa),7} {s.Failed,6} {s.Calls,6}");
         var rows = new[] { baseline }.Concat(ranked).ToList();
         var text = new StringBuilder();
         text.AppendLine();
         text.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"{"judge",-26} {"rubric",-12} {"κ",7} {"κ lin",7} {"κ quad",7} {"agree",7} {"hist κ",7} {"mem κ",7} {"failed",6} {"calls",6}"));
+            $"{"judge",-26} {"rubric",-12} {"κ lin gate",10} {"κ unw",7} {"κ quad",7} {"agree",7} {"hist κ",7} {"mem κ",7} {"failed",6} {"calls",6}"));
         foreach (var row in rows)
         {
             text.AppendLine(Row(row));
         }
 
+        text.AppendLine("Ranked by linear-weighted κ (the gate, ≥ 0.6); κ unw is unweighted Cohen's κ (reported).");
         text.AppendLine();
         text.AppendLine("Confusion (rows: judge 0/1/2, columns: you 0/1/2):");
         foreach (var row in rows)
