@@ -266,6 +266,106 @@ public sealed class EvaluationRunServiceTests : IDisposable
         Assert.Equal(RunWait.Grading, state.Waiting);
         Assert.Contains("below 0.6", state.Message, StringComparison.Ordinal);
     }
+    // The 75-item sample of a gate amendment case: judge rows × owner columns, one-step disagreements only
+    // (unweighted κ 0.518, linear-weighted κ 0.652). Returns the owner's grades in grading order.
+    private List<int> WriteOneStepSample()
+    {
+        var (judge, owner) = Tests.Evaluation.Calibration.AgreementStatisticsTests.Pairs([[24, 2, 0], [13, 9, 3], [0, 6, 18]]);
+        var items = judge.Select((grade, i) => new KappaItem
+        {
+            Tool = i < 50 ? "history-eval" : "memory-eval",
+            QueryId = $"q{i}",
+            CandidateId = $"{i}",
+            LlmGrade = grade,
+            Query = "zqquery",
+            Candidate = "zqcandidate",
+        }).ToList();
+        foreach (var group in items.GroupBy(i => i.Tool))
+        {
+            KappaSampleFile.Write(this.environment.Workspace(group.Key), this.protection, group.ToList());
+        }
+
+        return owner;
+    }
+
+    [Fact]
+    public async Task Run_WeightedKappaPassesUnweightedBelow_ContinuesOnTheLinearWeightedGate()
+    {
+        this.service.Start(fresh: false);
+        await this.UntilAsync(s => s.Waiting == RunWait.Grading);
+        var owner = this.WriteOneStepSample();
+        this.GradeAll(i => owner[i]);
+
+        Assert.Null(this.service.SubmitGrading());
+        var state = await this.UntilAsync(s => s.Waiting == RunWait.Dictionary);
+
+        Assert.Equal(0.518, state.Kappa!.Value, 3);
+        Assert.Equal(0.652, state.WeightedKappa!.Value, 3);
+        Assert.NotNull(state.HistoryWeightedKappa);
+        Assert.NotNull(state.MemoryWeightedKappa);
+        Assert.Equal("linear-weighted", state.KappaGate);
+        Assert.False(state.KappaRejected);
+        Assert.Null(state.KappaGateNote);
+        var plan = await File.ReadAllTextAsync(Path.Combine(this.environment.HistoryWorkspace, "analysis-plan.md"));
+        Assert.Contains("- LLM-vs-human κ: linear-weighted 0.652 (the gate, ≥ 0.6), unweighted 0.518, on 75 blind", plan, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Tick_RejectedOnUnweightedKappaButWeightedPasses_ReevaluatesAndContinuesWithTheNote()
+    {
+        this.service.Start(fresh: false);
+        await this.UntilAsync(s => s.Waiting == RunWait.Grading);
+        var owner = this.WriteOneStepSample();
+        this.GradeAll(i => owner[i]);
+
+        // A run rejected by the earlier (unweighted) gate, persisted before the amendment was deployed.
+        this.service.Dispose();
+        this.jobs.Dispose();
+        this.Grading().Submit();
+        var store = new EvaluationRunStore(Path.Combine(this.environment.RunDirectory, "run.json"));
+        var rejected = store.Load()!;
+        (rejected.KappaRejected, rejected.Kappa, rejected.Message) = (true, 0.518, "LLM-vs-human κ = 0.518 is below 0.6");
+        store.Save(rejected);
+        (this.jobs, this.service) = this.Create();
+
+        var state = await this.UntilAsync(s => s.Waiting == RunWait.Dictionary);
+
+        Assert.False(state.KappaRejected);
+        Assert.Equal("linear-weighted", state.KappaGate);
+        Assert.Equal(0.652, state.WeightedKappa!.Value, 3);
+        Assert.Equal(
+            "Gate amended after observing κ: the run was rejected on unweighted κ 0.518; it continues on linear-weighted κ 0.652 ≥ 0.6 (owner decision, 2026-11-28).",
+            state.KappaGateNote);
+        Assert.Contains(state.Log, e => e.Phase == EvaluationRunPlan.Kappa);
+        Assert.Contains("history-eval ablate --split dev", this.calls);
+        var plan = await File.ReadAllTextAsync(Path.Combine(this.environment.MemoryWorkspace, "analysis-plan.md"));
+        Assert.Contains("- " + state.KappaGateNote, plan, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Tick_RejectedAndWeightedKappaBelowTheGate_StaysRejected()
+    {
+        this.service.Start(fresh: false);
+        await this.UntilAsync(s => s.Waiting == RunWait.Grading);
+        this.GradeAll(i => (i + 1) % 3);
+        Assert.Null(this.service.SubmitGrading());
+        await this.UntilAsync(s => s.KappaRejected);
+
+        for (var i = 0; i < 5; i++)
+        {
+            this.service.Tick();
+        }
+
+        var state = this.service.Snapshot()!;
+        Assert.True(state.KappaRejected);
+        Assert.Null(state.KappaGateNote);
+        Assert.Equal((RunStatus.Waiting, RunWait.Grading), (state.Status, state.Waiting));
+        Assert.Contains("linear-weighted κ = ", state.Message, StringComparison.Ordinal);
+        Assert.Contains("(unweighted ", state.Message, StringComparison.Ordinal);
+        Assert.Equal("The grades are locked and κ is below the gate: cancel the run and start a fresh run.", this.service.SubmitGrading());
+        Assert.DoesNotContain(this.calls, c => c.Contains("ablate", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Run_LabelJobStopsResumable_StaysInTheLabelPhaseWithTheReasonAndResumeRetriesIt()
     {

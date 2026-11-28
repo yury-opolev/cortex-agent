@@ -161,7 +161,7 @@ public sealed class MemoryEvalCliTests : IDisposable
     }
 
     [Fact]
-    public async Task Kappa_ReadsGradePairs()
+    public async Task Kappa_TwoStepDisagreement_FailsOnLinearWeightedKappaThoughUnweightedPasses()
     {
         var labels = Path.Combine(this.root, "labels.csv");
         Directory.CreateDirectory(this.root);
@@ -169,7 +169,21 @@ public sealed class MemoryEvalCliTests : IDisposable
 
         var result = await this.RunAsync("kappa", "--labels", labels);
 
+        Assert.Equal(1, result.Code);
+        Assert.Contains("LLM-vs-human κ: linear-weighted 0.500 (gate), unweighted 0.636 on 4 items: below 0.6", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Kappa_OneStepDisagreement_Usable()
+    {
+        var labels = Path.Combine(this.root, "labels.csv");
+        Directory.CreateDirectory(this.root);
+        File.WriteAllLines(labels, ["memoryId,llm,human", "a,2,2", "b,0,0", "c,1,1", "d,2,2", "e,0,0", "f,1,2"]);
+
+        var result = await this.RunAsync("kappa", "--labels", labels);
+
         Assert.Equal(0, result.Code);
+        Assert.Contains("(gate), unweighted", result.Output, StringComparison.Ordinal);
         Assert.Contains("usable", result.Output, StringComparison.Ordinal);
     }
 

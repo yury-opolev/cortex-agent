@@ -94,6 +94,19 @@ public sealed record EvaluationRunDto
 
     public double? MemoryKappa { get; init; }
 
+    /// <summary>Linear-weighted κ over every item (the gate), or null.</summary>
+    public double? WeightedKappa { get; init; }
+
+    public double? HistoryWeightedKappa { get; init; }
+
+    public double? MemoryWeightedKappa { get; init; }
+
+    /// <summary>The κ the gate used (e.g. <c>linear-weighted</c>), or null before the gate.</summary>
+    public string? KappaGate { get; init; }
+
+    /// <summary>A note on an amended gate (numbers only), or null.</summary>
+    public string? KappaGateNote { get; init; }
+
     /// <summary>Holdout configuration chosen on dev, per tool.</summary>
     public IReadOnlyDictionary<string, string> Selected { get; init; } = new Dictionary<string, string>();
 
@@ -130,11 +143,19 @@ public sealed record GradingProgressDto
     /// <summary>True once the owner submitted the grades: they are locked and κ is shown.</summary>
     public bool Submitted { get; init; }
 
+    /// <summary>Unweighted Cohen's κ over every item (reported).</summary>
     public double? Kappa { get; init; }
 
     public double? HistoryKappa { get; init; }
 
     public double? MemoryKappa { get; init; }
+
+    /// <summary>Linear-weighted κ over every item (the gate).</summary>
+    public double? WeightedKappa { get; init; }
+
+    public double? HistoryWeightedKappa { get; init; }
+
+    public double? MemoryWeightedKappa { get; init; }
 
     /// <summary>0-based indices of the items where the owner and the judge differ (indices only), or null until submitted.</summary>
     public IReadOnlyList<int>? Disagreements { get; init; }

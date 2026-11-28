@@ -202,6 +202,27 @@ public sealed class HistoryEvalCliTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Kappa_OneStepDisagreements_GatesOnLinearWeightedKappa()
+    {
+        Directory.CreateDirectory(this.workspace);
+        var labels = Path.Combine(this.workspace, "judge-agreement.csv");
+        int[][] matrix = [[24, 2, 0], [13, 9, 3], [0, 6, 18]];
+        var lines = new List<string>();
+        for (var llm = 0; llm < 3; llm++)
+        {
+            for (var human = 0; human < 3; human++)
+            {
+                lines.AddRange(Enumerable.Range(0, matrix[llm][human]).Select(_ => $"{lines.Count + 1},{llm},{human}"));
+            }
+        }
+
+        await File.WriteAllLinesAsync(labels, lines);
+
+        Assert.Equal(0, await this.RunAsync("kappa", "--labels", labels));
+        Assert.Contains("LLM-vs-human κ: linear-weighted 0.652 (gate), unweighted 0.518 on 75 items: usable", this.output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Ablate_EncryptedInstall_DatasetSealedCopiesEncryptedReportsNumbersOnly()
     {
         var keys = Cortex.Contained.Agent.Host.Tests.Evaluation.EvalTestKeys.Ring();

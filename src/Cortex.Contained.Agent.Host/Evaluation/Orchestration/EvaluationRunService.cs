@@ -54,6 +54,9 @@ public sealed partial class EvaluationRunService : BackgroundService
     /// <summary>Minimum LLM-vs-human agreement (§4.2).</summary>
     public const double MinKappa = 0.6;
 
+    /// <summary>The κ the gate uses (owner decision, 2026-11-28): graded labels, so a one-step disagreement counts half.</summary>
+    public const string KappaGate = "linear-weighted";
+
     /// <summary>Non-inferiority margin written into <c>holdout.margin</c>.</summary>
     public const double Margin = 0.02;
 
@@ -387,7 +390,12 @@ public sealed partial class EvaluationRunService : BackgroundService
             run.Waiting = wait;
             if (wait == RunWait.Grading && run.KappaRejected)
             {
-                run.Message = KappaGuidance(run.Kappa);
+                if (this.ReevaluateRejected(run))
+                {
+                    return;
+                }
+
+                run.Message = KappaGuidance(run.WeightedKappa, run.Kappa);
             }
 
             return;
@@ -493,6 +501,8 @@ public sealed partial class EvaluationRunService : BackgroundService
             case EvaluationRunPlan.Kappa:
                 var progress = this.grading.Progress();
                 (run.Kappa, run.HistoryKappa, run.MemoryKappa) = (progress.Kappa, progress.HistoryKappa, progress.MemoryKappa);
+                (run.WeightedKappa, run.HistoryWeightedKappa, run.MemoryWeightedKappa) =
+                    (progress.WeightedKappa, progress.HistoryWeightedKappa, progress.MemoryWeightedKappa);
                 if (!progress.Submitted)
                 {
                     MoveTo(run, EvaluationRunPlan.Grading);
@@ -501,7 +511,8 @@ public sealed partial class EvaluationRunService : BackgroundService
 
                 // Passing or failing, the locked grades join the calibration set.
                 this.ArchiveCalibration(run.RunId);
-                if (progress.Kappa is not { } kappa || kappa < MinKappa)
+                run.KappaGate = KappaGate;
+                if (!PassesGate(progress))
                 {
                     // The gate failed on locked grades: reopen the grading panel (read-only) with the guidance; only a fresh run helps.
                     run.KappaRejected = true;
@@ -509,7 +520,7 @@ public sealed partial class EvaluationRunService : BackgroundService
                     run.Step = 0;
                     run.Status = RunStatus.Waiting;
                     run.Waiting = RunWait.Grading;
-                    run.Message = KappaGuidance(progress.Kappa);
+                    run.Message = KappaGuidance(progress.WeightedKappa, progress.Kappa);
                     this.LogStopped(run.RunId, run.Phase);
                     return;
                 }
@@ -558,6 +569,9 @@ public sealed partial class EvaluationRunService : BackgroundService
                 PoolDepth = options.PoolDepth,
                 Kappa = run.Kappa ?? 0,
                 ToolKappa = tool == "memory-eval" ? run.MemoryKappa : run.HistoryKappa,
+                WeightedKappa = run.WeightedKappa ?? 0,
+                ToolWeightedKappa = tool == "memory-eval" ? run.MemoryWeightedKappa : run.HistoryWeightedKappa,
+                KappaGateNote = run.KappaGateNote,
                 KappaItems = run.HistoryKappaItems + run.MemoryKappaItems,
                 Baseline = tool == "memory-eval" ? MemoryAblationGrid.Baseline : AblationGrid.Baseline,
                 Margin = Margin,
@@ -637,7 +651,18 @@ public sealed partial class EvaluationRunService : BackgroundService
             run.StartedAt,
             finishedAt = this.time.GetUtcNow(),
             run.Version,
-            kappa = new { all = run.Kappa, history = run.HistoryKappa, memory = run.MemoryKappa, items = run.HistoryKappaItems + run.MemoryKappaItems },
+            kappa = new
+            {
+                all = run.Kappa,
+                history = run.HistoryKappa,
+                memory = run.MemoryKappa,
+                weighted = run.WeightedKappa,
+                historyWeighted = run.HistoryWeightedKappa,
+                memoryWeighted = run.MemoryWeightedKappa,
+                gate = run.KappaGate,
+                gateNote = run.KappaGateNote,
+                items = run.HistoryKappaItems + run.MemoryKappaItems,
+            },
             selected = run.Selected,
             history = new { raw = Verdict("history-eval:holdout"), sanitised = Verdict("history-eval:holdout-frozen"), gateR = Verdict("history-eval:gate-r") },
             memory = new { raw = Verdict("memory-eval:holdout"), sanitised = Verdict("memory-eval:holdout-frozen"), gateR = Verdict("memory-eval:gate-r") },
@@ -720,8 +745,28 @@ public sealed partial class EvaluationRunService : BackgroundService
         }
     }
 
-    private static string KappaGuidance(double? kappa) => string.Create(CultureInfo.InvariantCulture,
-        $"LLM-vs-human κ = {kappa ?? 0:F3} is below {MinKappa}: the judge's grades may not be used. Your grades are locked. Press Review grades to see the judge's grade next to yours, then calibrate the judge (docs/evaluation-runbook.md, 'Judge calibration') and start a fresh run.");
+    private static bool PassesGate(GradingProgress progress) => progress.WeightedKappa is { } weighted && weighted >= MinKappa;
+
+    // A run rejected under the earlier gate (unweighted κ) continues when its locked grades pass the current gate.
+    private bool ReevaluateRejected(EvaluationRunState run)
+    {
+        var progress = this.grading.Progress();
+        if (!progress.Submitted || !PassesGate(progress))
+        {
+            return false;
+        }
+
+        run.KappaRejected = false;
+        run.KappaGateNote = string.Create(CultureInfo.InvariantCulture,
+            $"Gate amended after observing κ: the run was rejected on unweighted κ {progress.Kappa ?? 0:F3}; it continues on linear-weighted κ {progress.WeightedKappa ?? 0:F3} ≥ {MinKappa} (owner decision, 2026-11-28).");
+        run.Message = null;
+        this.LogGateReevaluated(run.RunId, progress.Kappa ?? 0, progress.WeightedKappa ?? 0);
+        MoveTo(run, EvaluationRunPlan.Kappa);
+        return true;
+    }
+
+    private static string KappaGuidance(double? weighted, double? kappa) => string.Create(CultureInfo.InvariantCulture,
+        $"LLM-vs-human linear-weighted κ = {weighted ?? 0:F3} (unweighted {kappa ?? 0:F3}) is below {MinKappa}: the judge's grades may not be used. Your grades are locked. Press Review grades to see the judge's grade next to yours, then calibrate the judge (docs/evaluation-runbook.md, 'Judge calibration') and start a fresh run.");
 
     private static void MoveTo(EvaluationRunState run, string phase)
     {
@@ -778,6 +823,9 @@ public sealed partial class EvaluationRunService : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Evaluation run {RunId}: archiving the locked κ sample for calibration failed ({Error})")]
     private partial void LogArchiveFailed(string runId, string error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Evaluation run {RunId}: rejected on unweighted κ {Kappa:F3}, continues on linear-weighted κ {WeightedKappa:F3} (amended gate)")]
+    private partial void LogGateReevaluated(string runId, double kappa, double weightedKappa);
 
     private sealed record CurveFile(IReadOnlyList<RerankCurveRow>? Rows);
 }

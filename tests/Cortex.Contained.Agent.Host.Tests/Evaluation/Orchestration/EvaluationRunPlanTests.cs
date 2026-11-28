@@ -68,6 +68,28 @@ public sealed class EvaluationRunPlanTests
     }
 
     [Fact]
+    public void Store_StateWrittenBeforeTheWeightedGate_LoadsWithoutTheNewFields()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"run-{Guid.NewGuid():N}", "run.json");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, """{ "runId": "a84e3bdf6fa4", "phase": "grading", "kappa": 0.52, "kappaRejected": true }""");
+
+            var loaded = new EvaluationRunStore(path).Load()!;
+
+            Assert.Equal(("a84e3bdf6fa4", 0.52, true), (loaded.RunId, loaded.Kappa, loaded.KappaRejected));
+            Assert.Null(loaded.WeightedKappa);
+            Assert.Null(loaded.KappaGate);
+            Assert.Null(loaded.KappaGateNote);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Store_RoundTrips()
     {
         var path = Path.Combine(Path.GetTempPath(), $"run-{Guid.NewGuid():N}", "run.json");

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Cortex.Contained.Agent.Host.Evaluation.Calibration;
 using Cortex.Contained.Agent.Host.Evaluation.Labelling;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Orchestration;
@@ -12,13 +13,17 @@ public sealed record GradingItem(int Index, int Total, string Tool, string Query
 /// <summary>Progress of the hand grading and, once complete, the LLM-vs-human agreement.</summary>
 /// <param name="Total">Items in the sample.</param>
 /// <param name="Graded">Items the owner graded.</param>
-/// <param name="Kappa">Cohen's κ over every item (the gate), or null until the owner has submitted the grades.</param>
-/// <param name="HistoryKappa">κ over the history items (reported), or null.</param>
-/// <param name="MemoryKappa">κ over the memory items (reported), or null.</param>
+/// <param name="Kappa">Unweighted Cohen's κ over every item (reported), or null until the owner has submitted the grades.</param>
+/// <param name="HistoryKappa">Unweighted κ over the history items (reported), or null.</param>
+/// <param name="MemoryKappa">Unweighted κ over the memory items (reported), or null.</param>
 /// <param name="Submitted">True once the owner submitted the grades: κ is computed and the grades are locked.</param>
 /// <param name="Disagreements">0-based indices of the items where the owner and the judge differ (indices only), or null until submitted.</param>
+/// <param name="WeightedKappa">Linear-weighted κ over every item (the gate), or null until submitted.</param>
+/// <param name="HistoryWeightedKappa">Linear-weighted κ over the history items (reported), or null.</param>
+/// <param name="MemoryWeightedKappa">Linear-weighted κ over the memory items (reported), or null.</param>
 public sealed record GradingProgress(
-    int Total, int Graded, double? Kappa, double? HistoryKappa, double? MemoryKappa, bool Submitted = false, IReadOnlyList<int>? Disagreements = null)
+    int Total, int Graded, double? Kappa, double? HistoryKappa, double? MemoryKappa, bool Submitted = false, IReadOnlyList<int>? Disagreements = null,
+    double? WeightedKappa = null, double? HistoryWeightedKappa = null, double? MemoryWeightedKappa = null)
 {
     public bool Complete => this.Total > 0 && this.Graded == this.Total;
 
@@ -27,6 +32,8 @@ public sealed record GradingProgress(
         other is not null
         && (this.Total, this.Graded, this.Kappa, this.HistoryKappa, this.MemoryKappa, this.Submitted)
             == (other.Total, other.Graded, other.Kappa, other.HistoryKappa, other.MemoryKappa, other.Submitted)
+        && (this.WeightedKappa, this.HistoryWeightedKappa, this.MemoryWeightedKappa)
+            == (other.WeightedKappa, other.HistoryWeightedKappa, other.MemoryWeightedKappa)
         && (this.Disagreements is null ? other.Disagreements is null : other.Disagreements is not null && this.Disagreements.SequenceEqual(other.Disagreements));
 
     public override int GetHashCode() => HashCode.Combine(this.Total, this.Graded, this.Kappa, this.Submitted, this.Disagreements?.Count);
@@ -37,8 +44,8 @@ public sealed record GradingProgress(
 /// first, then memory, one at a time, without the judge's grade (revealed, with the indices of the disagreements, only
 /// once the grades are submitted, for review). Grades are stored in the sealed sample files and can
 /// be changed freely, with no κ shown, until the owner submits them (<see cref="Submit"/>): that writes each
-/// workspace's <c>judge-agreement.csv</c> (ids and grades only, the input of the <c>kappa</c> command), computes κ over
-/// all items (the gate) and per tool (reported) and locks the grades — a gate decision made on grades that could still
+/// workspace's <c>judge-agreement.csv</c> (ids and grades only, the input of the <c>kappa</c> command), computes the
+/// linear-weighted κ over all items (the gate), unweighted κ and per-tool values (reported) and locks the grades — a gate decision made on grades that could still
 /// be tuned towards the threshold would be worthless.
 /// </summary>
 public sealed class GradingService
@@ -162,18 +169,26 @@ public sealed class GradingService
     private static GradingProgress Summarise(List<KappaItem> items, bool submitted)
     {
         var graded = items.Count(i => i.HumanGrade is not null);
+        var history = items.Where(i => i.Tool == Tools[0]).ToList();
+        var memory = items.Where(i => i.Tool == Tools[1]).ToList();
         return submitted && items.Count > 0 && graded == items.Count
             ? new GradingProgress(
                 items.Count,
                 graded,
                 Kappa(items),
-                Kappa(items.Where(i => i.Tool == Tools[0]).ToList()),
-                Kappa(items.Where(i => i.Tool == Tools[1]).ToList()),
+                Kappa(history),
+                Kappa(memory),
                 Submitted: true,
-                Disagreements: items.Select((item, index) => (item, index)).Where(p => p.item.HumanGrade != p.item.LlmGrade).Select(p => p.index).ToList())
+                Disagreements: items.Select((item, index) => (item, index)).Where(p => p.item.HumanGrade != p.item.LlmGrade).Select(p => p.index).ToList(),
+                WeightedKappa: WeightedKappa(items),
+                HistoryWeightedKappa: WeightedKappa(history),
+                MemoryWeightedKappa: WeightedKappa(memory))
             : new GradingProgress(items.Count, graded, null, null, null);
     }
 
     private static double? Kappa(List<KappaItem> items) =>
         items.Count < 2 ? null : EvalStatistics.CohensKappa(items.Select(i => i.LlmGrade).ToList(), items.Select(i => i.HumanGrade!.Value).ToList());
+
+    private static double? WeightedKappa(List<KappaItem> items) =>
+        items.Count < 2 ? null : AgreementStatistics.WeightedKappa(items.Select(i => i.LlmGrade).ToList(), items.Select(i => i.HumanGrade!.Value).ToList(), KappaWeights.Linear);
 }

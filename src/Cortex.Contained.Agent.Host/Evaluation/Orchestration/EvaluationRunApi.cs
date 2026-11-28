@@ -50,6 +50,11 @@ public sealed class EvaluationRunApi(EvaluationRunService runs, GradingService g
             Kappa = state.Kappa,
             HistoryKappa = state.HistoryKappa,
             MemoryKappa = state.MemoryKappa,
+            WeightedKappa = state.WeightedKappa,
+            HistoryWeightedKappa = state.HistoryWeightedKappa,
+            MemoryWeightedKappa = state.MemoryWeightedKappa,
+            KappaGate = state.KappaGate,
+            KappaGateNote = state.KappaGateNote,
             Selected = state.Selected,
             RerankConfigs = state.RerankConfigs,
             Version = state.Version,
@@ -124,6 +129,9 @@ public sealed class EvaluationRunApi(EvaluationRunService runs, GradingService g
         Kappa = progress.Kappa,
         HistoryKappa = progress.HistoryKappa,
         MemoryKappa = progress.MemoryKappa,
+        WeightedKappa = progress.WeightedKappa,
+        HistoryWeightedKappa = progress.HistoryWeightedKappa,
+        MemoryWeightedKappa = progress.MemoryWeightedKappa,
         Disagreements = progress.Disagreements,
     };
 

@@ -60,14 +60,19 @@ public sealed partial class JudgeCalibrationCliTests : IDisposable
     private static partial Regex QueryIndex();
 
     // judge-stored repeats the run's judge, judge-owner agrees with the owner; judge-flaky never answers item 0 validly.
+    // judge-far flips 0↔2 on every 6th item (few, two-step errors); judge-near is one step off on every 4th (more, one-step).
     private string? Respond(string model, string system, string user)
     {
-        var item = this.items[int.Parse(QueryIndex().Match(user).Groups[1].Value, CultureInfo.InvariantCulture)];
+        var index = int.Parse(QueryIndex().Match(user).Groups[1].Value, CultureInfo.InvariantCulture);
+        var item = this.items[index];
+        var owner = item.HumanGrade!.Value;
         return model switch
         {
             "judge-down" => null,
             "judge-flaky" when item.QueryId == "h0" => "{}",
             "judge-stored" => $"{{\"grades\":{{\"c1\":{item.LlmGrade}}}}}",
+            "judge-far" when index % 6 == 0 && owner != 1 => $"{{\"grades\":{{\"c1\":{2 - owner}}}}}",
+            "judge-near" when index % 4 == 0 => $"{{\"grades\":{{\"c1\":{(owner != 1 ? 1 : index % 2 == 0 ? 0 : 2)}}}}}",
             _ => $"{{\"grades\":{{\"c1\":{item.HumanGrade}}}}}",
         };
     }
@@ -133,6 +138,25 @@ public sealed partial class JudgeCalibrationCliTests : IDisposable
         Assert.DoesNotContain(Secret, text, StringComparison.Ordinal);
         Assert.DoesNotContain(Secret, reportText, StringComparison.Ordinal);
         Assert.DoesNotContain("ferry", reportText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Calibrate_UnweightedAndWeightedDisagree_RanksByLinearWeightedKappa()
+    {
+        this.LockWorkspaces();
+
+        Assert.Equal(0, await this.RunAsync(this.Context(), "--models", "judge-far,judge-near"));
+
+        var lines = this.output.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        Assert.Contains(lines, l => l.Contains("κ lin gate", StringComparison.Ordinal) && l.Contains("κ unw", StringComparison.Ordinal));
+        var ranked = lines.Where(l => l.StartsWith("judge-", StringComparison.Ordinal) && l.Contains(" default ", StringComparison.Ordinal)).Select(l => l.Split(' ')[0]).ToList();
+        Assert.Equal(["judge-near", "judge-far"], ranked);
+        using var report = JsonDocument.Parse(this.ReportText());
+        var far = Result(report.RootElement, "judge-far");
+        var near = Result(report.RootElement, "judge-near");
+        Assert.True(far.GetProperty("kappa").GetDouble() > near.GetProperty("kappa").GetDouble());
+        Assert.True(near.GetProperty("linearKappa").GetDouble() > far.GetProperty("linearKappa").GetDouble());
+        Assert.Equal(["judge-near", "judge-far"], report.RootElement.GetProperty("results").EnumerateArray().Select(r => r.GetProperty("judge").GetString()));
     }
 
     [Fact]
