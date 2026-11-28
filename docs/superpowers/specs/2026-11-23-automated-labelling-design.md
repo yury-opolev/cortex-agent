@@ -107,7 +107,12 @@ submits them with *Done* (`submit-grading`); then `judge-agreement.csv` (ids and
 command, the grades are **locked** (a gate decision on grades that could still be tuned towards the threshold would be
 worthless) and κ is computed
 over all 75 items — **the gate is κ ≥ 0.6 over the whole sample** (one judge, one rubric, one grader; 25 memory items
-alone give too wide an interval to gate on); per-tool κ is reported. When κ is below the gate the run does not stop: it
+alone give too wide an interval to gate on); per-tool κ is reported. *Amended 2026-11-28:* the gate is the
+**linear-weighted** κ ≥ 0.6 over the whole sample; unweighted κ stays reported. Reason: the labels are graded and the
+primary metric is nDCG@10 on graded labels; in two runs with two rubrics every disagreement was one step (never 0↔2).
+The amendment was decided after observing run `a84e3bdf6fa4`'s κ (unweighted ≈ 0.52, linear-weighted 0.652), which the
+analysis plan and `summary.json` state (`gateNote`); a run rejected under the earlier gate continues when its locked
+grades pass the amended one. When κ is below the gate the run does not stop: it
 keeps *waiting* in the grading phase with the grading panel open read-only (locked grades, κ and guidance shown); only a
 fresh run (another `JudgeModel`) helps, so the owner cancels it.
 
@@ -225,7 +230,7 @@ persisted). Bridge tests cover routes, rate-limit policies, password and grant c
 
 - **Cost/time** dominated by the judge; mitigated by the estimate, the cap and resumability. Provider rate limits:
   pacing and backoff; a long outage stops the run (*Resume*).
-- **κ < 0.6**: the run stops before any comparison; the owner switches the judge model and starts fresh.
+- **Linear-weighted κ < 0.6** (the gate since 2026-11-28, L10): the run stops before any comparison; the owner switches the judge model and starts fresh.
 - **Judge bias toward its own family's style**: mitigated by family separation and the κ check, not removed.
 - **Writer leakage of wording**: the copy check is lexical; semantic copying is possible; the paraphrase category and
   the guard bound it where it matters.

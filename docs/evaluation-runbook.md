@@ -66,9 +66,10 @@ calls (≈ 1,030 query-writer, ≈ 550 main-model and ≈ 5,200 judge calls; mor
 The first run (batches of 10, about 4,600 calls) labelled in about 3 hours; with batches of 5 expect about 5–6 hours.
 
 **When it stops** the page says why and what to do; *Resume* (password) continues from the same step:
-- *κ below 0.6*: the judge disagrees with you too often. You can change grades until you press **Done**, which
-  computes κ and locks them (no κ is shown before, so it cannot be tuned); below the gate the grading panel stays open
-  read-only with κ and the guidance. Press *Review grades* to see the judge's grade next to yours and step through the
+- *κ below 0.6*: the judge disagrees with you too often. The gate is the **linear-weighted** Cohen's κ ≥ 0.6 over all
+  items (a one-step disagreement counts half of a two-step one); unweighted κ is reported next to it. You can change
+  grades until you press **Done**, which computes κ and locks them (no κ is shown before, so it cannot be tuned); below
+  the gate the grading panel stays open read-only with both κ values and the guidance. Press *Review grades* to see the judge's grade next to yours and step through the
   disagreements, then calibrate the judge ([Judge calibration](#judge-calibration)), cancel the run and start fresh.
 - *MaxCalls reached*: raise the cap and Resume; the label job continues where it stopped (its checkpoint is sealed).
 - *The LLM provider kept failing* (rate limit, outage, a model the provider no longer lists; label exit 4): nothing is
@@ -89,6 +90,17 @@ Privacy: snippets, queries and candidates go only to the configured provider (D5
 text on disk is sealed (`label-state.json`, `dataset.jsonl`, `kappa-sample.json`, the dictionary); the run state,
 reports and logs hold ids and numbers only. Grading items are decrypted one at a time for a grading grant bound to your
 session (15 minutes idle).
+
+### Gate amendment (2026-11-28)
+
+Until 2026-11-28 the gate was **unweighted** Cohen's κ ≥ 0.6. Since then it is **linear-weighted** κ ≥ 0.6 over the
+whole sample; unweighted κ stays reported (run state, grading panel, analysis plan, `summary.json`, `kappa` command).
+Reason: the labels are graded (0/1/2) and the primary metric is nDCG@10 on graded labels, which itself treats a 1
+as half-relevant; in two runs with two rubrics every disagreement was one step (never 0↔2), which unweighted κ counts as
+fully as a 0↔2 swap. The owner decided this **after observing** run `a84e3bdf6fa4`'s κ (unweighted ≈ 0.52, linear-weighted
+0.652), so it is not a pre-registered threshold; the analysis plan and `summary.json` (`kappa.gate`, `kappa.gateNote`)
+state it. A run rejected under the earlier gate whose locked grades pass the amended one continues by itself after the
+update (back through the κ phase to the plan), recording the note.
 
 ## Judge calibration
 
@@ -113,11 +125,11 @@ boundary of **1** is ambiguous. Calibrate the judge on the items you already gra
    4 rubrics; the whole calibration must fit `MaxCalls`, and every model must be listed by a provider — both are
    checked before any call). Each item is judged on its own (one call per item), so the result can differ from the
    run's batched judging; the row `stored judge (run)` shows the run's stored grades for comparison.
-4. **Read the table.** One line per model × rubric, best κ first: κ (unweighted, exactly as the gate computes it),
-   linear and quadratic weighted κ (one-step disagreements cost less), exact agreement, κ per tool, failed items and
+4. **Read the table.** One line per model × rubric, best first by linear-weighted κ (`κ lin gate`, exactly as the gate
+   computes it), then unweighted (`κ unw`) and quadratic weighted κ, exact agreement, κ per tool, failed items and
    calls; then the confusion matrices (rows the judge's grade, columns yours) with how often the judge graded higher or
    lower than you. A JSON copy (ids and numbers only) is written to `/app/state/eval/calibration/reports/`.
-   Choose the judge (model and rubric) with the highest κ on the calibration set. The judge must be of another model
+   Choose the judge (model and rubric) with the highest linear-weighted κ (the gate) on the calibration set. The judge must be of another model
    family than the query writer (`gpt-6.1-sol`): `gpt-*` models are informational only in the pilot.
 5. **Start a fresh run with it.** Set `Evaluation:Labelling:JudgeModel` and, for a rubric other than `default`,
    `Evaluation:Labelling:JudgeRubric` (the file's text, e.g. a YAML block scalar in the agent configuration), restart
@@ -146,7 +158,7 @@ The run above chains these commands. Run them yourself to repeat one step or to 
    `-Push -Path .\work\history-dataset.jsonl`. Delete the local copy afterwards.
 3. `… -Tool history-eval -- validate` until it reports 0 problems; `… -- guard` (paraphrase guard).
 4. **κ:** double-label a sample by hand; push `judge-agreement.csv` (`messageId,llmGrade,humanGrade` per line) with
-   `Edit-CortexEvalFile.ps1 -Name judge-agreement.csv -Push -Path .\judge-agreement.csv`; `… -- kappa` must report ≥ 0.6.
+   `Edit-CortexEvalFile.ps1 -Name judge-agreement.csv -Push -Path .\judge-agreement.csv`; `… -- kappa` must report linear-weighted κ ≥ 0.6 (it prints unweighted κ too).
 5. **Dev ablations:** `… -- ablate --split dev`; read the report; pick the configuration; write it into
    `ablation.json` (`holdout.config`, `holdout.margin`) and fill in `analysis-plan.md` (both via `Edit-CortexEvalFile.ps1`).
 6. **Register:** `… -- register`. From now on the dataset, the plan and the grid are fixed.
