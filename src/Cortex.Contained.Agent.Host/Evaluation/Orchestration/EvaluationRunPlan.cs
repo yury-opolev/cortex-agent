@@ -81,6 +81,19 @@ public sealed class EvaluationRunState
 
     public double? MemoryKappa { get; set; }
 
+    /// <summary>Linear-weighted κ over every item: the gate (since 2026-11-28).</summary>
+    public double? WeightedKappa { get; set; }
+
+    public double? HistoryWeightedKappa { get; set; }
+
+    public double? MemoryWeightedKappa { get; set; }
+
+    /// <summary>The κ the gate used (<c>linear-weighted</c>), or null before the gate ran.</summary>
+    public string? KappaGate { get; set; }
+
+    /// <summary>A note recorded when the gate was amended after κ was observed (numbers only), or null.</summary>
+    public string? KappaGateNote { get; set; }
+
     /// <summary>True once κ failed the gate on the owner's locked grades: the grading panel stays open, read-only, until the run is cancelled.</summary>
     public bool KappaRejected { get; set; }
 

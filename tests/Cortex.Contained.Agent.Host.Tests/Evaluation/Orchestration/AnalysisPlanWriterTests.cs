@@ -63,6 +63,9 @@ public sealed class AnalysisPlanWriterTests
             PoolDepth = 10,
             Kappa = 0.71,
             ToolKappa = 0.68,
+            WeightedKappa = 0.76,
+            ToolWeightedKappa = 0.74,
+            KappaGateNote = "Gate amended after observing κ: test note.",
             KappaItems = 75,
             Baseline = "keyword-plain",
             Margin = 0.02,
@@ -72,8 +75,9 @@ public sealed class AnalysisPlanWriterTests
         Assert.Contains("480 queries, 150 dev / 330 test", plan, StringComparison.Ordinal);
         Assert.Contains("lookup 200, temporal 80", plan, StringComparison.Ordinal);
         Assert.Contains("by `claude-opus-5.5` (rubric `sha256:0123456789ab`)", plan, StringComparison.Ordinal);
-        Assert.Contains("κ = 0.710 on 75", plan, StringComparison.Ordinal);
-        Assert.Contains("(this dataset: 0.680)", plan, StringComparison.Ordinal);
+        Assert.Contains("- LLM-vs-human κ: linear-weighted 0.760 (the gate, ≥ 0.6), unweighted 0.710, on 75 blind", plan, StringComparison.Ordinal);
+        Assert.Contains("(this dataset: weighted 0.740, unweighted 0.680)", plan, StringComparison.Ordinal);
+        Assert.Contains("\n- Gate amended after observing κ: test note.", plan.ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.Contains("highest lower bound of the paired 95 % CI", plan, StringComparison.Ordinal);
         Assert.Contains("margin 0.02", plan, StringComparison.Ordinal);
         Assert.Contains("not part of this run", plan, StringComparison.Ordinal);

@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Evaluation;
+using Cortex.Contained.Agent.Host.Evaluation.Calibration;
 using Cortex.Contained.Agent.Host.Evaluation.Labelling;
 using Cortex.Contained.Agent.Host.Evaluation.Orchestration;
 
@@ -86,6 +87,8 @@ public sealed class GradingServiceTests : IDisposable
         Assert.False(done.Submitted);
         Assert.Null(done.Kappa);
         Assert.Null(done.HistoryKappa);
+        Assert.Null(done.WeightedKappa);
+        Assert.Null(done.HistoryWeightedKappa);
         Assert.False(File.Exists(Path.Combine(this.workspaces["history-eval"], "judge-agreement.csv")));
         Assert.True(EvalProtection.IsSealed(Path.Combine(this.workspaces["history-eval"], KappaSampleFile.FileName)));
         Assert.Equal(2, new GradingService(this.workspaces, () => this.protection).Item(0)!.HumanGrade);
@@ -106,6 +109,9 @@ public sealed class GradingServiceTests : IDisposable
         Assert.NotNull(submitted.Kappa);
         Assert.NotNull(submitted.HistoryKappa);
         Assert.Null(submitted.MemoryKappa);
+        Assert.Equal(AgreementStatistics.WeightedKappa([2, 0, 1], [2, 1, 1], KappaWeights.Linear), submitted.WeightedKappa);
+        Assert.Equal(AgreementStatistics.WeightedKappa([2, 0], [2, 1], KappaWeights.Linear), submitted.HistoryWeightedKappa);
+        Assert.Null(submitted.MemoryWeightedKappa);
         Assert.Equal(["101,2,2", "102,0,1"], File.ReadAllLines(Path.Combine(this.workspaces["history-eval"], "judge-agreement.csv")));
         Assert.Equal(["mem-a,1,1"], File.ReadAllLines(Path.Combine(this.workspaces["memory-eval"], "judge-agreement.csv")));
         Assert.Equal(submitted, this.service.Progress());
