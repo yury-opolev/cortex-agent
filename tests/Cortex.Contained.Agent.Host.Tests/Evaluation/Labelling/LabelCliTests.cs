@@ -79,7 +79,7 @@ public sealed class LabelCliTests : IAsyncDisposable
 
         var code = await LabelCli.RunAsync("history-eval", run, this.Context(new LabellingOptions { MinCallIntervalMs = 0 }), CancellationToken.None);
 
-        Assert.Equal(0, code);
+        Assert.True(code == 0, this.output.ToString());
         var dataset = workspace.ReadDataset();
         Assert.NotEmpty(dataset);
         Assert.Empty(EvalDataset.Validate(dataset));
