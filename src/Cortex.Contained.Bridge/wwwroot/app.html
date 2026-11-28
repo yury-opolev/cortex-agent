@@ -1528,8 +1528,10 @@
                                 <span class="small text-secondary" x-text="grading.grant ? 'Every item is graded. Submitting locks the grades and computes κ.' : 'Every item is graded: enter the password above, then submit.'"></span>
                             </div>
                             <div x-show="gradingLocked" class="alert alert-warning py-1 small mt-2 mb-0">
-                                <div>Grades submitted and locked. κ = <b x-text="number(run.grading?.kappa)"></b>
-                                    (history <span x-text="number(run.grading?.historyKappa)"></span>, memory <span x-text="number(run.grading?.memoryKappa)"></span>).</div>
+                                <div>Grades submitted and locked. Weighted κ = <b x-text="number(run.grading?.weightedKappa)"></b>
+                                    (the gate; history <span x-text="number(run.grading?.historyWeightedKappa)"></span>, memory <span x-text="number(run.grading?.memoryWeightedKappa)"></span>)
+                                    · unweighted κ = <span x-text="number(run.grading?.kappa)"></span>.</div>
+                                <div x-show="run.kappaGateNote" x-text="run.kappaGateNote"></div>
                                 <div x-show="run.message" x-text="run.message"></div>
                             </div>
                             <div x-show="grading.error" class="text-danger small mt-1" x-text="grading.error"></div>
@@ -1593,7 +1595,7 @@
                         <!-- Results -->
                         <template x-if="summary">
                         <div class="border rounded p-2 mb-3">
-                            <div class="fw-semibold mb-2">Results <span class="text-secondary fw-normal small" x-text="'(frozen ' + (summary.version || '—') + ', κ ' + number(summary.kappa?.all) + ' on ' + summary.kappa?.items + ' items)'"></span></div>
+                            <div class="fw-semibold mb-2">Results <span class="text-secondary fw-normal small" x-text="'(frozen ' + (summary.version || '—') + ', weighted κ ' + number(summary.kappa?.weighted) + ' (gate), unweighted κ ' + number(summary.kappa?.all) + ' on ' + summary.kappa?.items + ' items)'"></span></div>
                             <table class="table table-sm small mb-2">
                                 <thead><tr><th></th><th>Chosen</th><th>Δ nDCG@10 raw [95% CI]</th><th>Gate H (non-inferior)</th><th>Δ sanitised</th><th>raw − sanitised</th><th>Gate R</th></tr></thead>
                                 <tbody>
