@@ -47,7 +47,7 @@ function evalRunPanel() {
         start: { password: "", fresh: false },
         resume: { password: "" },
         grading: { password: "", grant: "", item: null, busy: false, error: "" },
-        dict: { password: "", suggestions: [], extra: [], draft: { term: "", kind: "person", entity: "" }, loaded: false, busy: false },
+        dict: { password: "", suggestions: [], extra: [], draft: { term: "", kind: "person", entity: "" }, loaded: false, busy: false, filter: "", source: "llm", minCount: 1 },
         exp: { password: "", passphrase: "", confirm: "" },
         summary: null,
         report: { key: "", text: "" },
@@ -230,7 +230,7 @@ function evalRunPanel() {
                 this.dict.suggestions = (file.content || "").split("\n").filter((l) => l.trim()).map((l) => {
                     const s = JSON.parse(l);
                     return { term: s.term, kind: evalRunKinds.includes(s.kind) ? s.kind : "person", count: s.count, source: s.source, accept: false, entity: "" };
-                });
+                }).sort((a, b) => (a.source === "llm" ? 0 : 1) - (b.source === "llm" ? 0 : 1) || b.count - a.count || a.term.localeCompare(b.term));
                 this.dict.loaded = true;
             } catch (e) {
                 Alpine.store("toast").error("Suggestions: " + (e.body?.error || e.message));
@@ -245,6 +245,20 @@ function evalRunPanel() {
             this.dict.draft = { term: "", kind: this.dict.draft.kind, entity: "" };
         },
 
+        // Suggestions matching the filters (LLM / heuristic / all, minimum count, text); the table shows the first 300.
+        get filteredSuggestions() {
+            const text = this.dict.filter.trim().toLowerCase();
+            const min = Number(this.dict.minCount) || 1;
+            return this.dict.suggestions.filter((s) =>
+                (this.dict.source === "all" || (this.dict.source === "llm") === (s.source === "llm"))
+                && s.count >= min
+                && (!text || s.term.toLowerCase().includes(text)));
+        },
+
+        get shownSuggestions() { return this.filteredSuggestions.slice(0, 300); },
+
+        setFiltered(accept) { for (const s of this.filteredSuggestions) s.accept = accept; },
+
         get acceptedTerms() {
             return this.dict.suggestions.filter((s) => s.accept).concat(this.dict.extra)
                 .map((s) => ({ term: s.term, kind: s.kind, entity: s.entity || null }));
@@ -253,7 +267,7 @@ function evalRunPanel() {
         async approveDictionary() {
             const ok = await this.control("dictionary", { password: this.dict.password, terms: this.acceptedTerms },
                 `${this.acceptedTerms.length} terms added; freezing the sanitised copy`);
-            if (ok) this.dict = { password: "", suggestions: [], extra: [], draft: { term: "", kind: "person", entity: "" }, loaded: false, busy: false };
+            if (ok) this.dict = { password: "", suggestions: [], extra: [], draft: { term: "", kind: "person", entity: "" }, loaded: false, busy: false, filter: "", source: "llm", minCount: 1 };
         },
 
         // ── Export ──────────────────────────────────────────────

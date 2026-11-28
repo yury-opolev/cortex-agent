@@ -1551,21 +1551,36 @@
                             </div>
                             <template x-if="dict.loaded">
                                 <div>
+                                    <div class="small text-secondary mb-2">Over-replacing is safe (the sanitised copy just reads less naturally); a missed personal term is caught by the leak check, which sends you back here. A good start: select all LLM suggestions, then skim the heuristic ones seen most often.</div>
+                                    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                                        <select class="form-select form-select-sm" style="max-width: 190px;" x-model="dict.source">
+                                            <option value="llm">LLM suggestions</option>
+                                            <option value="heuristic">Heuristic suggestions</option>
+                                            <option value="all">All suggestions</option>
+                                        </select>
+                                        <input type="number" min="1" class="form-control form-control-sm" style="max-width: 110px;" x-model="dict.minCount" title="Seen at least">
+                                        <input class="form-control form-control-sm" style="max-width: 200px;" placeholder="Filter terms" x-model="dict.filter">
+                                        <button class="btn btn-sm btn-outline-primary" @click="setFiltered(true)" x-text="'Select ' + filteredSuggestions.length + ' matching'"></button>
+                                        <button class="btn btn-sm btn-outline-secondary" @click="setFiltered(false)">Clear matching</button>
+                                        <span class="small text-secondary" x-text="dict.suggestions.filter(s => s.accept).length + ' of ' + dict.suggestions.length + ' selected'"></span>
+                                    </div>
                                     <div style="max-height: 300px; overflow: auto;">
                                         <table class="table table-sm small mb-2">
-                                            <thead><tr><th></th><th>Term</th><th>Kind</th><th>Same person as</th><th>Seen</th></tr></thead>
+                                            <thead><tr><th></th><th>Term</th><th>Kind</th><th>Same person as</th><th>Seen</th><th>From</th></tr></thead>
                                             <tbody>
-                                                <template x-for="s in dict.suggestions" :key="s.term + s.source">
+                                                <template x-for="s in shownSuggestions" :key="s.term + s.source">
                                                     <tr>
                                                         <td><input type="checkbox" class="form-check-input" x-model="s.accept"></td>
                                                         <td x-text="s.term"></td>
                                                         <td><select class="form-select form-select-sm" x-model="s.kind"><template x-for="k in kinds" :key="k"><option :value="k" x-text="k"></option></template></select></td>
                                                         <td><input class="form-control form-control-sm" x-model="s.entity" placeholder="optional"></td>
                                                         <td x-text="s.count"></td>
+                                                        <td x-text="s.source === 'llm' ? 'LLM' : 'heuristic'"></td>
                                                     </tr>
                                                 </template>
                                             </tbody>
                                         </table>
+                                        <div class="small text-secondary" x-show="filteredSuggestions.length > shownSuggestions.length" x-text="'Showing 300 of ' + filteredSuggestions.length + ' matching; narrow the filter to see the rest (Select matching includes all of them).'"></div>
                                     </div>
                                     <div class="d-flex gap-2 mb-2">
                                         <input class="form-control form-control-sm" placeholder="Add a term" x-model="dict.draft.term" @keydown.enter.prevent="addTerm()">
