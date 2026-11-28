@@ -95,7 +95,7 @@ public static class AnalysisPlanWriter
         text.AppendLine(CultureInfo.InvariantCulture, $"- Candidates: every configuration in `ablation.json` except `{facts.Baseline}`, the `*-model-queries` configurations and reranked ones, with dev judged@10 ≥ {ConfigSelector.MinJudged.ToString(CultureInfo.InvariantCulture)}.");
         text.AppendLine(CultureInfo.InvariantCulture, $"- Chosen: the highest lower bound of the paired 95 % CI of Δ nDCG@10 vs `{facts.Baseline}` on dev; ties by the higher mean, then by name. It becomes `holdout.config` with margin {facts.Margin.ToString(CultureInfo.InvariantCulture)}.");
         text.AppendLine(facts.Reranker
-            ? "- Gate R: the rerank curve on dev (normal load, the chosen configuration as base); the cell with the highest CI lower bound among cells with p95 ≤ 2.5 s and a lower bound > 0 is added as `<config>-rerank-<cell>` and tested by `gate-r` on test; no such cell, no Gate R."
+            ? "- Gate R: the rerank curve on dev (normal load; base: the chosen configuration when it is hybrid, otherwise the hybrid configuration chosen by the same rule among the hybrid ones, since reranking is a stage of hybrid search); the cell with the highest CI lower bound among cells with p95 ≤ 2.5 s and a lower bound > 0 is added as `<config>-rerank-<cell>` and tested by `gate-r` on test; no such cell, no Gate R."
             : "- Gate R: not part of this run (the reranker was off).");
         text.AppendLine();
         text.AppendLine("## Statistics");
@@ -107,6 +107,22 @@ public static class AnalysisPlanWriter
             ? "- Gate H for memory passes when the primary comparison is non-inferior and no category's CI shows a loss the owner will not accept; only then switch `MemoryMcp:Search:DefaultMode`."
             : "- Gate H passes when the primary comparison is non-inferior and the behaviour gate thresholds hold.");
         return text.ToString();
+    }
+
+    /// <summary>
+    /// <paramref name="plan"/> with the Gate R base stated under the Gate R rule (replacing an earlier statement), used when
+    /// the base differs from the selected configuration.
+    /// </summary>
+    public static string WithRerankBase(string plan, string rerankBase, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        const string Prefix = "- Reranker (Gate R) base: ";
+        var line = $"{Prefix}{rerankBase} (the best hybrid configuration on dev; {reason}).";
+        var lines = plan.Split('\n').Where(l => !l.StartsWith(Prefix, StringComparison.Ordinal)).ToList();
+        var gate = lines.FindIndex(l => l.StartsWith("- Gate R:", StringComparison.Ordinal));
+        var ending = plan.Contains("\r\n", StringComparison.Ordinal) ? "\r" : string.Empty;
+        lines.Insert(gate < 0 ? lines.Count : gate + 1, line + ending);
+        return string.Join('\n', lines);
     }
 
     private static string Counts(IReadOnlyDictionary<string, int> counts) =>
@@ -133,6 +149,17 @@ public static class ConfigSelector
             .ThenBy(c => c.Config, StringComparer.Ordinal)
             .Select(c => c.Config)
             .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The base of the rerank curve and Gate R: <paramref name="selected"/> when it is one of <paramref name="hybrids"/>
+    /// (reranking is a stage of hybrid search), otherwise the hybrid configuration <see cref="Select"/> chooses among
+    /// <paramref name="hybrids"/>; null when none qualifies.
+    /// </summary>
+    public static string? RerankBase(AblationReport dev, string baseline, string selected, IReadOnlyCollection<string> hybrids)
+    {
+        ArgumentNullException.ThrowIfNull(hybrids);
+        return hybrids.Contains(selected) ? selected : Select(dev, baseline, hybrids);
     }
 }
 
