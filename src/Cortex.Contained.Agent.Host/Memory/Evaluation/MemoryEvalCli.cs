@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Cortex.Contained.Agent.Host.Evaluation;
+using Cortex.Contained.Agent.Host.Evaluation.Calibration;
 using Cortex.Contained.Agent.Host.Evaluation.Frozen;
 using Cortex.Contained.Agent.Host.Reranking;
 using Cortex.Contained.Agent.Host.Reranking.Evaluation;
@@ -431,10 +432,16 @@ public static class MemoryEvalCli
             .Where(cells => cells.Length == 3 && int.TryParse(cells[1], CultureInfo.InvariantCulture, out _) && int.TryParse(cells[2], CultureInfo.InvariantCulture, out _))
             .Select(cells => (Llm: int.Parse(cells[1], CultureInfo.InvariantCulture), Human: int.Parse(cells[2], CultureInfo.InvariantCulture)))
             .ToList();
-        var kappa = EvalStatistics.CohensKappa(pairs.Select(p => p.Llm).ToList(), pairs.Select(p => p.Human).ToList());
+        var llm = pairs.Select(p => p.Llm).ToList();
+        var human = pairs.Select(p => p.Human).ToList();
+        var kappa = EvalStatistics.CohensKappa(llm, human);
+        // The gate is the linear-weighted κ (graded labels); unweighted κ is reported alongside.
+        var weighted = AgreementStatistics.WeightedKappa(llm, human, KappaWeights.Linear);
+        var usable = weighted >= MinKappa;
+        var shown = weighted is { } w ? w.ToString("F3", CultureInfo.InvariantCulture) : "n/a";
         await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture,
-            $"LLM-vs-human κ = {kappa:F3} on {pairs.Count} items: {(kappa >= MinKappa ? "usable" : "below 0.6, LLM labels may not be used")}")).ConfigureAwait(false);
-        return kappa >= MinKappa ? 0 : 1;
+            $"LLM-vs-human κ: linear-weighted {shown} (gate), unweighted {kappa:F3} on {pairs.Count} items: {(usable ? "usable" : "below 0.6, LLM labels may not be used")}")).ConfigureAwait(false);
+        return usable ? 0 : 1;
     }
 
     private static string NewRunDirectory(MemoryEvalWorkspace workspace, string kind) =>
