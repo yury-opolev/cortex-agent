@@ -26,6 +26,10 @@ public sealed class EvaluationRunServiceTests : IDisposable
     private int freezes;
     private readonly Queue<int> labelExits = new();
     private TaskCompletionSource<int>? initGate;
+    private bool reranker;
+    private bool keywordWins;
+    private double historyHybridJudged = 1;
+    private int curveFailures;
 
     public EvaluationRunServiceTests()
     {
@@ -34,7 +38,7 @@ public sealed class EvaluationRunServiceTests : IDisposable
             Path.Combine(this.root, "memory"),
             Path.Combine(this.root, "eval"),
             () => this.protection,
-            () => false,
+            () => this.reranker,
             () => new LabellingOptions { HistoryQueries = 500, MemoryQueries = 250 });
         (this.jobs, this.service) = this.Create();
     }
@@ -82,7 +86,14 @@ public sealed class EvaluationRunServiceTests : IDisposable
                 new MemoryEvalWorkspace(directory).WritePlan(new MemoryAblationPlan { Configs = [new() { Name = "dense", Mode = MemorySearchMode.Dense }, new() { Name = "hybrid-rrf20", RrfK = 20 }] });
                 return 0;
             case "init":
-                new EvalWorkspace(directory).WritePlan(new AblationPlan { Configs = [new() { Name = AblationGrid.Baseline, Mode = HistorySearchMode.Keyword }, new() { Name = "hybrid-rrf20", RrfK = 20 }, new() { Name = "hybrid-model-queries", UseModelQuery = true }] });
+                new EvalWorkspace(directory).WritePlan(new AblationPlan
+                {
+                    Configs =
+                    [
+                        new() { Name = AblationGrid.Baseline, Mode = HistorySearchMode.Keyword }, new() { Name = "keyword-stemmed", Mode = HistorySearchMode.Keyword },
+                        new() { Name = "hybrid-rrf20", RrfK = 20 }, new() { Name = "hybrid-model-queries", UseModelQuery = true },
+                    ],
+                });
                 return 0;
             case "label" when this.labelExits.TryDequeue(out var exit):
                 await run.Output.WriteLineAsync("label stopped: exit " + exit);
@@ -103,10 +114,30 @@ public sealed class EvaluationRunServiceTests : IDisposable
                 var calibration = new CalibrationScore(0, 0);
                 var report = new AblationReport(
                     [],
-                    [new(baseline, 4, 0.4, 0.4, 0.4, 1, null, null, calibration, 10), new("hybrid-rrf20", 4, 0.5, 0.5, 0.5, 1, null, null, calibration, 12), new("hybrid-model-queries", 4, 0.9, 0.9, 0.9, 1, null, null, calibration, 12)],
-                    [new("hybrid-rrf20", baseline, "all", 4, 0.1, 0.02, 0.2, 0.04), new("hybrid-model-queries", baseline, "all", 4, 0.5, 0.4, 0.6, 0.01)]);
+                    [
+                        new(baseline, 4, 0.4, 0.4, 0.4, 1, null, null, calibration, 10), new("keyword-stemmed", 4, 0.45, 0.45, 0.45, 1, null, null, calibration, 10),
+                        new("hybrid-rrf20", 4, 0.5, 0.5, 0.5, memory ? 1 : this.historyHybridJudged, null, null, calibration, 12), new("hybrid-model-queries", 4, 0.9, 0.9, 0.9, 1, null, null, calibration, 12),
+                    ],
+                    [
+                        new("keyword-stemmed", baseline, "all", 4, 0.05, this.keywordWins ? 0.03 : 0.01, 0.1, 0.04), new("hybrid-rrf20", baseline, "all", 4, 0.1, 0.02, 0.2, 0.04),
+                        new("hybrid-model-queries", baseline, "all", 4, 0.5, 0.4, 0.6, 0.01),
+                    ]);
                 await File.WriteAllTextAsync(Path.Combine(ablate, "results.json"), JsonSerializer.Serialize(report, JsonSerializerOptions.Web), cancellationToken);
                 await run.Output.WriteLineAsync("Report: " + Path.Combine(ablate, "report.md"));
+                return 0;
+            case "rerank-curve" when run.Args[^1] == "keyword-stemmed" || this.curveFailures-- > 0:
+                await run.Output.WriteLineAsync($"ablation.json has no hybrid configuration '{run.Args[^1]}' without reranking");
+                return 1;
+            case "rerank-curve":
+                var curve = Path.Combine(runs, "rerank-curve-normal-dev-1");
+                Directory.CreateDirectory(curve);
+                await File.WriteAllTextAsync(Path.Combine(curve, "curve.json"), """{"rows":[{"condition":"normal","cell":"top15-chars1200","queries":4,"deltaNdcg":0.05,"low":0.01,"high":0.09,"pValue":0.01,"p50RerankMs":100,"p95RerankMs":400,"p95EndToEndMs":900,"applied":4,"failed":0,"skipped":0}]}""", cancellationToken);
+                await run.Output.WriteLineAsync("Curve: " + Path.Combine(curve, "curve.md"));
+                return 0;
+            case "gate-r":
+                var gateR = Path.Combine(runs, "gate-r-1");
+                Directory.CreateDirectory(gateR);
+                await File.WriteAllTextAsync(Path.Combine(gateR, "verdict.json"), "{\"passed\":true}", cancellationToken);
                 return 0;
             case "register":
                 await File.WriteAllTextAsync(Path.Combine(directory, "preregistration.json"), "{}", cancellationToken);
@@ -519,5 +550,77 @@ public sealed class EvaluationRunServiceTests : IDisposable
         Assert.Null(this.service.Resume());
         var state = await this.UntilAsync(s => s.Phase == EvaluationRunPlan.LabelHistory);
         Assert.Equal(RunStatus.Running, state.Status);
+    }
+
+    private async Task<EvaluationRunState> UntilDictionaryAsync()
+    {
+        this.service.Start(fresh: false);
+        await this.UntilAsync(s => s.Waiting == RunWait.Grading);
+        this.GradeAll(i => i % 3);
+        this.service.SubmitGrading();
+        return await this.UntilAsync(s => s.Waiting == RunWait.Dictionary || s.Status == RunStatus.Stopped);
+    }
+
+    [Fact]
+    public async Task Run_RerankerOnAndKeywordSelected_CurveAndGateRBuildOnTheBestHybrid()
+    {
+        (this.reranker, this.keywordWins) = (true, true);
+
+        var state = await this.UntilDictionaryAsync();
+
+        Assert.Equal(RunStatus.Waiting, state.Status);
+        Assert.Equal("keyword-stemmed", state.Selected["history-eval"]);
+        Assert.Equal("keyword-stemmed", new EvalWorkspace(this.environment.HistoryWorkspace).ReadPlan().Holdout!.Config);
+        Assert.Equal(new Dictionary<string, string> { ["history-eval"] = "hybrid-rrf20", ["memory-eval"] = "hybrid-rrf20" }, state.RerankBases);
+        Assert.Contains("history-eval rerank-curve --condition normal --base hybrid-rrf20", this.calls);
+        Assert.Equal("hybrid-rrf20-rerank-top15-chars1200", state.RerankConfigs["history-eval"]);
+        Assert.Contains(new EvalWorkspace(this.environment.HistoryWorkspace).ReadPlan().Configs, c => c.Name == "hybrid-rrf20-rerank-top15-chars1200" && c.RrfK == 20 && c.RerankTopN == 15);
+        Assert.Contains("history-eval gate-r --config hybrid-rrf20-rerank-top15-chars1200", this.calls);
+        Assert.Contains("memory-eval gate-r --config hybrid-rrf20-rerank-top15-chars1200", this.calls);
+        Assert.Contains(
+            "- Reranker (Gate R) base: hybrid-rrf20 (the best hybrid configuration on dev; the selected configuration is keyword-only).",
+            await File.ReadAllTextAsync(Path.Combine(this.environment.HistoryWorkspace, "analysis-plan.md")),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("Reranker (Gate R) base", await File.ReadAllTextAsync(Path.Combine(this.environment.MemoryWorkspace, "analysis-plan.md")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_RerankerOnAndNoQualifyingHybrid_SkipsGateRForThatTool()
+    {
+        (this.reranker, this.keywordWins, this.historyHybridJudged) = (true, true, 0.5);
+
+        var state = await this.UntilDictionaryAsync();
+
+        Assert.Equal(RunStatus.Waiting, state.Status);
+        Assert.False(state.RerankBases.ContainsKey("history-eval"));
+        Assert.DoesNotContain(this.calls, c => c.StartsWith("history-eval rerank-curve", StringComparison.Ordinal) || c.StartsWith("history-eval gate-r", StringComparison.Ordinal));
+        Assert.Contains("memory-eval rerank-curve --condition normal --base hybrid-rrf20", this.calls);
+    }
+
+    [Fact]
+    public async Task Resume_StoppedInRerankCurveWithoutBases_ChoosesTheHybridBaseAndRunsTheCurveAgain()
+    {
+        (this.reranker, this.keywordWins, this.curveFailures) = (true, true, 1);
+        var stopped = await this.UntilDictionaryAsync();
+        Assert.Equal((RunStatus.Stopped, EvaluationRunPlan.RerankCurve), (stopped.Status, stopped.Phase));
+
+        // The run as the earlier version left it: the curve ran on the selected keyword configuration and no bases were stored.
+        this.service.Dispose();
+        this.jobs.Dispose();
+        var store = new EvaluationRunStore(Path.Combine(this.environment.RunDirectory, "run.json"));
+        var old = store.Load()!;
+        old.RerankBases.Clear();
+        old.Step = 0;
+        store.Save(old);
+        (this.jobs, this.service) = this.Create();
+        this.calls.Clear();
+
+        Assert.Null(this.service.Resume());
+        var state = await this.UntilAsync(s => s.Waiting == RunWait.Dictionary || s.Status == RunStatus.Stopped);
+
+        Assert.Equal(RunStatus.Waiting, state.Status);
+        Assert.Equal("hybrid-rrf20", state.RerankBases["history-eval"]);
+        Assert.Equal(["history-eval rerank-curve --condition normal --base hybrid-rrf20", "memory-eval rerank-curve --condition normal --base hybrid-rrf20"], this.calls.Take(2));
+        Assert.Equal("hybrid-rrf20-rerank-top15-chars1200", state.RerankConfigs["history-eval"]);
     }
 }

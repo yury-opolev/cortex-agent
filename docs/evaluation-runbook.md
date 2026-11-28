@@ -164,7 +164,7 @@ The run above chains these commands. Run them yourself to repeat one step or to 
 6. **Register:** `… -- register`. From now on the dataset, the plan and the grid are fixed.
 7. **Holdout on raw data:** `… -- holdout`. This is the Gate H result (D6).
 8. **Reranker (Gate R, optional):** `… -- rerank-curve --condition normal` (also `embedder-busy`, `cold`), then
-   `… -- gate-r --config <name>`. The Bridge must have the reranker switched on (Recall page).
+   `… -- gate-r --config <name>`. The Bridge must have the reranker switched on (Recall page). Gate R is measured on the best hybrid configuration on dev (the selected one if it is hybrid), because reranking is a stage of hybrid search; the run records that base (`rerankBases` in `run.json`, a line in the analysis plan when it differs from the selected one).
 
 ### A2. Curated memory — Gate H for memory
 
