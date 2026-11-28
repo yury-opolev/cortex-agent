@@ -40,7 +40,8 @@ public sealed class EvaluationRunPlanTests
     {
         var state = At(EvaluationRunPlan.Select);
         state.Reranker = true;
-        state.Selected["history-eval"] = "hybrid-rrf20";
+        state.Selected["history-eval"] = "keyword-stemmed";
+        state.RerankBases["history-eval"] = "hybrid-rrf20";
 
         Assert.Equal(EvaluationRunPlan.RerankCurve, EvaluationRunPlan.Next(state));
         state.Phase = EvaluationRunPlan.RerankCurve;
@@ -52,6 +53,15 @@ public sealed class EvaluationRunPlanTests
         Assert.Equal(["history-eval gate-r --config hybrid-rrf20-rerank-top15-chars1200"], EvaluationRunPlan.Jobs(state).Select(j => j.Label));
     }
 
+    [Fact]
+    public void Next_WithRerankerButNoHybridBase_SkipsTheCurve()
+    {
+        var state = At(EvaluationRunPlan.Select);
+        state.Reranker = true;
+        state.Selected["history-eval"] = "keyword-stemmed";
+
+        Assert.Equal(EvaluationRunPlan.Register, EvaluationRunPlan.Next(state));
+    }
     [Fact]
     public void Record_ReportPathsVersionAndLeaks()
     {
@@ -82,6 +92,7 @@ public sealed class EvaluationRunPlanTests
             Assert.Null(loaded.WeightedKappa);
             Assert.Null(loaded.KappaGate);
             Assert.Null(loaded.KappaGateNote);
+            Assert.Empty(loaded.RerankBases);
         }
         finally
         {
