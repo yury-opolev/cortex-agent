@@ -39,6 +39,9 @@ public static class EventTypes
     /// <summary>A send failed in transport; whether it arrived is unknown.</summary>
     public const string DeliveryUnknown = "delivery_unknown";
 
+    /// <summary>An outbound send was refused before reaching the Bridge (dedup, rate cap, breaker, expiry).</summary>
+    public const string DeliverySuppressed = "delivery_suppressed";
+
     /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
     public const string DigestUpdated = "digest_updated";
 
