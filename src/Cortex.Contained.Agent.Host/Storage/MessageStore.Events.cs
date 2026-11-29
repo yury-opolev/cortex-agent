@@ -68,7 +68,11 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
                  ORDER BY t.Seq DESC LIMIT 1),
                (SELECT json_extract(t.Payload, '$.delivered') FROM Events t
                  WHERE t.OperationId = a.OperationId AND t.Type = 'delivery_acknowledged'
-                 ORDER BY t.Seq DESC LIMIT 1)
+                 ORDER BY t.Seq DESC LIMIT 1),
+               json_extract(a.Payload, '$.grounding.counts.grounded'),
+               json_extract(a.Payload, '$.grounding.counts.owner'),
+               json_extract(a.Payload, '$.grounding.counts.ungrounded'),
+               json_extract(a.Payload, '$.grounding.partial')
         FROM Events a
         WHERE a.Type = 'delivery_attempted' AND a.Ts >= @since
           AND NOT (COALESCE(json_extract(a.Payload, '$.via'), '') = 'reply' AND a.AuthorKind = 'main')
@@ -105,7 +109,14 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
                 Producer: reader.IsDBNull(7) ? null : reader.GetString(7),
                 AttemptEventId: reader.GetString(0),
                 EvidenceCount: reader.GetInt32(8),
-                State: state));
+                State: state,
+                Grounding: reader.IsDBNull(11)
+                    ? null
+                    : new DeliveryGroundingCounts(
+                        reader.GetInt32(11),
+                        reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
+                        reader.IsDBNull(13) ? 0 : reader.GetInt32(13),
+                        !reader.IsDBNull(14) && reader.GetInt64(14) != 0)));
         }
 
         return result;

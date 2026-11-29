@@ -119,4 +119,33 @@ public sealed class RecentDeliveriesTests : IAsyncDisposable
 
         Assert.Single(deliveries, d => d.OperationId == "op_twice");
     }
+
+    [Fact]
+    public async Task ListRecentDeliveriesAsync_LabelledAttempt_CarriesGroundingCounts()
+    {
+        await this.store.AppendAsync(
+            new EventDraft(EventTypes.DeliveryAttempted, AuthorKinds.ScheduledTask)
+            {
+                ChannelId = "discord-dm",
+                OperationId = "op_g",
+                Ts = T0,
+                Payload = new JsonObject
+                {
+                    ["via"] = "proactive",
+                    ["grounding"] = new JsonObject
+                    {
+                        ["v"] = 1,
+                        ["partial"] = false,
+                        ["counts"] = new JsonObject { ["grounded"] = 3, ["owner"] = 1, ["ungrounded"] = 1 },
+                    },
+                },
+            },
+            CancellationToken.None);
+        await this.AttemptAsync("op_plain", T0.AddMinutes(1));
+
+        var list = await this.store.ListRecentDeliveriesAsync(T0.AddMinutes(-1), 10, CancellationToken.None);
+
+        Assert.Null(list[0].Grounding);
+        Assert.Equal(new DeliveryGroundingCounts(3, 1, 1, Partial: false), list[1].Grounding);
+    }
 }

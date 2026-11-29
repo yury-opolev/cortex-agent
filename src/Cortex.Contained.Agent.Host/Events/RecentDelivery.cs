@@ -24,6 +24,7 @@ public static class DeliveryStates
 /// <param name="AttemptEventId">Evidence id of the <c>delivery_attempted</c> event.</param>
 /// <param name="EvidenceCount">Tool-result evidence ids linked from the attempt.</param>
 /// <param name="State">See <see cref="DeliveryStates"/>.</param>
+/// <param name="Grounding">Label counts of the first attempt, when it was labelled.</param>
 public sealed record RecentDelivery(
     string OperationId,
     DateTimeOffset AttemptedAt,
@@ -34,4 +35,12 @@ public sealed record RecentDelivery(
     string? Producer,
     string AttemptEventId,
     int EvidenceCount,
-    string State);
+    string State,
+    DeliveryGroundingCounts? Grounding = null);
+
+/// <summary>Grounding label counts of a delivery (from <c>delivery_attempted.grounding.counts</c>).</summary>
+/// <param name="Grounded">Values found in the run's data.</param>
+/// <param name="Owner">Values stated by the owner.</param>
+/// <param name="Ungrounded">Values not found.</param>
+/// <param name="Partial">The run's evidence was incomplete.</param>
+public sealed record DeliveryGroundingCounts(int Grounded, int Owner, int Ungrounded, bool Partial);

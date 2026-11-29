@@ -83,4 +83,14 @@ public sealed class DeliveriesProjectionTests
         Assert.Equal("unavailable (storage locked)", section!.Body);
         await this.events.DidNotReceiveWithAnyArgs().ListRecentDeliveriesAsync(default, default, default);
     }
+
+    [Fact]
+    public async Task RenderAsync_LabelledDelivery_EndsWithGroundedCount()
+    {
+        this.Returns(Delivery() with { Grounding = new DeliveryGroundingCounts(3, 0, 1, Partial: false) });
+
+        var section = await this.Projection().RenderAsync(StateTestKit.Context(), 700, CancellationToken.None);
+
+        Assert.EndsWith("· ev_abc (3 evidence) · grounded 3/4", section!.Body, StringComparison.Ordinal);
+    }
 }

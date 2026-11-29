@@ -1,5 +1,6 @@
 using System.Globalization;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Config;
 using Microsoft.Extensions.Options;
@@ -74,9 +75,13 @@ public sealed class DeliveriesProjection : IStateProjection
             author += " (" + AuthorIdLabel(delivery.AuthorKind) + " " + PromptText.Sanitize(delivery.AuthorId) + ")";
         }
 
-        return string.Create(
+        var line = string.Create(
             CultureInfo.InvariantCulture,
             $"{StateTime.Clock(delivery.AttemptedAt, context.Now, context.Clock.Zone)} → {delivery.ChannelId ?? "?"} · by {author} · {delivery.State} · {delivery.AttemptEventId} ({delivery.EvidenceCount} evidence)");
+        return delivery.Grounding is { } counts
+            && GroundingRenderer.TailFragment(counts.Grounded, counts.Owner, counts.Ungrounded, counts.Partial) is { } grounding
+            ? line + " · " + grounding
+            : line;
     }
 
     private static string AuthorIdLabel(string authorKind) => authorKind switch
