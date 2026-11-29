@@ -10,7 +10,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// Persists subagent task state in SQLite. Supports CRUD operations,
 /// crash recovery, and tiered retention cleanup.
 /// </summary>
-public sealed partial class SubagentSessionStore : SqliteStoreBase
+public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentStateReader
 {
     private readonly Lock syncLock = new();
     private readonly ILogger<SubagentSessionStore> logger;
