@@ -258,6 +258,83 @@ public sealed class TextSanitiserTests
         Assert.Equal($"{guids} call {sanitiser.Sanitise("87654321")}, {sanitiser.Sanitise("Ada")}", output);
     }
 
+    private static readonly string[] TermForms =
+    [
+        """{"term":"Alvenia","kind":"person"}""",
+        """{"term":"X. Søren Ølsen","kind":"person"}""",
+        """{"term":"Krøllvik","kind":"place"}""",
+        """{"term":"Анна","kind":"person"}""",
+        """{"term":"Strauß","kind":"person"}""",
+        """{"term":"Mette","kind":"person"}""",
+        """{"term":"Ida","kind":"person"}""",
+        """{"term":"Bjørnebo Café","kind":"org"}""",
+        """{"term":"example.org","kind":"public-host"}""",
+    ];
+
+    // Spellings the leakage check folds to the term: case, diacritics added, removed or swapped (ø/o, é/e, ß/ss).
+    private static IEnumerable<string> Spellings(string term, Random random)
+    {
+        var folded = SanitiserLexicon.Canonical(term);
+        yield return term;
+        yield return folded;
+        yield return term.ToUpperInvariant();
+        yield return term.ToLowerInvariant();
+        for (var n = 0; n < 6; n++)
+        {
+            var mixed = new System.Text.StringBuilder();
+            foreach (var c in term)
+            {
+                var plain = SanitiserLexicon.Canonical(c.ToString());
+                var pick = random.Next(4);
+                mixed.Append(pick switch
+                {
+                    0 when plain.Length > 0 => plain,
+                    1 when plain == "e" => "é",
+                    1 when plain == "o" => "ö",
+                    1 when plain == "a" => "á",
+                    2 => char.ToUpperInvariant(c).ToString(),
+                    _ => c.ToString(),
+                });
+            }
+
+            yield return mixed.ToString();
+        }
+    }
+
+    [Fact]
+    public void Sanitise_EveryDictionaryForm_LeakageCheckFindsNoTerm()
+    {
+        var lexicon = Dictionary(TermForms);
+        var sanitiser = Sanitiser(lexicon);
+        var random = new Random(4242);
+        var outputs = new List<(string Input, string Output)>();
+        foreach (var term in lexicon.Entries.Where(e => e.Kind != "public-host").Select(e => e.Term))
+        {
+            foreach (var form in Spellings(term, random).ToList())
+            {
+                string[] texts =
+                [
+                    $"met {form} today", $"{form}2024 and 2024{form}", $"{form}_notes.md", $"({form}), \"{form}\"",
+                    System.Text.Json.JsonSerializer.Serialize(new { q = $"to {form}" }, System.Text.Json.JsonSerializerOptions.Web),
+                ];
+                outputs.AddRange(texts.Select(t => (t, sanitiser.Sanitise(t))));
+            }
+        }
+
+        var failures = new List<string>();
+        foreach (var (input, output) in outputs)
+        {
+            var scanner = new LeakageScanner(lexicon, sanitiser.Pseudonyms);
+            scanner.Scan("messages.Content", output);
+            if (!scanner.Passed)
+            {
+                failures.Add(input + " => " + output + " : " + string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+            }
+        }
+
+        Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(15)));
+    }
+
     [Fact]
     public void Sanitise_CleanText_Unchanged()
     {

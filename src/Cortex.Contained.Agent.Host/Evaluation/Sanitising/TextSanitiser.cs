@@ -102,15 +102,11 @@ public sealed partial class TextSanitiser
             }
         }
 
-        if (this.dictionary.Matcher is { } matcher)
+        foreach (var term in this.dictionary.FindTerms(input))
         {
-            foreach (Match term in matcher.Matches(input))
+            if (Free(term.Index, term.Length) && this.dictionary.Lookup(term.Term) is { } entry)
             {
-                if (Free(term.Index, term.Length) && this.dictionary.Lookup(term.Groups["term"].Value) is { } entry)
-                {
-                    var pseudonym = this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term));
-                    spans.Add((term.Index, term.Length, pseudonym + term.Groups["suffix"].Value));
-                }
+                spans.Add((term.Index, term.Length, this.TermPseudonym(entry) + term.Suffix));
             }
         }
 
@@ -182,25 +178,23 @@ public sealed partial class TextSanitiser
             }
         }
 
-        // Dictionary terms spelled with escapes (pasted JSON: S\u00F8ren) are found in the decoded view the leakage check reads.
+        // Dictionary terms as the leakage check reads them: escapes decoded (pasted JSON: S\u00F8ren), then folded.
         var (decoded, starts, ends) = ResidualRules.DecodeJsonEscapes(text);
-        if (this.dictionary.Matcher is { } matcher && starts is not null && ends is not null)
+        foreach (var term in this.dictionary.FindTerms(decoded))
         {
-            foreach (Match term in matcher.Matches(decoded))
+            var start = starts is null ? term.Index : starts[term.Index];
+            var end = ends is null ? term.Index + term.Length : ends[term.Index + term.Length - 1];
+            if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Term) is { } entry)
             {
-                var start = starts[term.Index];
-                var end = ends[term.Index + term.Length - 1];
-                if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Groups["term"].Value) is { } entry)
-                {
-                    var pseudonym = this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term)) + term.Groups["suffix"].Value;
-                    Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + pseudonym + (end < text.Length && Produced(end) ? " " : string.Empty));
-                }
+                Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + this.TermPseudonym(entry) + term.Suffix + (end < text.Length && Produced(end) ? " " : string.Empty));
             }
         }
 
         edits.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Length.CompareTo(b.Length));
         return edits;
     }
+
+    private string TermPseudonym(LexiconEntry entry) => this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term));
 
     private string Pseudonym(string kind, string value) => kind switch
     {

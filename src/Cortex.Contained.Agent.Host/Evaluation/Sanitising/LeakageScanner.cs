@@ -1,6 +1,4 @@
-using System.Text.RegularExpressions;
 using Cortex.Contained.Contracts.Security;
-using MemoryMcp.Core.Retrieval;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 
@@ -22,17 +20,17 @@ public sealed record LeakageFinding(string Location, string Kind, int Count)
 /// <summary>
 /// The fail-closed residual-leakage check of a sanitised corpus. Every sanitised text (messages, channel and user
 /// ids, tool-call summaries, memories, tags, query datasets, plans) is normalised (NFKC, zero-width removed) and
-/// scanned for: owner dictionary terms on the folded text (no case, no diacritics, so spelling variants the
-/// sanitiser missed are caught; same word and inflection rules as the sanitiser, <c>_</c> and digits are boundaries); the personal-identifier patterns of <see cref="SensitiveDataRedactor"/>; digit
+/// scanned for: owner dictionary terms on the folded text (<see cref="SanitiserLexicon.FindTerms"/>, the matching the
+/// sanitiser uses: no case, no diacritics, <c>_</c> and digits are boundaries); the personal-identifier patterns of <see cref="SensitiveDataRedactor"/>; digit
 /// runs of 9 or more; <c>@handles</c>; URL hosts that are neither public nor pseudonyms. Produced pseudonyms are
 /// exempt (the non-dictionary rules are <see cref="ResidualRules"/>, which the sanitiser applies to its own output). A single
 /// finding fails the freeze: the version is deleted, the report lists locations, kinds and value shapes (no letter, no digit).
 /// </summary>
-public sealed partial class LeakageScanner
+public sealed class LeakageScanner
 {
     private readonly HashSet<string> pseudonyms;
     private readonly IReadOnlySet<string> publicHosts;
-    private readonly Regex? terms;
+    private readonly SanitiserLexicon lexicon;
     private const int MaxShapes = 5;
 
     private readonly Dictionary<(string Location, string Kind), Entry> findings = [];
@@ -48,8 +46,7 @@ public sealed partial class LeakageScanner
         this.termsOnly = termsOnly;
         this.pseudonyms = pseudonyms.ToHashSet(StringComparer.Ordinal);
         this.publicHosts = lexicon.PublicHosts;
-        var folded = lexicon.Entries.Where(e => e.Kind != "public-host").Select(e => SanitiserLexicon.Canonical(e.Term)).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        this.terms = folded.Count == 0 ? null : SanitiserLexicon.BuildMatcher(folded);
+        this.lexicon = lexicon;
     }
 
     /// <summary>Texts scanned so far.</summary>
@@ -73,17 +70,12 @@ public sealed partial class LeakageScanner
         }
 
         var normalized = TextSanitiser.Normalize(text);
-        if (this.terms is not null)
         {
             // Decoded first: JSON files and columns escape non-ASCII names (S\u00F8ren), which would hide them from the folding.
-            var foldedText = TextFolder.Fold(ResidualRules.Decode(normalized));
-            var guids = ResidualRules.GuidSpans(foldedText);
-            foreach (Match term in this.terms.Matches(foldedText))
+            var decoded = ResidualRules.Decode(normalized);
+            foreach (var term in this.lexicon.FindTerms(decoded))
             {
-                if (!InsidePseudonymToken(foldedText, term) && !ResidualRules.OverlapsGuid(guids, term.Index, term.Length))
-                {
-                    this.Add(location, "dictionary-term", foldedText, term.Index, term.Length);
-                }
+                this.Add(location, "dictionary-term", decoded, term.Index, term.Length);
             }
         }
 
@@ -96,24 +88,6 @@ public sealed partial class LeakageScanner
         {
             this.Add(location, residual.Kind, normalized, residual.Index, residual.Length);
         }
-    }
-
-    // The sanitiser's word rule applies to the folded text; a term can also sit between digits inside a pseudonym token (person….).
-    private static bool InsidePseudonymToken(string text, Match match)
-    {
-        var start = match.Index;
-        while (start > 0 && char.IsLetterOrDigit(text[start - 1]))
-        {
-            start--;
-        }
-
-        var end = match.Index + match.Length;
-        while (end < text.Length && char.IsLetterOrDigit(text[end]))
-        {
-            end++;
-        }
-
-        return PseudonymMap.IsPseudonymToken(text.AsSpan(start, end - start));
     }
 
     private void Add(string location, string kind, string text, int index, int length)

@@ -36,7 +36,7 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
     }
 
     /// <summary>An encrypted live install with a registered history workspace and a sealed dictionary.</summary>
-    internal static async Task<FreezeSources> SeedAsync(string state, StorageKeyRing keys, EvalProtection protection, string extraText = "", string? toolCalls = null)
+    internal static async Task<FreezeSources> SeedAsync(string state, StorageKeyRing keys, EvalProtection protection, string extraText = "", string? toolCalls = null, string plan = "# plan")
     {
         Directory.CreateDirectory(state);
         var messagesDb = Path.Combine(state, "messages.db");
@@ -58,7 +58,7 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
             }),
             EvalDataset.ToLine(new EvalQuery { Id = "e002", Text = "invoice INV2041", Category = "identifier", Judgments = [new EvalJudgment(invoice, 2)] }),
         ]);
-        File.WriteAllText(history.AnalysisPlanPath, "# plan");
+        File.WriteAllText(history.AnalysisPlanPath, plan);
         history.WritePlan(new AblationPlan
         {
             Configs = [new AblationConfig { Name = AblationGrid.Baseline, Mode = HistorySearchMode.Keyword }, new AblationConfig { Name = "hybrid-rrf60" }],
@@ -106,15 +106,16 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task FreezeAsync_ResidualVariantTheSanitiserMissed_FailsClosedAndKeepsNothing()
+    public async Task FreezeAsync_ResidualTermInACopiedFile_FailsClosedAndKeepsNothing()
     {
-        var sources = await SeedAsync(this.State, this.keys, this.protection, extraText: "and later Krôllvik again");
+        // The analysis plan is copied as written (not sanitised), and still checked.
+        var sources = await SeedAsync(this.State, this.keys, this.protection, plan: "# plan\nask Krôllvik about the trip");
 
         var result = await FrozenCorpusBuilder.FreezeAsync(sources, this.Store, this.protection, TimeProvider.System, CancellationToken.None);
 
         Assert.Null(result.Manifest);
         var finding = Assert.Single(result.Findings);
-        Assert.Equal(("messages.Content", "dictionary-term", 1), (finding.Location, finding.Kind, finding.Count));
+        Assert.Equal(("history/analysis-plan.md", "dictionary-term", 1), (finding.Location, finding.Kind, finding.Count));
         Assert.Empty(Directory.EnumerateDirectories(this.Store.Root));
     }
 
