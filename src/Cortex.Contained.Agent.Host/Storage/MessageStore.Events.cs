@@ -47,6 +47,59 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
         return await snapshot.ReadOperationEventsAsync(operationId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Recent sends with their terminal state; see <see cref="IEventLog.ListRecentDeliveriesAsync"/>.</summary>
+    internal const string RecentDeliveriesSql = """
+        SELECT a.Id, a.Ts, a.ChannelId, a.AuthorKind, a.AuthorId, a.OperationId,
+               COALESCE(json_extract(a.Payload, '$.via'), ''),
+               json_extract(a.Payload, '$.producer'),
+               COALESCE(json_array_length(a.Payload, '$.evidence'), 0),
+               (SELECT t.Type FROM Events t
+                 WHERE t.OperationId = a.OperationId AND t.Type IN ('delivery_acknowledged', 'delivery_unknown')
+                 ORDER BY t.Seq DESC LIMIT 1),
+               (SELECT json_extract(t.Payload, '$.delivered') FROM Events t
+                 WHERE t.OperationId = a.OperationId AND t.Type = 'delivery_acknowledged'
+                 ORDER BY t.Seq DESC LIMIT 1)
+        FROM Events a
+        WHERE a.Type = 'delivery_attempted' AND a.Ts >= @since
+          AND NOT (COALESCE(json_extract(a.Payload, '$.via'), '') = 'reply' AND a.AuthorKind = 'main')
+        ORDER BY a.Ts DESC, a.Seq DESC
+        LIMIT @limit;
+        """;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RecentDelivery>> ListRecentDeliveriesAsync(DateTimeOffset since, int limit, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = RecentDeliveriesSql;
+        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(since));
+        cmd.Parameters.AddWithValue("@limit", limit);
+
+        var result = new List<RecentDelivery>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var terminal = reader.IsDBNull(9) ? null : reader.GetString(9);
+            var delivered = !reader.IsDBNull(10) && reader.GetInt64(10) != 0;
+            var state = terminal == EventTypes.DeliveryAcknowledged
+                ? (delivered ? DeliveryStates.Acknowledged : DeliveryStates.Rejected)
+                : DeliveryStates.Unknown;
+            result.Add(new RecentDelivery(
+                OperationId: reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                AttemptedAt: SqliteDateTimeText.Parse(reader.GetString(1)),
+                ChannelId: reader.IsDBNull(2) ? null : reader.GetString(2),
+                Via: reader.GetString(6),
+                AuthorKind: reader.GetString(3),
+                AuthorId: reader.IsDBNull(4) ? null : reader.GetString(4),
+                Producer: reader.IsDBNull(7) ? null : reader.GetString(7),
+                AttemptEventId: reader.GetString(0),
+                EvidenceCount: reader.GetInt32(8),
+                State: state));
+        }
+
+        return result;
+    }
+
     /// <inheritdoc />
     public async Task<long> ReadPurgeGenerationAsync(CancellationToken cancellationToken)
     {
@@ -112,6 +165,7 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
             CREATE INDEX IF NOT EXISTS ix_events_run        ON Events (RunId);
             CREATE INDEX IF NOT EXISTS ix_events_message    ON Events (MessageRowId);
             CREATE INDEX IF NOT EXISTS ix_events_operation  ON Events (OperationId);
+            CREATE INDEX IF NOT EXISTS ix_events_type_ts    ON Events (Type, Ts);
 
             INSERT OR IGNORE INTO Meta (Key, Value) VALUES ('PurgeGeneration', '0');
             """;

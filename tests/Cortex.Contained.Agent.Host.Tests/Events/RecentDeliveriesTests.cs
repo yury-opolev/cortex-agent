@@ -1,0 +1,102 @@
+using System.Text.Json.Nodes;
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Cortex.Contained.Agent.Host.Tests.Events;
+
+public sealed class RecentDeliveriesTests : IAsyncDisposable
+{
+    private static readonly DateTimeOffset T0 = new(2026, 11, 29, 6, 0, 0, TimeSpan.Zero);
+    private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"deliveries-{Guid.NewGuid():N}");
+    private readonly MessageStore store;
+
+    public RecentDeliveriesTests()
+    {
+        this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await this.store.DisposeAsync();
+        try { Directory.Delete(this.tempDir, recursive: true); } catch { /* best effort */ }
+    }
+
+    private async Task AttemptAsync(string op, DateTimeOffset at, string via = "proactive", string authorKind = AuthorKinds.ScheduledTask, string? authorId = "t_1")
+    {
+        await this.store.AppendAsync(
+            new EventDraft(EventTypes.DeliveryAttempted, authorKind)
+            {
+                AuthorId = authorId,
+                ChannelId = "discord-dm",
+                OperationId = op,
+                IdempotencyKey = op + ":attempted",
+                Ts = at,
+                Payload = new JsonObject
+                {
+                    ["channel"] = "discord-dm",
+                    ["via"] = via,
+                    ["producer"] = "sleep-chart",
+                    ["evidence"] = new JsonArray("ev_a", "ev_b"),
+                },
+            },
+            CancellationToken.None);
+    }
+
+    private async Task TerminalAsync(string op, string type, JsonObject payload, DateTimeOffset at) =>
+        await this.store.AppendAsync(
+            new EventDraft(type, AuthorKinds.ScheduledTask) { ChannelId = "discord-dm", OperationId = op, IdempotencyKey = op + ":" + type, Ts = at, Payload = payload },
+            CancellationToken.None);
+
+    [Fact]
+    public async Task ListRecentDeliveriesAsync_MapsTerminalStates_NewestFirst()
+    {
+        await this.AttemptAsync("op_ack", T0);
+        await this.TerminalAsync("op_ack", EventTypes.DeliveryAcknowledged, new JsonObject { ["delivered"] = true }, T0.AddSeconds(1));
+        await this.AttemptAsync("op_rej", T0.AddMinutes(1));
+        await this.TerminalAsync("op_rej", EventTypes.DeliveryAcknowledged, new JsonObject { ["delivered"] = false }, T0.AddMinutes(1).AddSeconds(1));
+        await this.AttemptAsync("op_unk", T0.AddMinutes(2));
+        await this.TerminalAsync("op_unk", EventTypes.DeliveryUnknown, new JsonObject { ["errorClass"] = "timeout" }, T0.AddMinutes(2).AddSeconds(1));
+        await this.AttemptAsync("op_open", T0.AddMinutes(3));
+
+        var list = await this.store.ListRecentDeliveriesAsync(T0.AddMinutes(-1), 10, CancellationToken.None);
+
+        Assert.Equal(["op_open", "op_unk", "op_rej", "op_ack"], list.Select(d => d.OperationId));
+        Assert.Equal(
+            [DeliveryStates.Unknown, DeliveryStates.Unknown, DeliveryStates.Rejected, DeliveryStates.Acknowledged],
+            list.Select(d => d.State));
+        var ack = list[^1];
+        Assert.Equal(T0, ack.AttemptedAt);
+        Assert.Equal("discord-dm", ack.ChannelId);
+        Assert.Equal("proactive", ack.Via);
+        Assert.Equal(AuthorKinds.ScheduledTask, ack.AuthorKind);
+        Assert.Equal("t_1", ack.AuthorId);
+        Assert.Equal("sleep-chart", ack.Producer);
+        Assert.Equal(2, ack.EvidenceCount);
+        Assert.True(EventIds.IsEventId(ack.AttemptEventId));
+    }
+
+    [Fact]
+    public async Task ListRecentDeliveriesAsync_ExcludesOldRowsAndMainReplies()
+    {
+        await this.AttemptAsync("op_old", T0.AddHours(-13));
+        await this.AttemptAsync("op_reply", T0, via: "reply", authorKind: AuthorKinds.Main, authorId: null);
+        await this.AttemptAsync("op_task_reply", T0, via: "reply");
+
+        var list = await this.store.ListRecentDeliveriesAsync(T0.AddHours(-12), 10, CancellationToken.None);
+
+        Assert.Equal(["op_task_reply"], list.Select(d => d.OperationId));
+    }
+
+    [Fact]
+    public async Task ListRecentDeliveriesAsync_RespectsTheLimit()
+    {
+        await this.AttemptAsync("op_1", T0);
+        await this.AttemptAsync("op_2", T0.AddMinutes(1));
+        await this.AttemptAsync("op_3", T0.AddMinutes(2));
+
+        var list = await this.store.ListRecentDeliveriesAsync(T0.AddHours(-1), 2, CancellationToken.None);
+
+        Assert.Equal(["op_3", "op_2"], list.Select(d => d.OperationId));
+    }
+}
