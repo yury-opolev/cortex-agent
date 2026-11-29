@@ -30,7 +30,7 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
             new Outbox(
                 messageStore,
                 messageStore,
-                new BridgeOutboundTransport(() => bridgeClientAccessor.Client, static () => false, static () => new OutboxOptions(), TimeProvider.System),
+                new BridgeOutboundTransport(() => bridgeClientAccessor.Client, () => bridgeClientAccessor.SupportsDeliveryReports, static () => new OutboxOptions(), TimeProvider.System),
                 static () => new OutboxOptions(),
                 TimeProvider.System,
                 NullLogger<Outbox>.Instance,

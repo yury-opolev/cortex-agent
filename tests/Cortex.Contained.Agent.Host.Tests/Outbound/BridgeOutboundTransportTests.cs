@@ -125,4 +125,34 @@ public sealed class BridgeOutboundTransportTests
         Assert.Equal(TransportResult.Ambiguous, outcome.Result);
         Assert.Equal(nameof(TimeoutException), outcome.ErrorClass);
     }
+
+    [Fact]
+    public async Task SendAsync_EveryDtoCarriesOutboxId()
+    {
+        this.client.OnProactiveMessage(Arg.Any<ProactiveMessage>()).Returns(new ProactiveMessageResult { Success = true });
+        var transport = this.Transport();
+
+        await transport.SendAsync(Envelope(OutboundKind.Reply), CancellationToken.None);
+        await transport.SendAsync(Envelope(OutboundKind.Proactive), CancellationToken.None);
+        await transport.SendAsync(Envelope(OutboundKind.TaskRecord), CancellationToken.None);
+        await transport.SendAsync(Envelope(OutboundKind.Notice, extra: new OutboxExtra { ErrorCode = "X" }), CancellationToken.None);
+
+        await this.client.Received(1).OnResponseComplete(Arg.Is<ResponseCompleteMessage>(m => m.OutboxId == "ob_1"));
+        await this.client.Received(1).OnProactiveMessage(Arg.Is<ProactiveMessage>(m => m.OutboxId == "ob_1"));
+        await this.client.Received(1).OnScheduledTaskComplete(Arg.Is<ScheduledTaskCompleteMessage>(m => m.OutboxId == "ob_1"));
+        await this.client.Received(1).OnError(Arg.Is<AgentErrorMessage>(m => m.OutboxId == "ob_1"));
+    }
+
+    [Theory]
+    [InlineData(DeliveryErrorKind.Transient, TransportResult.Transient)]
+    [InlineData(DeliveryErrorKind.NotFound, TransportResult.NotFound)]
+    [InlineData(DeliveryErrorKind.Rejected, TransportResult.Rejected)]
+    public async Task SendAsync_ProactiveErrorKind_Mapped(DeliveryErrorKind kind, TransportResult expected)
+    {
+        this.client.OnProactiveMessage(Arg.Any<ProactiveMessage>()).Returns(new ProactiveMessageResult { Success = false, Error = "x", ErrorKind = kind });
+
+        var outcome = await this.Transport().SendAsync(Envelope(OutboundKind.Proactive), CancellationToken.None);
+
+        Assert.Equal(expected, outcome.Result);
+    }
 }

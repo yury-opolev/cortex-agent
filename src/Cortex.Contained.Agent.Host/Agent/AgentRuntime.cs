@@ -236,7 +236,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         // No durable outbox wired (tests, minimal hosts): today's send-then-persist behaviour.
         this.outbox = outbox ?? new Outbound.PassthroughOutbox(
-            new Outbound.BridgeOutboundTransport(() => bridgeClientAccessor.Client, static () => false, static () => new Outbound.OutboxOptions(), TimeProvider.System),
+            new Outbound.BridgeOutboundTransport(() => bridgeClientAccessor.Client, () => bridgeClientAccessor.SupportsDeliveryReports, static () => new Outbound.OutboxOptions(), TimeProvider.System),
             this.messageStore,
             TimeProvider.System,
             deliveries);

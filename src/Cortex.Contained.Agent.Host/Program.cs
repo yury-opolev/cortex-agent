@@ -247,7 +247,7 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboundTran
     var accessor = sp.GetRequiredService<BridgeClientAccessor>();
     var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
     return new Cortex.Contained.Agent.Host.Outbound.BridgeOutboundTransport(
-        () => accessor.Client, static () => false, () => outboxOptions.CurrentValue, sp.GetRequiredService<TimeProvider>());
+        () => accessor.Client, () => accessor.SupportsDeliveryReports, () => outboxOptions.CurrentValue, sp.GetRequiredService<TimeProvider>());
 });
 builder.Services.AddSingleton(sp =>
 {

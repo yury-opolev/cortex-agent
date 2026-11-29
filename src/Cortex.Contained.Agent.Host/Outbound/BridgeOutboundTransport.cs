@@ -68,11 +68,17 @@ internal sealed class BridgeOutboundTransport : IOutboundTransport
             ChannelId = envelope.ChannelId,
             Attachments = envelope.Extra.Attachments is { Count: > 0 } attachments ? attachments : null,
             CorrelationId = envelope.CorrelationId,
+            OutboxId = envelope.OutboxId,
         }).WaitAsync(timeout, this.time, CancellationToken.None).ConfigureAwait(false);
 
-        return result.Success
-            ? new TransportOutcome(TransportResult.Delivered) { ConversationId = result.ConversationId }
-            : new TransportOutcome(TransportResult.Rejected) { ErrorClass = "rejected", Reason = Truncate(result.Error ?? "(unspecified)") };
+        var reason = Truncate(result.Error ?? "(unspecified)");
+        return result switch
+        {
+            { Success: true } => new TransportOutcome(TransportResult.Delivered) { ConversationId = result.ConversationId },
+            { ErrorKind: DeliveryErrorKind.Transient } => new TransportOutcome(TransportResult.Transient) { ErrorClass = "transient", Reason = reason },
+            { ErrorKind: DeliveryErrorKind.NotFound } => new TransportOutcome(TransportResult.NotFound) { ErrorClass = "not_found", Reason = reason },
+            _ => new TransportOutcome(TransportResult.Rejected) { ErrorClass = "rejected", Reason = reason },
+        };
     }
 
     private async Task<TransportOutcome> SendTaskRecordAsync(IAgentHubClient hub, OutboxEnvelope envelope, TimeSpan timeout)
@@ -84,6 +90,7 @@ internal sealed class BridgeOutboundTransport : IOutboundTransport
             ResponseText = envelope.Text,
             Timestamp = this.time.GetUtcNow(),
             CorrelationId = envelope.CorrelationId,
+            OutboxId = envelope.OutboxId,
         }).WaitAsync(timeout, this.time, CancellationToken.None).ConfigureAwait(false);
         return new TransportOutcome(TransportResult.Sent);
     }
@@ -104,6 +111,7 @@ internal sealed class BridgeOutboundTransport : IOutboundTransport
             Detail = envelope.ErrorDetail,
             IsRetryable = true,
             CorrelationId = envelope.CorrelationId,
+            OutboxId = envelope.OutboxId,
         }).WaitAsync(timeout, this.time, CancellationToken.None).ConfigureAwait(false);
         return new TransportOutcome(TransportResult.Sent);
     }
@@ -134,6 +142,7 @@ internal sealed class BridgeOutboundTransport : IOutboundTransport
         CorrelationId = envelope.CorrelationId,
         Usage = envelope.Extra.Usage,
         IsThinking = isThinking,
+        OutboxId = envelope.OutboxId,
     };
 
     private static string Truncate(string text) =>
