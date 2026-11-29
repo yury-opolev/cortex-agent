@@ -280,6 +280,14 @@ public static partial class EvaluationRunPlan
     public static List<string> Leaks(string output) =>
         (output ?? string.Empty).Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("leak: ", StringComparison.Ordinal)).Select(l => l[6..]).ToList();
 
+    /// <summary>True when a finding (<c>location kind ×count …</c>) is a dictionary term the owner can add spellings for.</summary>
+    public static bool IsDictionaryLeak(string finding)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        var parts = finding.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 2 && string.Equals(parts[1], "dictionary-term", StringComparison.Ordinal);
+    }
+
     private static List<RunJob> Both(params string[] args) => Tools.Select(t => new RunJob(t, args)).ToList();
 
     private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
