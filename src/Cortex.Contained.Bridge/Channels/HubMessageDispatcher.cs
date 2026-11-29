@@ -37,6 +37,9 @@ public sealed partial class HubMessageDispatcher
     /// <summary>Maps tenantId → DM channel snowflake, cached when inbound DMs arrive.</summary>
     private readonly ConcurrentDictionary<string, ulong> tenantDmSnowflakes = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Outcomes per outbox id, so an agent retry is answered without a second send.</summary>
+    private readonly DeliveryResultCache deliveryResults = new(TimeProvider.System, TimeSpan.FromMinutes(10));
+
     /// <summary>Tracks which <see cref="HubClient"/> instances have been wired to prevent duplicate handlers.</summary>
     private readonly HashSet<HubClient> wiredClients = [];
 
@@ -45,6 +48,10 @@ public sealed partial class HubMessageDispatcher
 
     /// <summary>Discord DM channel ID constant (must match DiscordChannel.DmChannelId).</summary>
     private const string DiscordDmChannelId = "discord-dm";
+
+    /// <summary>Sends a delivery report to the tenant's agent (test seam; production uses <see cref="HubClient.ReportDeliveryAsync"/>).</summary>
+    internal Func<HubClient, DeliveryReportMessage, Task> DeliveryReporter { get; set; } =
+        static (client, report) => client.ReportDeliveryAsync(report, CancellationToken.None);
 
     public HubMessageDispatcher(
         ChannelManager channelManager,
@@ -84,8 +91,8 @@ public sealed partial class HubMessageDispatcher
 
         // Outbound: agent → channel (closures capture tenantId)
         client.OnResponseChunk += chunk => this.OnAgentResponseChunkAsync(chunk, tenantId);
-        client.OnResponseComplete += response => this.OnAgentResponseCompleteAsync(response, tenantId);
-        client.OnError += agentError => this.OnAgentErrorAsync(agentError, tenantId);
+        client.OnResponseComplete += response => this.OnAgentResponseCompleteAsync(response, tenantId, client);
+        client.OnError += agentError => this.OnAgentErrorAsync(agentError, tenantId, client);
 
         // Proactive: agent-initiated messages to channels
         client.OnProactiveMessage += message => this.OnProactiveMessageAsync(message, tenantId);
@@ -253,7 +260,20 @@ public sealed partial class HubMessageDispatcher
         }
     }
 
-    private async Task OnAgentResponseCompleteAsync(ResponseCompleteMessage response, string tenantId)
+    private async Task OnAgentResponseCompleteAsync(ResponseCompleteMessage response, string tenantId, HubClient client)
+    {
+        if (response.OutboxId is { } repeatId && this.deliveryResults.TryGet(repeatId, out var cached))
+        {
+            // An agent retry of something already handled: never send twice, repeat the answer.
+            await this.ReportAsync(client, repeatId, cached.Ok, cached.ErrorKind).ConfigureAwait(false);
+            return;
+        }
+
+        var (ok, errorKind) = await this.DeliverResponseAsync(response, tenantId).ConfigureAwait(false);
+        await this.RememberAndReportAsync(client, response.OutboxId, ok, errorKind).ConfigureAwait(false);
+    }
+
+    private async Task<(bool Ok, DeliveryErrorKind? ErrorKind)> DeliverResponseAsync(ResponseCompleteMessage response, string tenantId)
     {
         try
         {
@@ -267,7 +287,7 @@ public sealed partial class HubMessageDispatcher
             if (!this.channelManager.TryGetChannel(channelId, out var channel) || channel is null)
             {
                 this.LogOutboundSendFailed(response.ConversationId, $"Channel '{channelId}' not found");
-                return;
+                return (false, DeliveryErrorKind.NotFound);
             }
 
             // Rewrite DM conversationId to tenant-specific snowflake for delivery.
@@ -283,6 +303,7 @@ public sealed partial class HubMessageDispatcher
                 Timestamp = response.Timestamp,
             };
 
+            var ok = true;
             if (channel is IChannelWithStreaming streamingChannel)
             {
                 await streamingChannel.FinalizeStreamingAsync(
@@ -295,20 +316,35 @@ public sealed partial class HubMessageDispatcher
                 var result = await channel.SendMessageAsync(outbound, CancellationToken.None).ConfigureAwait(false);
                 if (!result.Success)
                 {
+                    ok = false;
                     this.LogOutboundSendFailed(response.ConversationId, result.ErrorMessage ?? "Channel send returned failure");
                 }
             }
 
             // Clean up accumulated text if any.
             this.streamingTextAccumulator.TryRemove(response.ConversationId, out _);
+            return ok ? (true, null) : (false, DeliveryErrorKind.Rejected);
         }
         catch (Exception ex)
         {
             this.LogOutboundSendFailed(response.ConversationId, ex.Message);
+            return (false, DeliveryErrorKind.Rejected);
         }
     }
 
-    private async Task OnAgentErrorAsync(AgentErrorMessage agentError, string tenantId)
+    private async Task OnAgentErrorAsync(AgentErrorMessage agentError, string tenantId, HubClient client)
+    {
+        if (agentError.OutboxId is { } repeatId && this.deliveryResults.TryGet(repeatId, out var cached))
+        {
+            await this.ReportAsync(client, repeatId, cached.Ok, cached.ErrorKind).ConfigureAwait(false);
+            return;
+        }
+
+        var (ok, errorKind) = await this.DeliverErrorAsync(agentError, tenantId).ConfigureAwait(false);
+        await this.RememberAndReportAsync(client, agentError.OutboxId, ok, errorKind).ConfigureAwait(false);
+    }
+
+    private async Task<(bool Ok, DeliveryErrorKind? ErrorKind)> DeliverErrorAsync(AgentErrorMessage agentError, string tenantId)
     {
         try
         {
@@ -321,7 +357,7 @@ public sealed partial class HubMessageDispatcher
 
             if (!this.channelManager.TryGetChannel(channelId, out var channel) || channel is null)
             {
-                return;
+                return (false, DeliveryErrorKind.NotFound);
             }
 
             // Rewrite DM conversationId to tenant-specific snowflake for delivery.
@@ -341,22 +377,66 @@ public sealed partial class HubMessageDispatcher
                 },
             };
 
-            await channel.SendMessageAsync(errorOutbound, CancellationToken.None).ConfigureAwait(false);
+            var result = await channel.SendMessageAsync(errorOutbound, CancellationToken.None).ConfigureAwait(false);
 
             // Clean up accumulated text on error.
             this.streamingTextAccumulator.TryRemove(agentError.ConversationId, out _);
+            return result is { Success: false } ? (false, DeliveryErrorKind.Rejected) : (true, null);
         }
         catch (Exception ex)
         {
             this.LogOutboundSendFailed(agentError.ConversationId, ex.Message);
+            return (false, DeliveryErrorKind.Rejected);
         }
     }
+
+    private async Task RememberAndReportAsync(HubClient client, string? outboxId, bool ok, DeliveryErrorKind? errorKind)
+    {
+        if (outboxId is null)
+        {
+            return;
+        }
+
+        this.deliveryResults.Set(outboxId, new DeliveryOutcome(ok, errorKind, null));
+        await this.ReportAsync(client, outboxId, ok, errorKind).ConfigureAwait(false);
+    }
+
+    private async Task ReportAsync(HubClient client, string outboxId, bool ok, DeliveryErrorKind? errorKind)
+    {
+        try
+        {
+            await this.DeliveryReporter(client, new DeliveryReportMessage { OutboxId = outboxId, Ok = ok, ErrorKind = ok ? null : errorKind }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.LogDeliveryReportFailed(outboxId, ex.Message);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery report for {OutboxId} could not be sent: {ErrorMessage}")]
+    private partial void LogDeliveryReportFailed(string outboxId, string errorMessage);
 
     // ──────────────────────────────────────────────
     //  Proactive flow (Agent-initiated → Channel)
     // ──────────────────────────────────────────────
 
     private async Task<ProactiveMessageResult> OnProactiveMessageAsync(ProactiveMessage message, string tenantId)
+    {
+        if (message.OutboxId is { } repeatId && this.deliveryResults.TryGet(repeatId, out var cached) && cached.ProactiveResult is { } previous)
+        {
+            return previous;
+        }
+
+        var result = await this.SendProactiveAsync(message, tenantId).ConfigureAwait(false);
+        if (message.OutboxId is { } outboxId && result.ErrorKind != DeliveryErrorKind.Transient)
+        {
+            this.deliveryResults.Set(outboxId, new DeliveryOutcome(result.Success, result.ErrorKind, result));
+        }
+
+        return result;
+    }
+
+    private async Task<ProactiveMessageResult> SendProactiveAsync(ProactiveMessage message, string tenantId)
     {
         try
         {
@@ -368,7 +448,7 @@ public sealed partial class HubMessageDispatcher
                 var available = string.Join(", ", this.channelManager.GetAllChannels().Select(c => c.ChannelId));
                 var error = $"No target channel specified for proactive message. Available channels: {available}";
                 this.LogProactiveMessageFailed(error);
-                return new ProactiveMessageResult { Success = false, Error = error };
+                return new ProactiveMessageResult { Success = false, Error = error, ErrorKind = DeliveryErrorKind.Rejected };
             }
 
             if (!this.channelManager.TryGetChannel(targetChannelId, out var channel) || channel is null)
@@ -376,7 +456,15 @@ public sealed partial class HubMessageDispatcher
                 var available = string.Join(", ", this.channelManager.GetAllChannels().Select(c => c.ChannelId));
                 var error = $"Channel '{targetChannelId}' not found. Available channels: {available}";
                 this.LogProactiveMessageFailed(error);
-                return new ProactiveMessageResult { Success = false, Error = error };
+                return new ProactiveMessageResult { Success = false, Error = error, ErrorKind = DeliveryErrorKind.NotFound };
+            }
+
+            if (channel.Status is ChannelStatus.Connecting or ChannelStatus.Reconnecting)
+            {
+                // Nothing is sent, so the agent may safely retry with backoff.
+                var reconnecting = $"Channel '{channel.ChannelId}' is reconnecting; try again shortly.";
+                this.LogProactiveMessageFailed(reconnecting);
+                return new ProactiveMessageResult { Success = false, Error = reconnecting, ErrorKind = DeliveryErrorKind.Transient };
             }
 
             this.LogProactiveMessage(channel.ChannelId, message.ConversationId);
@@ -430,6 +518,7 @@ public sealed partial class HubMessageDispatcher
             {
                 Success = false,
                 Error = $"Channel '{channel.ChannelId}' delivery failed (external error, retrying will not help): {sendError}",
+                ErrorKind = DeliveryErrorKind.Rejected,
             };
         }
         catch (Exception ex)
@@ -439,6 +528,7 @@ public sealed partial class HubMessageDispatcher
             {
                 Success = false,
                 Error = $"Channel '{message.ChannelId}' delivery failed (internal error, retrying will not help): {ex.Message}",
+                ErrorKind = DeliveryErrorKind.Rejected,
             };
         }
     }

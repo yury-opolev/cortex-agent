@@ -15,6 +15,7 @@ public class HubMessageDispatcherTests : IAsyncDisposable
     private readonly ChannelManager _channelManager;
     private readonly HubClient _hubClient;
     private readonly HubMessageDispatcher _dispatcher;
+    private readonly List<DeliveryReportMessage> _reports = [];
 
     public HubMessageDispatcherTests()
     {
@@ -27,6 +28,15 @@ public class HubMessageDispatcherTests : IAsyncDisposable
             NullLogger<HubMessageDispatcher>.Instance);
         _dispatcher.Initialize();
         _dispatcher.WireHubClient(_hubClient, "default");
+        _dispatcher.DeliveryReporter = (_, report) =>
+        {
+            lock (_reports)
+            {
+                _reports.Add(report);
+            }
+
+            return Task.CompletedTask;
+        };
     }
 
     public async ValueTask DisposeAsync()
@@ -409,6 +419,120 @@ public class HubMessageDispatcherTests : IAsyncDisposable
         await channelManager.DisposeAsync();
         await clientAlice.DisposeAsync();
         await clientBob.DisposeAsync();
+    }
+
+    // ── Delivery reports (outbox acknowledgement) ────────────────────────
+
+    private static async Task RaiseResponseCompleteOn(HubClient client, ResponseCompleteMessage response)
+    {
+        var eventField = typeof(HubClient).GetField(nameof(HubClient.OnResponseComplete), BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        Assert.NotNull(eventField);
+        await (Task)((Delegate)eventField!.GetValue(client)!).DynamicInvoke(response)!;
+    }
+
+    private static ResponseCompleteMessage Reply(string? outboxId = "ob_1") =>
+        new() { ConversationId = "webchat-default", MessageId = "m1", FullText = "hi", OutboxId = outboxId };
+
+    [Fact]
+    public async Task OnResponseComplete_Sent_ReportsOk()
+    {
+        var channel = CreateMockChannel("webchat-default");
+        channel.SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>()).Returns(new SendResult { Success = true });
+        _channelManager.RegisterChannel(channel);
+
+        await RaiseResponseCompleteOn(_hubClient, Reply());
+
+        var report = Assert.Single(_reports);
+        Assert.Equal("ob_1", report.OutboxId);
+        Assert.True(report.Ok);
+        Assert.Null(report.ErrorKind);
+    }
+
+    [Fact]
+    public async Task OnResponseComplete_SendFails_ReportsRejected()
+    {
+        var channel = CreateMockChannel("webchat-default");
+        channel.SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>()).Returns(new SendResult { Success = false, ErrorMessage = "nope" });
+        _channelManager.RegisterChannel(channel);
+
+        await RaiseResponseCompleteOn(_hubClient, Reply());
+
+        var report = Assert.Single(_reports);
+        Assert.False(report.Ok);
+        Assert.Equal(DeliveryErrorKind.Rejected, report.ErrorKind);
+    }
+
+    [Fact]
+    public async Task OnResponseComplete_UnknownChannel_ReportsNotFound()
+    {
+        await RaiseResponseCompleteOn(_hubClient, Reply());
+
+        Assert.Equal(DeliveryErrorKind.NotFound, Assert.Single(_reports).ErrorKind);
+    }
+
+    [Fact]
+    public async Task OnResponseComplete_DuplicateOutboxId_SentOnce_ReportedTwice()
+    {
+        var channel = CreateMockChannel("webchat-default");
+        channel.SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>()).Returns(new SendResult { Success = true });
+        _channelManager.RegisterChannel(channel);
+
+        await RaiseResponseCompleteOn(_hubClient, Reply());
+        await RaiseResponseCompleteOn(_hubClient, Reply());
+
+        await channel.Received(1).SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>());
+        Assert.Equal(2, _reports.Count);
+        Assert.All(_reports, r => Assert.True(r.Ok));
+    }
+
+    [Fact]
+    public async Task OnResponseComplete_WithoutOutboxId_NoReport()
+    {
+        var channel = CreateMockChannel("webchat-default");
+        channel.SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>()).Returns(new SendResult { Success = true });
+        _channelManager.RegisterChannel(channel);
+
+        await RaiseResponseCompleteOn(_hubClient, Reply(outboxId: null));
+
+        Assert.Empty(_reports);
+    }
+
+    [Fact]
+    public async Task OnProactiveMessage_DuplicateOutboxId_ReturnsCachedResultWithoutResending()
+    {
+        var channel = CreateMockChannel("discord-dm", ChannelType.Discord);
+        channel.SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>()).Returns(new SendResult { Success = true });
+        _channelManager.RegisterChannel(channel);
+        var message = new ProactiveMessage { Text = "hi", ChannelId = "discord-dm", OutboxId = "ob_p" };
+
+        var first = await RaiseProactiveMessageEvent(message);
+        var second = await RaiseProactiveMessageEvent(message);
+
+        Assert.True(first.Success);
+        Assert.True(second.Success);
+        await channel.Received(1).SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OnProactiveMessage_ChannelReconnecting_TransientAndNothingSent()
+    {
+        var channel = CreateMockChannel("discord-dm", ChannelType.Discord);
+        channel.Status.Returns(ChannelStatus.Reconnecting);
+        _channelManager.RegisterChannel(channel);
+
+        var result = await RaiseProactiveMessageEvent(new ProactiveMessage { Text = "hi", ChannelId = "discord-dm", OutboxId = "ob_t" });
+
+        Assert.False(result.Success);
+        Assert.Equal(DeliveryErrorKind.Transient, result.ErrorKind);
+        await channel.DidNotReceive().SendMessageAsync(Arg.Any<OutboundMessage>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OnProactiveMessage_UnknownChannel_NotFoundErrorKind()
+    {
+        var result = await RaiseProactiveMessageEvent(new ProactiveMessage { Text = "hi", ChannelId = "nope" });
+
+        Assert.Equal(DeliveryErrorKind.NotFound, result.ErrorKind);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────

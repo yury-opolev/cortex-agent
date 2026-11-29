@@ -309,6 +309,30 @@ public sealed partial class HubClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Fire-and-forget delivery report. Uses <c>SendAsync</c>: it is called from inside client <c>On</c>
+    /// handlers, where awaiting an invocation result would block the receive loop. No-op when disconnected.
+    /// </summary>
+    public async Task ReportDeliveryAsync(DeliveryReportMessage report, CancellationToken cancellationToken)
+    {
+        if (!this.IsConnected)
+        {
+            return;
+        }
+
+        await this.connection!.SendAsync(nameof(IAgentHub.ReportDelivery), report, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Advertise this Bridge's capabilities (called on every connect).</summary>
+    public async Task ProvideBridgeCapabilitiesAsync(BridgeCapabilities capabilities, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        await this.connection!.InvokeAsync(
+            nameof(IAgentHub.ProvideBridgeCapabilities),
+            capabilities,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Push LLM provider credentials to the agent.</summary>
     public async Task ProvideCredentialsAsync(LlmCredentials credentials, CancellationToken cancellationToken)
     {
