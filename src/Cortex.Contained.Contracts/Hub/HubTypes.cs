@@ -115,6 +115,11 @@ public enum MessageCategory
     /// Visible in the chat UI (greyed, "Undelivered" badge) but excluded from seeding, recall and
     /// history injection, so the agent never believes the owner received it.</summary>
     Undelivered = 5,
+
+    /// <summary>A governed notification queued for the next digest (proactivity governance). Hidden from the chat UI,
+    /// seeding, recall and history injection; it becomes <see cref="Proactive"/> when digested and
+    /// <see cref="Undelivered"/> when it expires.</summary>
+    Deferred = 6,
 }
 
 /// <summary>Information about tool execution.</summary>
