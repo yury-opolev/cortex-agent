@@ -138,9 +138,13 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
     }
 
     /// <summary>Create a new memory via ingest.</summary>
-    public async Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default)
+    public Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default) =>
+        this.CreateAsync(content, title, tags, force, sources: null, cancellationToken);
+
+    /// <summary>Create a new memory via ingest, recording <paramref name="sources"/>.</summary>
+    public async Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default)
     {
-        var ingestResult = await this.memoryService.IngestAsync(content, title, tags, force, cancellationToken).ConfigureAwait(false);
+        var ingestResult = await this.memoryService.IngestAsync(content, title, tags, force, sources, cancellationToken).ConfigureAwait(false);
         if (!ingestResult.Success || ingestResult.MemoryId is null)
         {
             return null;
@@ -151,9 +155,25 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
     }
 
     /// <summary>Update an existing memory.</summary>
-    public async Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default)
+    public Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default) =>
+        this.UpdateAsync(memoryId, content, title, tags, addSources: null, cancellationToken);
+
+    /// <summary>Update an existing memory and add <paramref name="addSources"/> to its sources.</summary>
+    public async Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? addSources, CancellationToken cancellationToken = default)
     {
-        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<string>? sources = null;
+        if (addSources is { Count: > 0 })
+        {
+            var existing = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false);
+            if (existing is null)
+            {
+                return null;
+            }
+
+            sources = MemorySources.Merge(existing.Sources, addSources);
+        }
+
+        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, sources, cancellationToken).ConfigureAwait(false);
         return result is null ? null : ToMemoryItem(result);
     }
 

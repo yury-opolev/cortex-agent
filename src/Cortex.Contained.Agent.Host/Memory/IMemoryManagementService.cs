@@ -22,10 +22,18 @@ public interface IMemoryManagementService
     /// <param name="tags">Optional tags.</param>
     /// <param name="force">When <c>true</c> (default), bypasses duplicate detection.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default);
+    Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default) =>
+        this.CreateAsync(content, title, tags, force, sources: null, cancellationToken);
+
+    /// <summary>Create a new memory via ingest, recording <paramref name="sources"/> (see <see cref="MemorySources"/>).</summary>
+    Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default);
 
     /// <summary>Update an existing memory.</summary>
-    Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default);
+    Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default) =>
+        this.UpdateAsync(memoryId, content, title, tags, addSources: null, cancellationToken);
+
+    /// <summary>Update an existing memory and add <paramref name="addSources"/> to its sources (union, capped).</summary>
+    Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? addSources, CancellationToken cancellationToken = default);
 
     /// <summary>Delete a memory by ID.</summary>
     Task<bool> DeleteAsync(string memoryId, CancellationToken cancellationToken = default);

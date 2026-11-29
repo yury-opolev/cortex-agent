@@ -676,7 +676,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         this.LogMemoryCreate(request.Title?.Length ?? 0, request.Content.Length);
         return await this.memoryService.CreateAsync(
             request.Content, request.Title, request.Tags,
-            force: true, Context.ConnectionAborted).ConfigureAwait(false);
+            force: true, [MemorySources.OwnerEdit(DateTimeOffset.UtcNow)], Context.ConnectionAborted).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -685,7 +685,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         this.LogMemoryUpdate(request.MemoryId);
         return await this.memoryService.UpdateAsync(
             request.MemoryId, request.Content, request.Title, request.Tags,
-            Context.ConnectionAborted).ConfigureAwait(false);
+            [MemorySources.OwnerEdit(DateTimeOffset.UtcNow)], Context.ConnectionAborted).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
