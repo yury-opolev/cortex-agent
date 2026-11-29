@@ -298,6 +298,22 @@ public sealed class MaintenanceStore : SqliteStoreBase
         }
     }
 
+    /// <summary>Updates only the cursor of an existing step row (a step checkpointing mid-run); no-op when the row is missing.</summary>
+    public void SetStepCursor(long runId, string stepName, string? cursor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+        lock (this.syncLock)
+        {
+            using var cmd = this.Connection.CreateCommand();
+            cmd.CommandText = "UPDATE maintenance_steps SET cursor = $cursor, updated_at_utc = $now WHERE run_id = $run AND step = $step";
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$step", stepName);
+            cmd.Parameters.AddWithValue("$cursor", (object?)cursor ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", FormatUtcNow());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>Every step row of run <paramref name="runId"/>.</summary>
     public IReadOnlyList<MaintenanceStepRecord> ListSteps(long runId) =>
         this.ReadSteps("WHERE run_id = $value ORDER BY step", runId);

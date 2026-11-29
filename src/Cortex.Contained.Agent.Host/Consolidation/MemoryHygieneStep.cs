@@ -4,8 +4,8 @@ using Cortex.Contained.Agent.Host.Outbound.Governance;
 
 namespace Cortex.Contained.Agent.Host.Consolidation;
 
-/// <summary>Content-free position of the hygiene step: phase, last memory (UpdatedAt ticks + id), deletions so far.</summary>
-internal readonly record struct HygieneCursor(string Phase, long Ticks, string MemoryId, int Invalidated)
+/// <summary>Content-free position of the hygiene step: run, phase, last memory (UpdatedAt ticks + id), deletions so far in that run.</summary>
+internal readonly record struct HygieneCursor(long RunId, string Phase, long Ticks, string MemoryId, int Invalidated)
 {
     /// <summary>Phase 1: memories written since the last hygiene run, judged with their neighbours.</summary>
     public const string Recent = "recent";
@@ -13,35 +13,36 @@ internal readonly record struct HygieneCursor(string Phase, long Ticks, string M
     /// <summary>Phase 2: time-bound memories whose date has passed, judged in batches.</summary>
     public const string TimeBound = "timebound";
 
-    /// <summary>The start of phase 1.</summary>
-    public static HygieneCursor Start => new(Recent, 0, string.Empty, 0);
+    /// <summary>The start of phase 1 of run <paramref name="runId"/>.</summary>
+    public static HygieneCursor StartOf(long runId) => new(runId, Recent, 0, string.Empty, 0);
 
-    /// <summary>Parses <see cref="Encode"/> output; anything else is <see cref="Start"/>.</summary>
+    /// <summary>Parses <see cref="Encode"/> output; anything else (including the pre-run-id format) is a start with run 0.</summary>
     public static HygieneCursor Parse(string? text)
     {
         var parts = text?.Split('|');
-        if (parts is not { Length: 4 }
-            || parts[0] is not (Recent or TimeBound)
-            || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
-            || !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var invalidated))
+        if (parts is not { Length: 5 }
+            || !long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var run)
+            || parts[1] is not (Recent or TimeBound)
+            || !long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
+            || !int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var invalidated))
         {
-            return Start;
+            return StartOf(0);
         }
 
-        return new HygieneCursor(parts[0], ticks, parts[2], invalidated);
+        return new HygieneCursor(run, parts[1], ticks, parts[3], invalidated);
     }
 
     /// <summary>The cursor just after <paramref name="memory"/>.</summary>
-    public static HygieneCursor After(string phase, HygieneMemory memory, int invalidated) =>
-        new(phase, memory.UpdatedAt.UtcTicks, memory.MemoryId, invalidated);
+    public static HygieneCursor After(long runId, string phase, HygieneMemory memory, int invalidated) =>
+        new(runId, phase, memory.UpdatedAt.UtcTicks, memory.MemoryId, invalidated);
 
     /// <summary>True when <paramref name="memory"/> sorts after this position.</summary>
     public bool IsAfter(HygieneMemory memory) =>
         memory.UpdatedAt.UtcTicks > this.Ticks
         || (memory.UpdatedAt.UtcTicks == this.Ticks && string.CompareOrdinal(memory.MemoryId, this.MemoryId) > 0);
 
-    /// <summary><c>phase|ticks|memoryId|invalidated</c>.</summary>
-    public string Encode() => string.Create(CultureInfo.InvariantCulture, $"{this.Phase}|{this.Ticks}|{this.MemoryId}|{this.Invalidated}");
+    /// <summary><c>runId|phase|ticks|memoryId|invalidated</c>.</summary>
+    public string Encode() => string.Create(CultureInfo.InvariantCulture, $"{this.RunId}|{this.Phase}|{this.Ticks}|{this.MemoryId}|{this.Invalidated}");
 }
 
 /// <summary>
@@ -112,7 +113,10 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
         var options = this.options();
         var zone = context.Clock.Zone;
         var today = NightlyTaskScheduler.OwnerToday(context.Clock.UtcNow, zone);
-        var cursor = HygieneCursor.Parse(context.Cursor);
+        var parsedCursor = HygieneCursor.Parse(context.Cursor);
+
+        // A cursor carried over from an earlier night must not skip tonight's recent memories or spend tonight's cap.
+        var cursor = parsedCursor.RunId == context.RunId ? parsedCursor : HygieneCursor.StartOf(context.RunId);
         var quarantinedIds = await this.quarantined(cancellationToken).ConfigureAwait(false);
         var known = (await this.source.ListAllAsync(cancellationToken).ConfigureAwait(false))
             .Where(m => !quarantinedIds.Contains(m.MemoryId))
@@ -146,7 +150,7 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
                     if (neighbours.Count > 0)
                     {
                         counts.Add("clusters");
-                        var (stop, done) = await this.JudgeAsync([memory, .. neighbours], today, context, known, quarantinedIds, cap - invalidated, counts, cancellationToken).ConfigureAwait(false);
+                        var (stop, done) = await this.JudgeAsync([memory, .. neighbours], today, context, known, quarantinedIds, cap - invalidated, cursor, counts, cancellationToken).ConfigureAwait(false);
                         if (stop is { } status)
                         {
                             return StepResult.Stopped(status, cursor.Encode(), counts.Snapshot());
@@ -156,10 +160,10 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
                     }
                 }
 
-                cursor = HygieneCursor.After(HygieneCursor.Recent, memory, invalidated);
+                cursor = HygieneCursor.After(context.RunId, HygieneCursor.Recent, memory, invalidated);
             }
 
-            cursor = new HygieneCursor(HygieneCursor.TimeBound, 0, string.Empty, invalidated);
+            cursor = new HygieneCursor(context.RunId, HygieneCursor.TimeBound, 0, string.Empty, invalidated);
         }
 
         var expired = known.Values
@@ -179,7 +183,7 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
             if (live.Count > 0)
             {
                 counts.Add("batches");
-                var (stop, done) = await this.JudgeAsync(live, today, context, known, quarantinedIds, cap - invalidated, counts, cancellationToken).ConfigureAwait(false);
+                var (stop, done) = await this.JudgeAsync(live, today, context, known, quarantinedIds, cap - invalidated, cursor, counts, cancellationToken).ConfigureAwait(false);
                 if (stop is { } status)
                 {
                     return StepResult.Stopped(status, cursor.Encode(), counts.Snapshot());
@@ -188,7 +192,7 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
                 invalidated += done;
             }
 
-            cursor = HygieneCursor.After(HygieneCursor.TimeBound, batch[^1], invalidated);
+            cursor = HygieneCursor.After(context.RunId, HygieneCursor.TimeBound, batch[^1], invalidated);
         }
 
         this.store.SetLastCompletedDate(StateTaskName, context.TargetDate);
@@ -202,6 +206,7 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
         Dictionary<string, HygieneMemory> known,
         IReadOnlySet<string> quarantinedIds,
         int remaining,
+        HygieneCursor position,
         StepCounts counts,
         CancellationToken cancellationToken)
     {
@@ -238,6 +243,9 @@ public sealed partial class MemoryHygieneStep : IConsolidationStep
 
             known.Remove(memoryId);
             done++;
+
+            // Persist the running total now: a crash before the step ends must not reset tonight's cap.
+            this.store.SetStepCursor(context.RunId, this.Name, (position with { Invalidated = position.Invalidated + done }).Encode());
             counts.Add("invalidated_" + reason);
             this.metrics?.MemoryInvalidated(reason);
             await this.events.MemoryInvalidatedAsync(context.RunId, invalidation, cancellationToken).ConfigureAwait(false);

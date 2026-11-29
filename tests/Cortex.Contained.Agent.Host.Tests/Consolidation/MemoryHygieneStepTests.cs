@@ -160,7 +160,7 @@ public sealed partial class MemoryHygieneStepTests : IDisposable
         var paused = await this.Step().RunAsync(this.Context(), CancellationToken.None);
 
         Assert.Equal(StepStatus.Paused, paused.Status);
-        Assert.StartsWith("recent|", paused.Cursor, StringComparison.Ordinal);
+        Assert.StartsWith("7|recent|", paused.Cursor, StringComparison.Ordinal);
         Assert.Single(this.llm.Requests);
 
         var resumed = await this.Step().RunAsync(this.Context(paused.Cursor), CancellationToken.None);
@@ -217,10 +217,51 @@ public sealed partial class MemoryHygieneStepTests : IDisposable
     {
         public List<HygieneInvalidation> Done { get; } = [];
 
+        public int? ThrowOnCall { get; set; }
+
         public Task<bool> InvalidateAsync(HygieneInvalidation invalidation, CancellationToken cancellationToken)
         {
+            if (this.ThrowOnCall == this.Done.Count + 1)
+            {
+                throw new IOException("simulated crash");
+            }
+
             this.Done.Add(invalidation);
             return Task.FromResult(true);
         }
+    }
+
+    [Theory]
+    [InlineData("timebound|0||9")]
+    [InlineData("6|timebound|0||9")]
+    public async Task CursorFromAnEarlierNight_RestartsAtRecent_AndDoesNotChargeTheCap(string cursor)
+    {
+        this.source.Memories.AddRange([Memory("old", "Owner lives in Lyon", 20, 9, "msg:1"), Memory("new", "Owner moved to Paris, no longer in Lyon", 29, 9, "msg:2")]);
+        this.source.Neighbours["new"] = ["old"];
+        this.verdicts["old"] = """{"id":"old","action":"invalidate","reason":"contradicted","byMemoryId":"new"}""";
+
+        var result = await this.Step().RunAsync(this.Context(cursor), CancellationToken.None);
+
+        Assert.Equal("old", Assert.Single(this.invalidator.Done).Victim.MemoryId);
+        Assert.Equal(1, result.Counts["invalidated_contradicted"]);
+        Assert.False(result.Counts.ContainsKey("cap_reached"));
+    }
+
+    [Fact]
+    public async Task EachInvalidation_IsPersistedInTheStepCursor_SoACrashCannotResetTheCap()
+    {
+        foreach (var id in new[] { "e1", "e2", "e3" })
+        {
+            this.source.Memories.Add(Memory(id, $"Call the plumber on 2026-11-25 about {id}", 20));
+            this.verdicts[id] = $$"""{"id":"{{id}}","action":"invalidate","reason":"expired"}""";
+        }
+
+        this.invalidator.ThrowOnCall = 2;
+        this.store.UpsertStep(7, ConsolidationSteps.Hygiene, MaintenanceStatuses.Running, null, 0, null);
+
+        await Assert.ThrowsAsync<IOException>(() => this.Step().RunAsync(this.Context(), CancellationToken.None));
+
+        var cursor = Assert.Single(this.store.ListSteps(7)).Cursor!;
+        Assert.Equal("1", cursor.Split('|')[^1]);
     }
 }
