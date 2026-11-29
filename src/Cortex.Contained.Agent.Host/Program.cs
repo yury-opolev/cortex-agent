@@ -970,6 +970,27 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneStep>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var compactionConfig = sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>();
+    var rewriter = new Cortex.Contained.Agent.Host.Agent.Context.Digest.DigestRewriter(
+        sp.GetRequiredService<IConversationDigestStore>(),
+        new Cortex.Contained.Agent.Host.Agent.Context.Digest.DigestMerger(
+            sp.GetRequiredService<ILlmClient>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventQuery>(),
+        () => compactionConfig.CurrentValue.MaxDigestChars,
+        sp.GetRequiredService<TimeProvider>());
+    return new Cortex.Contained.Agent.Host.Consolidation.DigestRefreshStep(
+        sp.GetRequiredService<AgentRuntime>(),
+        rewriter,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        () => compactionConfig.CurrentValue.MaxDigestChars,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.DigestRefreshStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner(
     sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
