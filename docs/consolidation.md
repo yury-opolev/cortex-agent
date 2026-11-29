@@ -41,7 +41,7 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
 5. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
    (`add` after an existing heading, `replace`/`remove` a numbered line with its exact old text). Code validates every
    op (precondition, single line ≤ 300 chars, no near-duplicate, size cap, not previously rejected), classifies risk
-   (`high` for skills, replace/remove, absolute modals, fundamental headings, any external ref) and stores one
+   (`high` for skills, replace/remove, absolute modals, fundamental headings, any external ref, no cited owner message, or lessons drawn from a review chunk that contained assistant/non-owner text; signal events are not trust-bearing) and stores one
    proposal per target. `autoApplyLowRisk` (default **off**) applies low-risk proposals at once; everything else waits.
 
 ## Approval

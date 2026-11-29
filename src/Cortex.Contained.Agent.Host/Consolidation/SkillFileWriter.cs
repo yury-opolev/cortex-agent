@@ -5,7 +5,7 @@ namespace Cortex.Contained.Agent.Host.Consolidation;
 /// <summary>
 /// Reads and rewrites existing <c>&lt;skills&gt;/&lt;name&gt;/SKILL.md</c> files only: the name must be a plain directory
 /// name, the resolved path must stay under the skills root, the file must exist, and neither the directory nor the
-/// file may be a reparse point (symlink/junction). Writes are atomic (temp file + move).
+/// file may be a reparse point (symlink/junction). The skills root itself must not be a link either; this is re-checked on every call, so a root swapped for a link after construction is refused. Writes are atomic (temp file + move).
 /// </summary>
 public sealed partial class SkillFileWriter
 {
@@ -26,7 +26,7 @@ public sealed partial class SkillFileWriter
     /// <summary>Existing skill directory names, sorted.</summary>
     public IReadOnlyList<string> ListSkills()
     {
-        if (!Directory.Exists(this.root))
+        if (!this.RootIsSafe())
         {
             return [];
         }
@@ -69,9 +69,12 @@ public sealed partial class SkillFileWriter
         }
     }
 
+    private bool RootIsSafe() =>
+        Directory.Exists(this.root) && !IsReparsePoint(this.root) && Directory.ResolveLinkTarget(this.root, returnFinalTarget: true) is null;
+
     private string? Resolve(string name)
     {
-        if (!IsValidName(name))
+        if (!IsValidName(name) || !this.RootIsSafe())
         {
             return null;
         }
@@ -83,7 +86,7 @@ public sealed partial class SkillFileWriter
         }
 
         var file = Path.Combine(directory, FileName);
-        if (!File.Exists(file) || IsReparsePoint(directory) || IsReparsePoint(file))
+        if (!File.Exists(file) || IsReparsePoint(directory) || IsReparsePoint(file) || File.ResolveLinkTarget(file, returnFinalTarget: true) is not null)
         {
             return null;
         }
