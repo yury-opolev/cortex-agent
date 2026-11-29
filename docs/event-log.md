@@ -37,6 +37,46 @@ is preceded by a system-recorded report naming the producer, run, send state and
 The model is never shown a reconstructed tool call. A tool result cleared from context reads
 `[Old tool result content cleared — evidence ev_…; event_get returns what was recorded]`.
 
+## Outbound gateway (outbox)
+
+Every reply, pre-tool segment, notice and task record of a turn is an `Outbox` row in `messages.db`, written
+in the same transaction as its `Messages` payload (so it is encrypted and erased with the history) and
+dispatched inline. A repeated idempotency key returns the first row's result without resending.
+
+| Column | Meaning |
+|---|---|
+| `Id`, `IdempotencyKey` (unique) | `ob_…` row id; the send key |
+| `Kind` | `reply`, `segment`, `notice`, `proactive`, `greeting`, `followup`, `task_record` |
+| `ChannelId`, `ConversationId`, `CorrelationId`, `RunId`, `OperationId` | routing, turn and run; `OperationId` ties the row's `delivery_*` events together |
+| `MessageRowId`, `ExtraJson` | payload row; only what `Messages` lacks (never provider error text) |
+| `ContentHash`, `DedupScope` | policy-gated kinds only |
+| `State`, `Attempts`, `NextAttemptAt`, `ExpiresAt`, `LastErrorClass` | state machine bookkeeping |
+| `AckMode` | `report` (awaiting a Bridge report), `client_result`, `legacy` (the returned hub call is terminal) |
+
+Idempotency keys: `reply:{corr}`, `segment:{corr}:{n}`, `notice:{corr}`, `task:{runId}`, `followup:{source}`,
+`greeting:{runId}:{channel}`, `proactive:{runId}:{round}:{toolCallId}`; a missing id falls back to `{kind}:{guid}`.
+
+States: `pending → sending → sent | delivered | failed | ambiguous` (`sending → pending` on a transient failure,
+`sent → delivered | failed | ambiguous`, `ambiguous → delivered | failed`), plus `suppressed` (policy refusal, no payload).
+A failed row marks its payload `MessageCategory.Undelivered`: visible (greyed) in the chat UI, never seeded,
+recalled or injected.
+
+`OutboxSweeper` (every `sweepIntervalSeconds`, once storage can serve) retries due `pending` rows with backoff,
+fails expired rows (`failed` + `delivery_suppressed{reason:expired}`), and prunes settled rows after
+`retentionDays` (delivery events stay). On restart, `sending` rows and `sent` rows awaiting a report become
+`ambiguous` + `delivery_unknown{reason:restart}`; `pending` rows are redispatched. Without a Bridge
+that reports deliveries (`legacy` ack mode) `sent` is terminal.
+
+Delivery events gain `outboxId`, `kind`, `attempt` (attempted), `ackMode`, `interrupted` (acknowledged),
+`reason` (unknown/suppressed). Per-attempt idempotency keys are `{outboxId}:{type}:{attempt}`, so retries never
+collide. `task_record` rows record no `delivery_*` events (operational records, terminal at `sent`).
+Erasure deletes the outbox rows of erased messages and the payload-less rows of the erased scope.
+
+`Agent:Outbox` settings (`agent.outbox` in YAML): `enabled` (false = passthrough: send first, persist when it
+reached the Bridge, legacy events, no rows), `ackTimeoutSeconds` 30, `replyExpirySeconds` 120,
+`proactiveExpirySeconds` 600, `voiceExpirySeconds` 60, `maxAttempts` 3, `retryBackoffSeconds` [2, 10, 30],
+`sweepIntervalSeconds` 5, `retentionDays` 30 (the dedup, rate-cap and breaker settings belong to later parts).
+
 ## `event_get`
 
 `event_get { id: "ev_…", includeInternal? }` returns the event, the current text of the message it

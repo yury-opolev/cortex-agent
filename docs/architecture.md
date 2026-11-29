@@ -64,6 +64,7 @@ ASP.NET Core app running inside Docker. Key subsystems:
 | `HistoryProjector` / `HistoryRecallService` | Episodic history locator: journal-fed contentless FTS5 index plus exact dense search over transcript chunks (hybrid, RRF), verified `history_search` / `history_read` (see [history-locator.md](history-locator.md), [history-hybrid-search.md](history-hybrid-search.md)) |
 | `HistoryPurgeService` | History erasure workflow (index, WAL, tool output, subagents, smoke and history-eval run artifacts) and D10 memory quarantine |
 | `Events` (event log) | Content-free provenance events for every message, tool call/result and send; delivery reports, `event_get`, backfill (see [event-log.md](event-log.md)) |
+| `Outbox` | Durable outbound gateway: one `Outbox` row per send in `messages.db` (same transaction as its message), inline dispatch, `OutboxSweeper` for retries, expiry and restart recovery (see [event-log.md](event-log.md)) |
 
 ### Cortex.Contained.Bridge
 
@@ -107,7 +108,7 @@ Shared STT/TTS library used by Voice channel and Discord voice:
 4. `AgentHub` validates token, passes to `AgentRuntime`
 5. `AgentRuntime` pre-fetches relevant memories (embedding search, ~50ms)
 6. `AgentRuntime` calls LLM via `DirectLlmClient` (using in-memory credentials)
-7. Response streams back via `OnResponseChunk` SignalR callbacks
+7. Response streams back via `OnResponseChunk` SignalR callbacks; the final reply, pre-tool segments and notices are sent through the `Outbox` (row + payload written first, then dispatched; the turn learns whether it was sent, delivered, failed or ambiguous)
 8. Bridge routes response to originating channel
 9. Background: `MemoryExtractionService` extracts and stores new facts
 
