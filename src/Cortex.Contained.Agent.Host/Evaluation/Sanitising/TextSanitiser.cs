@@ -178,6 +178,22 @@ public sealed partial class TextSanitiser
             }
         }
 
+        // Dictionary terms spelled with escapes (pasted JSON: S\u00F8ren) are found in the decoded view the leakage check reads.
+        var (decoded, starts, ends) = ResidualRules.DecodeJsonEscapes(text);
+        if (this.dictionary.Matcher is { } matcher && starts is not null && ends is not null)
+        {
+            foreach (Match term in matcher.Matches(decoded))
+            {
+                var start = starts[term.Index];
+                var end = ends[term.Index + term.Length - 1];
+                if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Groups["term"].Value) is { } entry)
+                {
+                    var pseudonym = this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term)) + term.Groups["suffix"].Value;
+                    Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + pseudonym + (end < text.Length && Produced(end) ? " " : string.Empty));
+                }
+            }
+        }
+
         edits.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Length.CompareTo(b.Length));
         return edits;
     }

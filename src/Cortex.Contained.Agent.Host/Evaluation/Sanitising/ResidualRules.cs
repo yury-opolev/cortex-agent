@@ -147,8 +147,11 @@ internal static partial class ResidualRules
         return isPseudonym(word);
     }
 
-    // The decoded text plus, per decoded character, its start and end in the original (null when nothing was escaped).
-    private static (string Decoded, int[]? Starts, int[]? Ends) DecodeJsonEscapes(string text)
+    /// <summary>
+    /// The decoded text plus, per decoded character, its start and end in <paramref name="text"/> (both null when nothing
+    /// was escaped): a span [i, i + n) of the decoded text is [Starts[i], Ends[i + n - 1]) of the original.
+    /// </summary>
+    public static (string Decoded, int[]? Starts, int[]? Ends) DecodeJsonEscapes(string text)
     {
         if (!text.Contains('\\', StringComparison.Ordinal))
         {

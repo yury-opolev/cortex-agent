@@ -75,7 +75,8 @@ public sealed partial class LeakageScanner
         var normalized = TextSanitiser.Normalize(text);
         if (this.terms is not null)
         {
-            var foldedText = TextFolder.Fold(normalized);
+            // Decoded first: JSON files and columns escape non-ASCII names (S\u00F8ren), which would hide them from the folding.
+            var foldedText = TextFolder.Fold(ResidualRules.Decode(normalized));
             foreach (Match term in this.terms.Matches(foldedText))
             {
                 if (!InsidePseudonymToken(foldedText, term))

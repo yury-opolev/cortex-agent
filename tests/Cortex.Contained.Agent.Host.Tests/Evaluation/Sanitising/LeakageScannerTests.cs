@@ -112,6 +112,44 @@ public sealed class LeakageScannerTests
         Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
     }
 
+    private static readonly SanitiserLexicon EscapeLexicon = SanitiserLexicon.Parse(
+    [
+        """{"term":"Søren","kind":"person"}""",
+        """{"term":"Анна","kind":"person"}""",
+    ]);
+
+    [Fact]
+    public void Scan_JsonEscapedDanishAndCyrillicNames_FoundInToolCallsMemoriesAndPastedJson()
+    {
+        var scanner = new LeakageScanner(EscapeLexicon, []);
+        var toolCalls = System.Text.Json.JsonSerializer.Serialize(
+            new[] { new Cortex.Contained.Agent.Host.Storage.ToolCallSummaryEntry("send", "til Søren", true, "after") },
+            System.Text.Json.JsonSerializerOptions.Web);
+        var memory = System.Text.Json.JsonSerializer.Serialize(new { content = "встретил Анна" }, System.Text.Json.JsonSerializerOptions.Web);
+        Assert.Contains(@"\u00F8", toolCalls, StringComparison.Ordinal);
+
+        scanner.Scan("messages.ToolCalls", toolCalls);
+        scanner.Scan("memories.jsonl", memory);
+        scanner.Scan("messages.Content", """pasted {"to":"S\u00F8ren","cc":"\u0410\u043D\u043D\u0430"}""");
+
+        Assert.Equal(
+            [("memories.jsonl", "dictionary-term", 1), ("messages.Content", "dictionary-term", 2), ("messages.ToolCalls", "dictionary-term", 1)],
+            scanner.Findings.Select(f => (f.Location, f.Kind, f.Count)).ToList());
+    }
+
+    [Fact]
+    public void Sanitise_PastedJsonWithEscapedNames_ReplacedAndPasses()
+    {
+        var sanitiser = new TextSanitiser(EscapeLexicon, new PseudonymMap(Secret));
+
+        var output = sanitiser.Sanitise("""pasted {"to":"S\u00F8ren","cc":"\u0410\u043D\u043D\u0430"}""");
+
+        Assert.Equal($$"""pasted {"to":"{{sanitiser.Sanitise("Søren")}}","cc":"{{sanitiser.Sanitise("Анна")}}"}""", output);
+        var scanner = new LeakageScanner(EscapeLexicon, sanitiser.Pseudonyms);
+        scanner.Scan("messages.Content", output);
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
     [Fact]
     public void Scan_EscapedDigitsInAJsonString_Found()
     {
