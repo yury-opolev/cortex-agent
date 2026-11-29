@@ -12,7 +12,7 @@ Every stored message, tool call, tool result and send gets a content-free event 
 | `message_corrected` / `message_updated` | barge-in truncation / tool-call patch (same transaction) | field, length, SHA-256 |
 | `legacy_import` | tenant import, append import, explicit backfill | as above |
 | `tool_call` / `tool_result` | every tool execution | metadata always; args ≤ 500 / digest ≤ 1,000 chars only for allowlisted tools in a conversation |
-| `delivery_attempted` / `_acknowledged` / `_unknown` | `send_message`, transfer greeting, direct replies | channel, via, evidence IDs, state |
+| `delivery_attempted` / `_acknowledged` / `_unknown` | `send_message`, transfer greeting, direct replies | channel, via, evidence IDs, state; grounding spans (offsets, kinds, statuses, ev ids) + messageRowId when labelled |
 | `history_purged` | every purge (tombstone, kept) | scope, counts, purge generation |
 | `digest_updated` | every conversation-digest write (same transaction) | conversation, version, chars, SHA-256, coverage, message count, gap count, source — never the text |
 
@@ -36,6 +36,41 @@ A message delivered into a conversation from elsewhere (scheduled task, timer, a
 is preceded by a system-recorded report naming the producer, run, send state and evidence IDs.
 The model is never shown a reconstructed tool call. A tool result cleared from context reads
 `[Old tool result content cleared — evidence ev_…; event_get returns what was recorded]`.
+
+## Grounding labels
+
+Every proactive send (`send_message`, transfer greeting, subagent/coding follow-up, digest) gets deterministic labels
+per concrete value — duration, clock time, date, quantity, percentage, number ≥ 10 or with decimals, name
+(`Events/Grounding/`, design: `superpowers/specs/2026-11-29-evidence-grounding-design.md`):
+*grounded* (found in a tool result of the sending run, with the `ev_…`), *from the owner* (stated in the triggering
+message, timer intent, or the scheduled task's description/instructions) or *not found* — **unverified, not
+necessarily wrong** (computed or recalled values land here). Names are only grounded or unchecked. Labels never block
+or change a send.
+
+- **Capture.** `ToolEventRecorder` extracts values from the **full** tool body (before context truncation) of every
+  successful result except `send_message`/`no_reply`/`transfer_session`/`revert_transfer`, into an in-memory
+  `EvidenceValueCache` (≤ 500 values/result, ≤ 2,000/run, TTL `cacheTtlHours`, LRU `cacheMaxRuns`). Values are never
+  written to disk.
+- **Check.** `DeliveryGrounding` checks the stored text when the outbox enqueues the send, inside the sending run
+  (follow-ups also use the subagent's runs; replies — flag `replies` — the same channel's runs of the last
+  `replyLookbackMinutes`). The result travels in `Outbox.ExtraJson`, so every attempt records the same labels.
+  Queued governed items are labelled when queued (`NotifyQueue.GroundingJson`) and re-based onto the digest text.
+- **Payload** (`delivery_attempted.grounding`, content-free): `{v:1, textSha:<16 hex>, partial, counts{grounded,
+  owner, ungrounded, unchecked, omitted}, spans[{s, l, k, st, ev?}]}` (≤ 40 spans) plus `messageRowId`. Span text is
+  read from the stored message, so erasing the message makes the labels unresolvable; a hash mismatch renders
+  `unavailable (text changed)`. `partial` (evicted run, failed extraction, timeout) turns misses into unchecked.
+- **Where the model sees them:** the delivery report (`Grounding (checked by the system …): grounded: "7h47m" (ev_…) ·
+  not found in that run's data: "92%" (unverified, not necessarily wrong).`), the `send_message` result
+  (`Grounding: 2 found in this run's data; not found: "92%" …`), the state tail (`· grounded 3/4`; with `replies` on,
+  `your last reply: 1 value not found in evidence ("92%")`), `event_get` on a delivery (`grounding: …`), and one
+  static system-prompt note. The nightly reviewer sees `delivery_attempted` signals with `not_found` counts.
+
+Configuration `Agent:Grounding` (YAML `agent.grounding`): `enabled` (true), `proactive` (true), `replies` (false),
+`replyLookbackMinutes` 120, `maxSpans` 40, `maxEvidenceBytes` 1,048,576 (characters), `maxValuesPerResult` 500,
+`maxValuesPerRun` 2,000, `cacheTtlHours` 6, `cacheMaxRuns` 256. Metrics (meter `Cortex.Grounding`, counts only):
+`grounding.checked{via,kind}`, `grounding.values{kind,status}`, `grounding.partial`, `grounding.check_ms`,
+`grounding.extract_failures{reason}`, `grounding.cache_runs`, `grounding.cache_evictions`. No backfill: deliveries
+recorded before this change render as before.
 
 ## Outbound gateway (outbox)
 

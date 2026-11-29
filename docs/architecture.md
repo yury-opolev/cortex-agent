@@ -65,6 +65,7 @@ ASP.NET Core app running inside Docker. Key subsystems:
 | `HistoryPurgeService` | History erasure workflow (index, WAL, tool output, subagents, smoke and history-eval run artifacts) and D10 memory quarantine |
 | `Events` (event log) | Content-free provenance events for every message, tool call/result and send; delivery reports, `event_get`, backfill (see [event-log.md](event-log.md)) |
 | `Outbox` | Durable outbound gateway: one `Outbox` row per send in `messages.db` (same transaction as its message), inline dispatch, `OutboxSweeper` for retries, expiry and restart recovery (see [event-log.md](event-log.md)) |
+| `Events/Grounding` | Evidence grounding: values of full tool results cached in memory per run; every proactive send labelled grounded / from the owner / not found at enqueue; content-free spans on `delivery_attempted`, shown in delivery reports, `send_message` results, the state tail and `event_get` (see [event-log.md](event-log.md#grounding-labels)) |
 
 ### Cortex.Contained.Bridge
 

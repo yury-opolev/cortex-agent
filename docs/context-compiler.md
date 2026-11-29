@@ -37,7 +37,8 @@ Built once per tool round by `StateSnapshotBuilder` from `IStateProjection`s (de
 | Order | Name | Source | Line format | Budget |
 |---|---|---|---|---|
 | 10 | `clock` | `OwnerClock`, channel catalog | `channel: <label> (<id>)` / `voice: yes\|no` | 200 |
-| 20 | `deliveries` | `IEventLog.ListRecentDeliveriesAsync` (last `RecentHours`) | `07:01 → discord-dm · by scheduled_task "sleep-chart" (task t_42) · acknowledged · ev_… (3 evidence)`; states `acknowledged`/`rejected`/`unknown`; ordinary main-agent replies excluded; newest first | 700 |
+| 20 | `deliveries` | `IEventLog.ListRecentDeliveriesAsync` (last `RecentHours`) | `07:01 → discord-dm · by scheduled_task "sleep-chart" (task t_42) · acknowledged · ev_… (3 evidence) · grounded 3/4` (`· grounding incomplete` when the check was partial; the suffix appears when the send was labelled); states `acknowledged`/`rejected`/`unknown`; ordinary main-agent replies excluded; newest first | 700 |
+| 21 | `reply_grounding` | `IEventLog.GetLastReplyGroundingAsync` + the reply's stored text (only with `Agent:Grounding:Replies`) | `your last reply: 1 value not found in evidence ("92%")`; omitted when every value was found, the message is gone or storage is locked | 200 |
 | 25 | `notifications` | `NotifyStatusReader` (queue, outbox budget rows, mute rules) | `quiet hours now (22:00–08:00) · 3 queued → digest Mon 08:00 · budget 7/12 today · urgent 1/6 · mutes 2`; omitted when governance is off | 250 |
 | 27 | `proposals` | `IRuleProposalStore.CountPendingProposalsAsync` | `2 rule changes waiting for owner approval (Bridge → Settings); you cannot apply them`; omitted when none wait | 160 |
 | 30 | `scheduled` | `IScheduledTaskReader` (`SchedulerService`) | `[id] "desc" next 18:00 (in 3h20m) · cron <expr>\|once · → <channel>` for tasks due within `DueSoonHours`; `[id] "desc" fired 07:00 (7h40m ago) ×12` for tasks fired within `RecentHours` | 500 |

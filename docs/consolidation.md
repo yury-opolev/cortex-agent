@@ -35,7 +35,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    maintenance compaction on their own lane (aborts if a message is pending); a digest with ≥ 5 merges since its last
    rewrite, or ≥ 0.8 × `MaxDigestChars`, is rewritten once (`DigestMerger.RewriteAsync`, `digest_updated source=rewrite`);
    failure keeps the old digest.
-4. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`)
+4. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
+   `delivery_attempted` events whose grounding found values not in their run's data — counts and author only)
    plus the owner's directed turns, chunked; the reviewer extracts short lessons with refs (`msg:<id>`, `ev_…`), stored
    encrypted in `RuleLessons`.
 5. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
