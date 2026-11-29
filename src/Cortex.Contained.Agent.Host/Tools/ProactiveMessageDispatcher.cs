@@ -81,6 +81,7 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
                 Category = MessageCategory.Proactive,
                 DedupScope = OutboundContent.ScopeFor(run),
                 Urgent = notify?.Urgent ?? false,
+                OwnerRequested = run is { AuthorKind: AuthorKinds.Main } && context?.Reply.Directed == true,
                 UrgentReason = notify?.UrgentReason,
                 NotifyExpiresAfter = notify?.ExpiresInMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
             },

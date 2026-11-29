@@ -261,6 +261,19 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task SendAsync_OwnerRequested_SentInQuietHoursPastMutesWithoutUrgentQuota()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.h.Store.AddMuteRuleAsync(new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Topic, "rain") { CreatedAt = NotifyTestKit.Winter(9) }, CancellationToken.None);
+
+        var result = await this.SendAsync(OutboxHarness.Proactive("k1", "Rain tomorrow") with { OwnerRequested = true });
+
+        Assert.Null(result.Governance);
+        Assert.NotNull(result.OutboxId);
+        Assert.False(OutboxExtra.Deserialize((await this.h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None))!.ExtraJson).Urgent);
+    }
+
+    [Fact]
     public async Task SendAsync_TopicMute_BeatsUrgent()
     {
         await this.h.Store.AddMuteRuleAsync(new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Topic, "rain") { CreatedAt = NotifyTestKit.Winter(9) }, CancellationToken.None);

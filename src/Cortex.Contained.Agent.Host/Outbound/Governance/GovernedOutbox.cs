@@ -81,7 +81,7 @@ public sealed partial class GovernedOutbox : IOutbox
         var counts = await this.queue.CountNotifyBudgetAsync(ActiveHours.DayStart(now, this.zone), now.AddHours(-1), cancellationToken).ConfigureAwait(false);
         var activeMutes = await this.LoadMutesAsync(now, cancellationToken).ConfigureAwait(false);
         var decision = NotifyGovernor.Decide(
-            new NotifyRequest(request.Kind.ToWire(), request.ChannelId, request.Text, producer.Key, producer.TaskId, urgent, urgentReason, request.NotifyExpiresAfter is { } after ? now + after : null),
+            new NotifyRequest(request.Kind.ToWire(), request.ChannelId, request.Text, producer.Key, producer.TaskId, urgent, urgentReason, request.NotifyExpiresAfter is { } after ? now + after : null, request.OwnerRequested),
             new NotifyContext(now, this.zone, current, counts.SentToday, counts.SentLastHour, counts.UrgentToday, activeMutes));
 
         switch (decision)
@@ -93,7 +93,7 @@ public sealed partial class GovernedOutbox : IOutbox
             default:
                 var send = (SendNow)decision;
                 this.LogSent(request.Kind, send.Urgent, decision.UrgentQuotaExceeded);
-                this.metrics?.Decision("send", send.Urgent ? "urgent" : null);
+                this.metrics?.Decision("send", send.Urgent ? "urgent" : send.Reason);
                 if (send.Urgent)
                 {
                     this.metrics?.Urgent(urgentReason ?? UrgentReasons.TimeCritical);

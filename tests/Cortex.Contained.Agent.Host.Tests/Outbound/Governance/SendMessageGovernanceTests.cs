@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Tools;
@@ -76,6 +77,29 @@ public sealed class SendMessageGovernanceTests : IDisposable
 
         Assert.True(result.Success);
         Assert.Equal("Not sent now (quiet hours 22:00–08:00). Queued as nq_1 for the 08:00 digest. Do not resend.", result.Content);
+    }
+
+    [Theory]
+    [InlineData(AuthorKinds.Main, true, true)]
+    [InlineData(AuthorKinds.Main, false, false)]
+    [InlineData(AuthorKinds.ScheduledTask, true, false)]
+    public async Task Dispatcher_OwnerRequested_OnlyForADirectedMainRun(string authorKind, bool directed, bool expected)
+    {
+        var outbox = Substitute.For<IOutbox>();
+        outbox.SendAsync(Arg.Any<OutboundRequest>(), Arg.Any<CancellationToken>()).Returns(new OutboxResult("ob_1", OutboxState.Sent, 5));
+        var realDispatcher = new ProactiveMessageDispatcher(outbox, NullLogger<ProactiveMessageDispatcher>.Instance);
+        var context = new ToolExecutionContext
+        {
+            ConversationId = "c",
+            ChannelId = "webchat-default",
+            ToolCallId = "call_1",
+            Reply = new ReplyObligation(directed: directed, enforced: true, userMessageRowId: 42),
+        };
+
+        using var run = RunScope.Begin(new RunProvenance("run_x", authorKind, authorKind == AuthorKinds.Main ? null : "t1", "webchat-default", null));
+        await realDispatcher.DispatchAsync("discord-dm", "hi", context, CancellationToken.None);
+
+        await outbox.Received(1).SendAsync(Arg.Is<OutboundRequest>(r => r.OwnerRequested == expected), Arg.Any<CancellationToken>());
     }
 
     [Fact]

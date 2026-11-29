@@ -42,6 +42,9 @@ public sealed record OutboundRequest
     /// <summary>Governance: send as urgent (bypasses quiet hours and the budget; counts toward the urgent quota).</summary>
     public bool Urgent { get; init; }
 
+    /// <summary>Governance: sent from a main-agent run answering a directed owner message; the owner asked for it, so it bypasses quiet hours, the budget and mutes without using the urgent quota.</summary>
+    public bool OwnerRequested { get; init; }
+
     /// <summary>Governance: an <c>UrgentReasons</c> value when <see cref="Urgent"/>.</summary>
     public string? UrgentReason { get; init; }
 

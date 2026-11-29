@@ -49,6 +49,19 @@ public sealed class NotifyGovernorTests
     }
 
     [Fact]
+    public void Decide_OwnerRequested_SendsInQuietHoursOverBudgetAndMutes_WithoutUrgentQuota()
+    {
+        var mute = new MuteRule("mr_1", MuteKeyTypes.Topic, "rain");
+        var request = Request() with { OwnerRequested = true };
+
+        var decision = NotifyGovernor.Decide(request, Context(NotifyTestKit.Winter(23), today: 12, lastHour: 4, urgentToday: 6, mutes: mute));
+
+        var send = Assert.IsType<SendNow>(decision);
+        Assert.False(send.Urgent);
+        Assert.Equal(NotifyReasons.OwnerRequested, send.Reason);
+    }
+
+    [Fact]
     public void Decide_UrgentBeatsQuietHours()
     {
         var send = Assert.IsType<SendNow>(NotifyGovernor.Decide(Request(urgent: true), Context(NotifyTestKit.Winter(23))));

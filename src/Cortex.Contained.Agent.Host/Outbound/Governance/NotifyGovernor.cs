@@ -9,7 +9,8 @@ namespace Cortex.Contained.Agent.Host.Outbound.Governance;
 /// <param name="Urgent">Urgent (explicit, urgent task, or timer).</param>
 /// <param name="UrgentReason">A <see cref="UrgentReasons"/> value when urgent.</param>
 /// <param name="ExpiresAt">Producer-requested expiry; null = <c>queueTtlHours</c>.</param>
-public sealed record NotifyRequest(string Kind, string ChannelId, string Text, string ProducerKey, string? TaskId, bool Urgent, string? UrgentReason, DateTimeOffset? ExpiresAt);
+/// <param name="OwnerRequested">Sent while answering a directed owner message: the owner asked for it, so it is not governed.</param>
+public sealed record NotifyRequest(string Kind, string ChannelId, string Text, string ProducerKey, string? TaskId, bool Urgent, string? UrgentReason, DateTimeOffset? ExpiresAt, bool OwnerRequested = false);
 
 /// <summary>Everything the decision depends on besides the request.</summary>
 /// <param name="Now">Current instant.</param>
@@ -30,7 +31,11 @@ public abstract record NotifyDecision
 
 /// <summary>Hand the send to the outbox now.</summary>
 /// <param name="Urgent">Sent as urgent (counts toward the urgent quota).</param>
-public sealed record SendNow(bool Urgent) : NotifyDecision;
+public sealed record SendNow(bool Urgent) : NotifyDecision
+{
+    /// <summary>Why it was sent outside the normal rules (<see cref="NotifyReasons.OwnerRequested"/>); null for an ordinary send.</summary>
+    public string? Reason { get; init; }
+}
 
 /// <summary>Queue for the digest released at <paramref name="ReleaseAt"/>.</summary>
 /// <param name="ReleaseAt">Release time.</param>
@@ -58,6 +63,9 @@ public static class NotifyReasons
 
     /// <summary>Daily budget used.</summary>
     public const string DailyBudget = "daily_budget";
+
+    /// <summary>The owner asked for this message in a directed turn (never queued, budgeted or muted).</summary>
+    public const string OwnerRequested = "owner_requested";
 
     /// <summary>A mute rule matched.</summary>
     public const string Muted = "muted";
@@ -102,6 +110,11 @@ public static class NotifyGovernor
         }
 
         var now = context.Now;
+        if (request.OwnerRequested)
+        {
+            return new SendNow(Urgent: false) { Reason = NotifyReasons.OwnerRequested };
+        }
+
         var mute = context.ActiveMutes.FirstOrDefault(rule => rule.IsActive(now) && MuteMatcher.Matches(rule, request.ProducerKey, request.Text));
         if (mute is not null)
         {
