@@ -274,6 +274,7 @@ public sealed partial class MemoryExtractionService : BackgroundService
                         Content = fact.Content,
                         Title = fact.Title,
                         Tags = fact.Tags,
+                        Sources = ExtractionSourceLabels.Resolve(fact.SourceLabels, chunks[i]),
                     };
                     await this.consolidation.ConsolidateAsync(consolidationFact, model, conversationId, batchMemories, cancellationToken).ConfigureAwait(false);
                 }
@@ -389,12 +390,14 @@ public sealed partial class MemoryExtractionService : BackgroundService
               "it", "the process", "that thing" without specifying the referent.
             - "title": A short 3-5 word label
             - "tags": 1-3 categorization tags
+            - "sources": the labels of the messages the fact comes from (each message of the
+              conversation starts with a label such as [m1] or [m2]), e.g. ["m1", "m3"]
 
             Respond with a JSON array. If there is nothing worth remembering, respond with an empty array [].
             Example:
             [
-              {"content": "User's name is Alex and he lives in Lisbon", "title": "User identity", "tags": ["personal", "location"]},
-              {"content": "User prefers Claude over GPT for coding tasks", "title": "LLM preference", "tags": ["preferences", "technical"]}
+              {"content": "User's name is Alex and he lives in Lisbon", "title": "User identity", "tags": ["personal", "location"], "sources": ["m1"]},
+              {"content": "User prefers Claude over GPT for coding tasks", "title": "LLM preference", "tags": ["preferences", "technical"], "sources": ["m3", "m5"]}
             ]
 
             BAD examples (DO NOT produce facts like these):
@@ -412,18 +415,7 @@ public sealed partial class MemoryExtractionService : BackgroundService
 
         var systemPrompt = systemPromptBuilder.ToString();
 
-        var conversationBuilder = new System.Text.StringBuilder();
-        conversationBuilder.AppendLine("Conversation to analyze:");
-        conversationBuilder.AppendLine();
-        foreach (var entry in messages)
-        {
-            var roleLabel = entry.Role == "user" ? "User" : "Assistant";
-            var sanitized = ConversationPreprocessor.SanitizeForLlm(entry.Content);
-            conversationBuilder.AppendLine(CultureInfo.InvariantCulture, $"{roleLabel}: {sanitized}");
-            conversationBuilder.AppendLine();
-        }
-
-        var userPrompt = conversationBuilder.ToString();
+        var userPrompt = ExtractionSourceLabels.BuildConversation(messages);
 
         var llmMessages = new List<LlmMessage>
         {
@@ -574,6 +566,19 @@ public sealed partial class MemoryExtractionService : BackgroundService
         public string Content { get; init; } = string.Empty;
         public string? Title { get; init; }
         public List<string>? Tags { get; init; }
+
+        // Read leniently (array or single string) so a malformed label list never costs the fact.
+        public JsonElement? Sources { get; init; }
+
+        public IReadOnlyList<string>? SourceLabels => this.Sources switch
+        {
+            { ValueKind: JsonValueKind.Array } array => array.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!)
+                .ToList(),
+            { ValueKind: JsonValueKind.String } single => [single.GetString()!],
+            _ => null,
+        };
     }
 
     private sealed record ExtractionWorkItem

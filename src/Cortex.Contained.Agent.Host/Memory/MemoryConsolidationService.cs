@@ -59,6 +59,9 @@ public sealed partial class MemoryConsolidationService : IDisposable
         public string Content { get; init; } = string.Empty;
         public string? Title { get; init; }
         public List<string>? Tags { get; init; }
+
+        /// <summary>Where the fact came from (<see cref="MemorySources"/> references); empty when unknown.</summary>
+        public IReadOnlyList<string> Sources { get; init; } = [];
     }
 
     /// <summary>
