@@ -1,4 +1,5 @@
 using System.Globalization;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
 
 namespace Cortex.Contained.Agent.Host.Memory;
 
@@ -51,6 +52,41 @@ internal static class NightlyTaskScheduler
         }
 
         return delay;
+    }
+
+    /// <summary>
+    /// Zone-aware variant of <see cref="CalculateDelayToNextTime(string, DateTimeOffset)"/>: the delay from
+    /// <paramref name="now"/> to the next <paramref name="preferredTime"/> in <paramref name="zone"/> (the owner zone).
+    /// DST-safe: a time inside a spring-forward gap moves to the first valid local time and an ambiguous autumn time
+    /// takes its first occurrence (<see cref="ActiveHours.ToInstant"/>). At least one minute away.
+    /// </summary>
+    /// <param name="preferredTime">Time of day in "HH:mm" format.</param>
+    /// <param name="now">Current instant.</param>
+    /// <param name="zone">The owner zone.</param>
+    /// <returns>Delay until the next occurrence, or 24 hours if the time string is invalid.</returns>
+    public static TimeSpan CalculateDelayToNextTime(string preferredTime, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(zone);
+        if (!TimeOnly.TryParse(preferredTime, CultureInfo.InvariantCulture, out var time))
+        {
+            return TimeSpan.FromHours(24);
+        }
+
+        var today = OwnerToday(now, zone);
+        var target = ActiveHours.ToInstant(today, time, zone);
+        if (target - now < TimeSpan.FromMinutes(1))
+        {
+            target = ActiveHours.ToInstant(today.AddDays(1), time, zone);
+        }
+
+        return target - now;
+    }
+
+    /// <summary>The calendar date of <paramref name="now"/> in <paramref name="zone"/>.</summary>
+    public static DateOnly OwnerToday(DateTimeOffset now, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(zone);
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
     }
 
     /// <summary>
