@@ -67,4 +67,23 @@ public sealed class ConsolidationEventRecorderTests
         Assert.StartsWith("rl_", EventIds.NewLessonId(), StringComparison.Ordinal);
         Assert.False(EventIds.IsProposalId("rp_xyz"));
     }
+
+
+    [Fact]
+    public async Task MemoryInvalidated_CarriesIdsAndRefsOnly()
+    {
+        var victim = new HygieneMemory("old", "Lives in Lyon", ConsolidationTestKit.Local(1, 9), ConsolidationTestKit.Local(20, 9), ["msg:1", "inferred:msg:4"]);
+        var survivor = new HygieneMemory("new", "Moved to Paris", ConsolidationTestKit.Local(29, 9), ConsolidationTestKit.Local(29, 9), ["msg:2"]);
+
+        await this.Recorder().MemoryInvalidatedAsync(7, new HygieneInvalidation(victim, HygieneReasons.Contradicted, survivor), CancellationToken.None);
+
+        var draft = Assert.Single(this.drafts);
+        Assert.Equal(EventTypes.MemoryInvalidated, draft.Type);
+        Assert.Equal(["memoryId", "reason", "sources", "evidenceRefs", "supersededBy"], draft.Payload.Select(p => p.Key).ToArray());
+        Assert.Equal("new", draft.Payload["supersededBy"]!.GetValue<string>());
+        Assert.Equal(2, draft.Payload["sources"]!.AsArray().Count);
+        Assert.Equal("msg:2", draft.Payload["evidenceRefs"]![0]!.GetValue<string>());
+        Assert.DoesNotContain("Lyon", draft.Payload.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Paris", draft.Payload.ToJsonString(), StringComparison.Ordinal);
+    }
 }

@@ -83,4 +83,29 @@ public sealed partial class ConsolidationEventRecorder
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not record {Type}: {ErrorType}")]
     private partial void LogFailed(string type, string errorType);
+
+    /// <summary>
+    /// <c>memory_invalidated{memoryId, reason, sources, evidenceRefs, supersededBy?}</c>: the victim's source refs (so
+    /// the fact can be re-derived from history) and the survivor's refs (why). Never memory text.
+    /// </summary>
+    public Task MemoryInvalidatedAsync(long runId, HygieneInvalidation invalidation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invalidation);
+        var payload = new JsonObject
+        {
+            ["memoryId"] = invalidation.Victim.MemoryId,
+            ["reason"] = invalidation.Reason,
+            ["sources"] = RefArray(invalidation.Victim.Sources),
+            ["evidenceRefs"] = RefArray(invalidation.Survivor?.Sources ?? []),
+        };
+        if (invalidation.Survivor is { } survivor)
+        {
+            payload["supersededBy"] = survivor.MemoryId;
+        }
+
+        return this.AppendAsync(EventTypes.MemoryInvalidated, RunLabel(runId), payload, cancellationToken);
+    }
+
+    private static JsonArray RefArray(IEnumerable<string> references) =>
+        new([.. references.Take(MemorySources.MaxSources).Select(r => (JsonNode?)JsonValue.Create(r))]);
 }
