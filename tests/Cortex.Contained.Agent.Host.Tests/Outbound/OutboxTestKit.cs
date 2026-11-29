@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
@@ -41,7 +42,7 @@ internal sealed class OutboxHarness : IAsyncDisposable
 {
     private readonly string dir = Path.Combine(Path.GetTempPath(), $"outbox-{Guid.NewGuid():N}");
 
-    public OutboxHarness(OutboxOptions? options = null, bool withPolicy = false)
+    public OutboxHarness(OutboxOptions? options = null, bool withPolicy = false, bool withGrounding = false)
     {
         this.Options = options ?? new OutboxOptions();
         this.Time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 9, 0, 0, TimeSpan.Zero));
@@ -50,8 +51,24 @@ internal sealed class OutboxHarness : IAsyncDisposable
         this.Policy = withPolicy
             ? new OutboundPolicy(this.Store, new ChannelCircuitBreaker(() => this.Options.Breaker, this.Time), () => this.Options, this.Time)
             : null;
-        this.Outbox = new Outbox(this.Store, this.Store, this.Transport, () => this.Options, this.Time, NullLogger<Outbox>.Instance, this.Recorder, this.Policy);
+        this.GroundingCache = new EvidenceValueCache(() => this.GroundingOptions, this.Time);
+        this.Grounding = withGrounding
+            ? new DeliveryGrounding(
+                new GroundingChecker(this.GroundingCache, () => this.GroundingOptions, TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris"), NullLogger<GroundingChecker>.Instance),
+                () => this.GroundingOptions,
+                this.Time,
+                NullLogger<DeliveryGrounding>.Instance)
+            : null;
+        this.Outbox = new Outbox(this.Store, this.Store, this.Transport, () => this.Options, this.Time, NullLogger<Outbox>.Instance, this.Recorder, this.Policy, grounding: this.Grounding);
     }
+
+    public GroundingOptions GroundingOptions { get; set; } = new();
+
+    /// <summary>The evidence cache behind <see cref="Grounding"/> (always created; used only with grounding on).</summary>
+    public EvidenceValueCache GroundingCache { get; }
+
+    /// <summary>Grounding service wired into <see cref="Outbox"/>, or null.</summary>
+    public DeliveryGrounding? Grounding { get; }
 
     public OutboundPolicy? Policy { get; }
 

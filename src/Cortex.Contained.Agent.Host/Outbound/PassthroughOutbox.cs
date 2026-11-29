@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 
 namespace Cortex.Contained.Agent.Host.Outbound;
@@ -14,13 +15,15 @@ internal sealed class PassthroughOutbox : IOutbox
     private readonly IMessageStore messageStore;
     private readonly TimeProvider time;
     private readonly DeliveryRecorder? deliveries;
+    private readonly DeliveryGrounding? grounding;
 
-    public PassthroughOutbox(IOutboundTransport transport, IMessageStore messageStore, TimeProvider time, DeliveryRecorder? deliveries = null)
+    public PassthroughOutbox(IOutboundTransport transport, IMessageStore messageStore, TimeProvider time, DeliveryRecorder? deliveries = null, DeliveryGrounding? grounding = null)
     {
         this.transport = transport;
         this.messageStore = messageStore;
         this.time = time;
         this.deliveries = deliveries;
+        this.grounding = grounding;
     }
 
     /// <inheritdoc />
@@ -29,8 +32,9 @@ internal sealed class PassthroughOutbox : IOutbox
         ArgumentNullException.ThrowIfNull(request);
         var messageId = request.MessageId ?? Guid.NewGuid().ToString("N");
         var records = this.deliveries is not null && request.Kind != OutboundKind.TaskRecord;
+        var grounding = request.Grounding ?? this.grounding?.Compute(request);
         var attempt = records
-            ? await this.deliveries!.AttemptAsync(request.ChannelId, request.Kind.Via(), cancellationToken).ConfigureAwait(false)
+            ? await this.deliveries!.AttemptAsync(request.ChannelId, request.Kind.Via(), grounding is null ? null : GroundingSpanCodec.Encode(grounding), cancellationToken).ConfigureAwait(false)
             : null;
 
         var envelope = new OutboxEnvelope(null, request.Kind, request.ChannelId, request.ConversationId, request.CorrelationId, request.Text, OutboxExtra.From(request, messageId))
@@ -79,6 +83,7 @@ internal sealed class PassthroughOutbox : IOutbox
             AttemptedAt = attempt?.AttemptedAt ?? this.time.GetUtcNow(),
             ErrorClass = outcome.ErrorClass,
             Reason = outcome.Reason,
+            Grounding = grounding,
         };
     }
 }

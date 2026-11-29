@@ -42,6 +42,9 @@ public sealed record OutboxResult(string? OutboxId, OutboxState State, long? Mes
     /// <summary>Agent-facing governance text (queued, muted, expired, or an urgent send governed as normal).</summary>
     public string? GovernanceNote { get; init; }
 
+    /// <summary>Grounding labels of the sent text (in memory; the sender's tool result shows them).</summary>
+    public Events.Grounding.GroundingResult? Grounding { get; init; }
+
     /// <summary>The Bridge accepted the send (<c>sent</c> or <c>delivered</c>).</summary>
     public bool Reached => this.State is OutboxState.Sent or OutboxState.Delivered;
 

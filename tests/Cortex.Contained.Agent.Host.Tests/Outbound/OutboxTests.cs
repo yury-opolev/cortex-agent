@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Contracts.Hub;
@@ -149,5 +150,45 @@ public sealed class OutboxTests : IAsyncDisposable
 
         Assert.Null(result.OutboxId);
         Assert.Null(await this.h.Store.GetOutboxByKeyAsync("reply:c1", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SendAsync_ProactiveInRun_GroundingRecordedOnEveryAttempt()
+    {
+        await using var g = new OutboxHarness(withGrounding: true);
+        var run = new RunProvenance("run_g", AuthorKinds.ScheduledTask, "t1", "discord-dm", "scheduled task t1");
+        g.GroundingCache.AddResult(run, "ev_fit", [new EvidenceValue(GroundingValueKind.Duration, 467)], failed: false);
+        g.Transport.Enqueue(new TransportOutcome(TransportResult.Transient));
+
+        OutboxResult first;
+        using (RunScope.Begin(run))
+        {
+            first = await g.Outbox.SendAsync(OutboxHarness.Proactive("proactive:run_g:0:c1", "You slept 7h47m, score 92%"), CancellationToken.None);
+        }
+
+        g.Time.Advance(TimeSpan.FromSeconds(3));
+        await g.Outbox.SweepAsync(CancellationToken.None);
+
+        Assert.Equal((1, 1), (first.Grounding!.Grounded, first.Grounding.Ungrounded));
+        var attempts = (await g.Store.ListOperationAsync(first.OperationId!, CancellationToken.None)).Where(e => e.Type == EventTypes.DeliveryAttempted).ToList();
+        Assert.Equal(2, attempts.Count);
+        Assert.All(attempts, a => Assert.Equal("ev_fit", GroundingSpanCodec.Decode(a.Payload["grounding"])!.Spans[0].EvidenceId));
+        Assert.All(attempts, a => Assert.Equal(first.MessageRowId, (long?)a.Payload["messageRowId"]));
+    }
+
+    [Fact]
+    public async Task SendAsync_ReplyWithoutRepliesFlag_RecordsNoGrounding()
+    {
+        await using var g = new OutboxHarness(withGrounding: true);
+
+        OutboxResult result;
+        using (RunScope.Begin(new RunProvenance("run_r", AuthorKinds.Main, null, "webchat-default", null)))
+        {
+            result = await g.Outbox.SendAsync(OutboxHarness.Reply(text: "You slept 7h47m"), CancellationToken.None);
+        }
+
+        Assert.Null(result.Grounding);
+        var attempted = (await g.Store.ListOperationAsync(result.OperationId!, CancellationToken.None)).First(e => e.Type == EventTypes.DeliveryAttempted);
+        Assert.Null(attempted.Payload["grounding"]);
     }
 }

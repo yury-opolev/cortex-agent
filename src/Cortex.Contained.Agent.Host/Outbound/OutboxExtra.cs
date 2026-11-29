@@ -49,6 +49,9 @@ public sealed record OutboxExtra
     /// <summary>Sent as urgent (counted by the governance urgent quota).</summary>
     public bool Urgent { get; init; }
 
+    /// <summary>Grounding labels computed at enqueue (<c>GroundingSpanCodec</c> JSON; offsets, kinds, statuses, ids — no values).</summary>
+    public string? Grounding { get; init; }
+
     /// <summary>The extra payload of <paramref name="request"/>.</summary>
     public static OutboxExtra From(OutboundRequest request, string messageId)
     {

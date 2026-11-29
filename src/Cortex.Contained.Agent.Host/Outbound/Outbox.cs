@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 
 namespace Cortex.Contained.Agent.Host.Outbound;
@@ -24,6 +25,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
     private readonly DeliveryRecorder? deliveries;
     private readonly OutboundPolicy? policy;
     private readonly OutboundMetrics? metrics;
+    private readonly DeliveryGrounding? grounding;
     private readonly PassthroughOutbox passthrough;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> channelLocks = new(StringComparer.Ordinal);
     private readonly DateTimeOffset startedAt;
@@ -38,7 +40,8 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         ILogger<Outbox> logger,
         DeliveryRecorder? deliveries = null,
         OutboundPolicy? policy = null,
-        OutboundMetrics? metrics = null)
+        OutboundMetrics? metrics = null,
+        DeliveryGrounding? grounding = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(messageStore);
@@ -51,8 +54,9 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         this.deliveries = deliveries;
         this.policy = policy;
         this.metrics = metrics;
+        this.grounding = grounding;
         this.startedAt = time.GetUtcNow();
-        this.passthrough = new PassthroughOutbox(transport, messageStore, time, deliveries);
+        this.passthrough = new PassthroughOutbox(transport, messageStore, time, deliveries, grounding);
     }
 
     /// <inheritdoc />
@@ -79,6 +83,9 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
 
         var gated = request.Kind.IsPolicyGated();
         var messageId = request.MessageId ?? Guid.NewGuid().ToString("N");
+
+        // Labels are computed now, inside the sending run, and travel with the row so retries record them too.
+        var grounding = request.Grounding ?? this.grounding?.Compute(request);
         var row = new OutboxRow
         {
             Id = EventIds.NewOutboxId(),
@@ -89,7 +96,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
             CorrelationId = request.CorrelationId,
             RunId = RunScope.Current?.RunId,
             OperationId = EventIds.NewOperationId(),
-            ExtraJson = OutboxExtra.From(request, messageId).Serialize(),
+            ExtraJson = (OutboxExtra.From(request, messageId) with { Grounding = GroundingSpanCodec.Serialize(grounding) }).Serialize(),
             ContentHash = gated ? OutboundContent.Hash(request.ChannelId, request.Text) : null,
             DedupScope = gated ? request.DedupScope ?? OutboundContent.ConversationScope : null,
             State = OutboxState.Pending,
@@ -125,7 +132,8 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         }
 
         this.metrics?.Enqueued(request.Kind);
-        return await this.DispatchAsync(inserted.Row, request.Text, request.Hints.ErrorDetail).ConfigureAwait(false);
+        var dispatched = await this.DispatchAsync(inserted.Row, request.Text, request.Hints.ErrorDetail).ConfigureAwait(false);
+        return dispatched with { Grounding = grounding };
     }
 
     /// <summary>Retries due pending rows, expires stale ones and prunes settled rows (one sweeper tick).</summary>
@@ -311,7 +319,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         var sending = row with { State = OutboxState.Sending, Attempts = attempt, UpdatedAt = now };
         var info = new OutboxEventInfo(row.Id, row.OperationId, row.Kind.ToWire(), attempt);
         var deliveryAttempt = this.Records(row)
-            ? await this.deliveries!.AttemptAsync(info, row.ChannelId, row.Kind.Via(), CancellationToken.None).ConfigureAwait(false)
+            ? await this.deliveries!.AttemptAsync(info, row.ChannelId, row.Kind.Via(), GroundingSpanCodec.Parse(extra.Grounding), row.MessageRowId, CancellationToken.None).ConfigureAwait(false)
             : new DeliveryAttempt(row.OperationId, now);
 
         text ??= extra.SendText;
