@@ -215,7 +215,10 @@ like `leak: messages.Content dictionary-term ×3`, nothing was kept: add the mis
 (another `suggest` helps) and freeze again. When it passes: `Frozen vN: … leakage check passed …`.
 
 The sanitiser re-checks its own output with the leakage check's rules (escapes such as `\u0022` decoded, as the check
-reads them) and replaces anything still flagged, so identifiers, numbers, handles and hosts should never remain. If a
+reads them) and replaces anything still flagged, so identifiers, numbers, handles and hosts should never remain.
+Dictionary terms are matched the same way by both (on the folded text, so every spelling that folds to a term is
+replaced), URLs of any scheme (`wss://`, `ftp://`, …) are pseudonymised like `https://`, and GUIDs (memory, message and
+tool-call ids) are left unchanged and never flagged. If a
 freeze is still refused, each `leak:` line shows up to five value shapes, letters as `a` and digits as `d` with the
 match in `⟦ ⟧` (e.g. `leak: messages.ToolCalls phone ×25 (shapes: «aa":"⟦dd dd dd dd⟧ aa»)`), enough to find the
 cause without revealing a value.

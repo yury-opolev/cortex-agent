@@ -64,6 +64,19 @@ public sealed class TextSanitiserTests
     }
 
     [Fact]
+    public void Sanitise_UrlsWithOtherSchemesOrNonAsciiHosts_HostsPseudonymisedPublicHostKept()
+    {
+        var sanitiser = Sanitiser();
+
+        var output = sanitiser.Sanitise("wss://chat.family-blog.test/socket and ftp://files.test and sftp://bjørnebo.test/a and ssh://example.org/repo");
+
+        Assert.Matches(@"^wss://host[a-z2-9]{8}\.example/p[a-z2-9]{8} and ftp://host[a-z2-9]{8}\.example and sftp://host[a-z2-9]{8}\.example/p[a-z2-9]{8} and ssh://example\.org/p[a-z2-9]{8}$", output);
+        var scanner = new LeakageScanner(Dictionary("""{"term":"example.org","kind":"public-host"}"""), sanitiser.Pseudonyms);
+        scanner.Scan("messages.Content", output);
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
     public void Sanitise_HandlesAndZeroWidthObfuscation_Caught()
     {
         var sanitiser = Sanitiser();
@@ -245,6 +258,95 @@ public sealed class TextSanitiserTests
 
         Assert.Equal("id " + sanitiser.Sanitise("123456789"), number);
         Assert.Equal("ring +" + sanitiser.Sanitise("12345678"), phone);
+    }
+
+    [Fact]
+    public void Sanitise_Guids_UnchangedAndAPhoneNextToOneStillReplaced()
+    {
+        var sanitiser = Sanitiser(Dictionary("""{"term":"Ada","kind":"person"}"""));
+        const string guids = "ids 12345678-1234-4567-8901-234567890123, a1b2c3d4-e5f6-4a7b-8c9d-0e12345678fa and ADA1B2C3-4D5E-4F60-8172-ADA123456789";
+
+        var output = sanitiser.Sanitise(guids + " call 87 65 43 21, Ada");
+
+        Assert.Equal($"{guids} call {sanitiser.Sanitise("87654321")}, {sanitiser.Sanitise("Ada")}", output);
+    }
+
+    private static readonly string[] TermForms =
+    [
+        """{"term":"Alvenia","kind":"person"}""",
+        """{"term":"X. Søren Ølsen","kind":"person"}""",
+        """{"term":"Krøllvik","kind":"place"}""",
+        """{"term":"Анна","kind":"person"}""",
+        """{"term":"Strauß","kind":"person"}""",
+        """{"term":"Mette","kind":"person"}""",
+        """{"term":"Ida","kind":"person"}""",
+        """{"term":"Bjørnebo Café","kind":"org"}""",
+        """{"term":"example.org","kind":"public-host"}""",
+    ];
+
+    // Spellings the leakage check folds to the term: case, diacritics added, removed or swapped (ø/o, é/e, ß/ss).
+    private static IEnumerable<string> Spellings(string term, Random random)
+    {
+        var folded = SanitiserLexicon.Canonical(term);
+        yield return term;
+        yield return folded;
+        yield return term.ToUpperInvariant();
+        yield return term.ToLowerInvariant();
+        for (var n = 0; n < 6; n++)
+        {
+            var mixed = new System.Text.StringBuilder();
+            foreach (var c in term)
+            {
+                var plain = SanitiserLexicon.Canonical(c.ToString());
+                var pick = random.Next(4);
+                mixed.Append(pick switch
+                {
+                    0 when plain.Length > 0 => plain,
+                    1 when plain == "e" => "é",
+                    1 when plain == "o" => "ö",
+                    1 when plain == "a" => "á",
+                    2 => char.ToUpperInvariant(c).ToString(),
+                    _ => c.ToString(),
+                });
+            }
+
+            yield return mixed.ToString();
+        }
+    }
+
+    [Fact]
+    public void Sanitise_EveryDictionaryForm_LeakageCheckFindsNoTerm()
+    {
+        var lexicon = Dictionary(TermForms);
+        var sanitiser = Sanitiser(lexicon);
+        var random = new Random(4242);
+        var outputs = new List<(string Input, string Output)>();
+        foreach (var term in lexicon.Entries.Where(e => e.Kind != "public-host").Select(e => e.Term))
+        {
+            foreach (var form in Spellings(term, random).ToList())
+            {
+                string[] texts =
+                [
+                    $"see wss://{form}2024.test/x", $"ftp://{form}.dk/ab", $"https://{form}.example.org/p", $"sftp://files.{form}.net",
+                    $"met {form} today", $"{form}2024 and 2024{form}", $"{form}_notes.md", $"({form}), \"{form}\"",
+                    System.Text.Json.JsonSerializer.Serialize(new { q = $"to {form}" }, System.Text.Json.JsonSerializerOptions.Web),
+                ];
+                outputs.AddRange(texts.Select(t => (t, sanitiser.Sanitise(t))));
+            }
+        }
+
+        var failures = new List<string>();
+        foreach (var (input, output) in outputs)
+        {
+            var scanner = new LeakageScanner(lexicon, sanitiser.Pseudonyms);
+            scanner.Scan("messages.Content", output);
+            if (!scanner.Passed)
+            {
+                failures.Add(input + " => " + output + " : " + string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+            }
+        }
+
+        Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(15)));
     }
 
     [Fact]

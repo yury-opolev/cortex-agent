@@ -149,12 +149,12 @@ public sealed class EvalCorpusCliTests : IAsyncDisposable
     [Fact]
     public async Task Freeze_LeakFound_RefusedWithLocationsAndKindsOnly()
     {
-        var sources = await FrozenCorpusBuilderTests.SeedAsync(this.State, EvalTestKeys.Ring(), this.protection, extraText: "and Krôllvik");
+        var sources = await FrozenCorpusBuilderTests.SeedAsync(this.State, EvalTestKeys.Ring(), this.protection, plan: "# plan\nask Krôllvik");
 
         var freeze = await this.RunAsync(sources, null, "freeze");
 
         Assert.Equal(1, freeze.Code);
-        Assert.Contains("leak: messages.Content dictionary-term ×1", freeze.Output, StringComparison.Ordinal);
+        Assert.Contains("leak: history/analysis-plan.md dictionary-term ×1", freeze.Output, StringComparison.Ordinal);
         Assert.DoesNotContain("Krôllvik", freeze.Output, StringComparison.Ordinal);
     }
 

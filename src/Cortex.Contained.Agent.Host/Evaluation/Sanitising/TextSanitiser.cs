@@ -8,7 +8,7 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 /// Deterministic pseudonymisation of corpus and query text for the off-machine copy (D6). Detectors, in
 /// priority order on the same text (overlaps go to the earlier detector):
 /// <list type="number">
-/// <item>URLs: the scheme stays, the host is kept only when the dictionary lists it as <c>public-host</c>
+/// <item>URLs of any scheme (<c>https</c>, <c>wss</c>, <c>ftp</c>, …): the scheme stays, the host is kept only when the dictionary lists it as <c>public-host</c>
 /// (otherwise <c>host….example</c>), path, query and fragment become one pseudonym;</item>
 /// <item>personal identifiers of <see cref="SensitiveDataRedactor.FindPersonalIdentifiers"/> (IBAN, card, CPR,
 /// email, GPS, phone) — one implementation with the persistence redactor;</item>
@@ -76,7 +76,9 @@ public sealed partial class TextSanitiser
     private (string Output, int[]? Owners) FirstPass(string input)
     {
         var spans = new List<(int Index, int Length, string Replacement)>();
-        bool Free(int index, int length) => !spans.Exists(s => s.Index < index + length && index < s.Index + s.Length);
+        var guids = ResidualRules.GuidSpans(input);
+        bool Free(int index, int length) =>
+            !spans.Exists(s => s.Index < index + length && index < s.Index + s.Length) && !ResidualRules.OverlapsGuid(guids, index, length);
 
         foreach (Match url in UrlPattern().Matches(input))
         {
@@ -100,15 +102,11 @@ public sealed partial class TextSanitiser
             }
         }
 
-        if (this.dictionary.Matcher is { } matcher)
+        foreach (var term in this.dictionary.FindTerms(input))
         {
-            foreach (Match term in matcher.Matches(input))
+            if (Free(term.Index, term.Length) && this.dictionary.Lookup(term.Term) is { } entry)
             {
-                if (Free(term.Index, term.Length) && this.dictionary.Lookup(term.Groups["term"].Value) is { } entry)
-                {
-                    var pseudonym = this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term));
-                    spans.Add((term.Index, term.Length, pseudonym + term.Groups["suffix"].Value));
-                }
+                spans.Add((term.Index, term.Length, this.TermPseudonym(entry) + term.Suffix));
             }
         }
 
@@ -136,10 +134,12 @@ public sealed partial class TextSanitiser
     private List<(int Index, int Length, string Replacement)> Recheck(string text, int[]? owners)
     {
         var edits = new List<(int Index, int Length, string Replacement)>();
+        var guids = ResidualRules.GuidSpans(text);
         bool Produced(int i) => owners is not null && owners[i] != 0;
+        bool Kept(int i) => Produced(i) || ResidualRules.OverlapsGuid(guids, i, 1);
         void Edit(int index, int length, string replacement)
         {
-            if (!edits.Exists(e => (e.Index < index + length && index < e.Index + e.Length) || (e.Index == index && (e.Length == 0 || length == 0))))
+            if (!ResidualRules.OverlapsGuid(guids, index, length) && !edits.Exists(e => (e.Index < index + length && index < e.Index + e.Length) || (e.Index == index && (e.Length == 0 || length == 0))))
             {
                 edits.Add((index, length, replacement));
             }
@@ -150,7 +150,7 @@ public sealed partial class TextSanitiser
             .Concat(ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts, decodeEscapes: false));
         foreach (var residual in residuals)
         {
-            var pieces = Unproduced(text, owners, residual.Kind, residual.Index, residual.Length);
+            var pieces = Unproduced(text, Kept, residual.Kind, residual.Index, residual.Length);
             foreach (var (index, length) in pieces)
             {
                 var end = index + length;
@@ -178,25 +178,23 @@ public sealed partial class TextSanitiser
             }
         }
 
-        // Dictionary terms spelled with escapes (pasted JSON: S\u00F8ren) are found in the decoded view the leakage check reads.
+        // Dictionary terms as the leakage check reads them: escapes decoded (pasted JSON: S\u00F8ren), then folded.
         var (decoded, starts, ends) = ResidualRules.DecodeJsonEscapes(text);
-        if (this.dictionary.Matcher is { } matcher && starts is not null && ends is not null)
+        foreach (var term in this.dictionary.FindTerms(decoded))
         {
-            foreach (Match term in matcher.Matches(decoded))
+            var start = starts is null ? term.Index : starts[term.Index];
+            var end = ends is null ? term.Index + term.Length : ends[term.Index + term.Length - 1];
+            if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Term) is { } entry)
             {
-                var start = starts[term.Index];
-                var end = ends[term.Index + term.Length - 1];
-                if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Groups["term"].Value) is { } entry)
-                {
-                    var pseudonym = this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term)) + term.Groups["suffix"].Value;
-                    Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + pseudonym + (end < text.Length && Produced(end) ? " " : string.Empty));
-                }
+                Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + this.TermPseudonym(entry) + term.Suffix + (end < text.Length && Produced(end) ? " " : string.Empty));
             }
         }
 
         edits.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Length.CompareTo(b.Length));
         return edits;
     }
+
+    private string TermPseudonym(LexiconEntry entry) => this.map.For(entry.Kind, SanitiserLexicon.Canonical(entry.Entity ?? entry.Term));
 
     private string Pseudonym(string kind, string value) => kind switch
     {
@@ -206,22 +204,23 @@ public sealed partial class TextSanitiser
         _ => this.map.For(kind, Key(value, kind)),
     };
 
-    // The runs of [index, index + length) kept from the input, trimmed to the characters of the value (and a leading escape).
-    private static List<(int Index, int Length)> Unproduced(string text, int[]? owners, string kind, int index, int length)
+    // The runs of [index, index + length) that are neither a produced pseudonym nor inside a GUID, trimmed to the characters
+    // of the value (and a leading escape).
+    private static List<(int Index, int Length)> Unproduced(string text, Func<int, bool> kept, string kind, int index, int length)
     {
         var pieces = new List<(int Index, int Length)>();
         var end = index + length;
         var i = index;
         while (i < end)
         {
-            if (owners is not null && owners[i] != 0)
+            if (kept(i))
             {
                 i++;
                 continue;
             }
 
             var start = i;
-            while (i < end && (owners is null || owners[i] == 0))
+            while (i < end && !kept(i))
             {
                 i++;
             }
@@ -314,7 +313,8 @@ public sealed partial class TextSanitiser
         return url.Groups["scheme"].Value + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
     }
 
-    [GeneratedRegex(@"(?<scheme>https?)://(?<host>[A-Za-z0-9.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Any scheme (http, https, wss, ftp, sftp, ssh, …) and internationalised host names.
+    [GeneratedRegex(@"(?<scheme>[A-Za-z]{2,10})://(?<host>[\p{L}\p{N}.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlPattern();
 
     // A handle has at least one letter; an all-digit mention (<@123…>) is a chat id and goes to the number rule.

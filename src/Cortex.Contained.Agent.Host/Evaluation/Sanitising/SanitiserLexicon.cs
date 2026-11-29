@@ -18,11 +18,16 @@ public sealed record LexiconEntry
     public string? Entity { get; init; }
 }
 
+/// <summary>A dictionary term found in a text: its span (inflection included), the matched base (folded) and the inflection as written.</summary>
+public readonly record struct TermMatch(int Index, int Length, string Term, string Suffix);
+
 /// <summary>
-/// The owner's dictionary of personal terms. Matching is case-insensitive, on whole words (a letter on either side
+/// The owner's dictionary of personal terms. Matching runs on the folded text (<see cref="TextFolder"/>: no case, no
+/// diacritics, ø → o, ß → ss), so every spelling that folds to a term is found, and the sanitiser and the leakage check
+/// share it (<see cref="FindTerms"/>). It is on whole words (a letter on either side
 /// blocks a match; digits and <c>_</c> do not), with up to three trailing letters for inflection for terms of four
 /// or more letters, an optional genitive <c>s</c> for shorter terms (Ida → Idas) and the Russian stem rules of
-/// <see cref="Stems"/> (Анна → Анну, Павел → Павла); the folded form of every term (no diacritics) is matched as well.
+/// <see cref="Stems"/> (Анна → Анну, Павел → Павла).
 /// <c>public-host</c> entries are URL hosts kept
 /// as they are (public sites); every other kind is pseudonymised.
 /// </summary>
@@ -52,7 +57,7 @@ public sealed class SanitiserLexicon
             this.byCanonical.TryAdd(Canonical(entry.Term), entry);
         }
 
-        var variants = names.SelectMany(e => new[] { e.Term, TextFolder.Fold(e.Term) }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var variants = names.Select(e => Canonical(e.Term)).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal).ToList();
         this.byStem = new Dictionary<string, LexiconEntry>(StringComparer.Ordinal);
         foreach (var entry in names)
         {
@@ -71,7 +76,7 @@ public sealed class SanitiserLexicon
     /// <summary>URL hosts kept as they are (lower case).</summary>
     public IReadOnlySet<string> PublicHosts { get; }
 
-    /// <summary>Whole-word matcher of every term (group <c>term</c>, inflection in group <c>suffix</c>), or null when empty.</summary>
+    /// <summary>Whole-word matcher of every folded term on folded text (group <c>term</c>, inflection in group <c>suffix</c>), or null when empty.</summary>
     public Regex? Matcher { get; }
 
     /// <summary>An empty dictionary (patterns only).</summary>
@@ -117,6 +122,80 @@ public sealed class SanitiserLexicon
         return bad.Count == 0
             ? new SanitiserLexicon(entries)
             : throw new InvalidOperationException($"dictionary.jsonl lines {string.Join(", ", bad)} are not {{\"term\",\"kind\"[,\"entity\"]}} with a term of at least {MinTermLength} characters and a kind of {string.Join("|", Kinds)}.");
+    }
+
+    /// <summary>
+    /// The dictionary terms in <paramref name="text"/> (NFKC-normalised), with spans in <paramref name="text"/>: the folded
+    /// text is matched, a term inside a pseudonym token (person….) or a GUID is skipped.
+    /// </summary>
+    public IEnumerable<TermMatch> FindTerms(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (this.Matcher is null || text.Length == 0)
+        {
+            yield break;
+        }
+
+        var (folded, starts, ends) = FoldWithMap(text);
+        var guids = ResidualRules.GuidSpans(folded);
+        foreach (Match match in this.Matcher.Matches(folded))
+        {
+            if (InsidePseudonymToken(folded, match) || ResidualRules.OverlapsGuid(guids, match.Index, match.Length))
+            {
+                continue;
+            }
+
+            var start = starts[match.Index];
+            var end = ends[match.Index + match.Length - 1];
+            var suffix = match.Groups["suffix"];
+            var written = suffix.Length == 0 ? string.Empty : text[starts[suffix.Index]..ends[suffix.Index + suffix.Length - 1]];
+            yield return new TermMatch(start, end - start, match.Groups["term"].Value, written);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="TextFolder.Fold"/> one character (or surrogate pair) at a time, with each folded character's source span
+    /// in <paramref name="text"/>: [Starts[i], Ends[i]).
+    /// </summary>
+    internal static (string Folded, int[] Starts, int[] Ends) FoldWithMap(string text)
+    {
+        var folded = new StringBuilder(text.Length);
+        var starts = new List<int>(text.Length);
+        var ends = new List<int>(text.Length);
+        var i = 0;
+        while (i < text.Length)
+        {
+            var width = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            var part = char.IsAscii(text[i]) ? char.ToLowerInvariant(text[i]).ToString() : TextFolder.Fold(text.Substring(i, width));
+            foreach (var c in part)
+            {
+                folded.Append(c);
+                starts.Add(i);
+                ends.Add(i + width);
+            }
+
+            i += width;
+        }
+
+        return (folded.ToString(), starts.ToArray(), ends.ToArray());
+    }
+
+    // A term can sit between digits inside a pseudonym token (person….); the run of letters and digits around it is checked.
+    private static bool InsidePseudonymToken(string text, Match match)
+    {
+        var start = match.Index;
+        while (start > 0 && char.IsLetterOrDigit(text[start - 1]))
+        {
+            start--;
+        }
+
+        var end = match.Index + match.Length;
+        while (end < text.Length && char.IsLetterOrDigit(text[end]))
+        {
+            end++;
+        }
+
+        return PseudonymMap.IsPseudonymToken(text.AsSpan(start, end - start));
     }
 
     /// <summary>The entry a matched term belongs to, or null.</summary>

@@ -34,6 +34,8 @@ public sealed class LeakageScannerTests
     [InlineData("id 123456789012345678", "number")]
     [InlineData("ping @night_owl", "handle")]
     [InlineData("see http://blog.test/y", "url-host")]
+    [InlineData("see ftp://blog.test/y", "url-host")]
+    [InlineData("see wss://bjørnebo.test", "url-host")]
     [InlineData("we drove to Krø\u200Bllvik", "dictionary-term")]
     public void Scan_ResidualPersonalValue_FoundByKindWithoutText(string text, string kind)
     {
@@ -148,6 +150,29 @@ public sealed class LeakageScannerTests
         var scanner = new LeakageScanner(EscapeLexicon, sanitiser.Pseudonyms);
         scanner.Scan("messages.Content", output);
         Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    // Memory ids whose hex holds eight digits in a row: in the first group, or in the last one between letters.
+    private const string Guids = """{"memoryId":"12345678-1234-4567-8901-234567890123"},{"memoryId":"a1b2c3d4-e5f6-4a7b-8c9d-0e12345678fa"},{"id":"ADA1B2C3-4D5E-4F60-8172-ADA123456789"}""";
+
+    [Fact]
+    public void Scan_GuidsWithDigitRunsOrHexTerms_NotFlagged()
+    {
+        var scanner = new LeakageScanner(SanitiserLexicon.Parse(["""{"term":"Ada","kind":"person"}"""]), []);
+
+        scanner.Scan("memory/dataset.jsonl", Guids);
+
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
+    public void Scan_PhoneNextToAGuid_Found()
+    {
+        var scanner = new LeakageScanner(Lexicon, []);
+
+        scanner.Scan("messages.Content", "id a1b2c3d4-e5f6-4a7b-8c9d-0e12345678fa 87 65 43 21");
+
+        Assert.Equal(("phone", 1), (Assert.Single(scanner.Findings).Kind, scanner.Findings[0].Count));
     }
 
     [Fact]
