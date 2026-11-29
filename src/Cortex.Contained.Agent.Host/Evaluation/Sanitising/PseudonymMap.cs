@@ -44,6 +44,9 @@ public sealed class PseudonymMap
     /// <summary>Every pseudonym handed out so far (the leakage check never flags them).</summary>
     public IReadOnlyCollection<string> Pseudonyms => this.owners.Keys;
 
+    /// <summary>True when <paramref name="value"/> is a pseudonym handed out so far.</summary>
+    public bool IsPseudonym(string value) => this.owners.ContainsKey(value);
+
     /// <summary>
     /// True when <paramref name="run"/> (a run of letters and digits) has the shape of a produced pseudonym: a kind
     /// prefix, eight token symbols and at most three kept inflection letters. Lets the leakage check ignore a short

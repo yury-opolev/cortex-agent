@@ -18,9 +18,15 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 /// </list>
 /// Dates, times, prices and short numbers are kept (temporal and identifier queries depend on them). The text is
 /// NFKC-normalised and stripped of zero-width characters first, so obfuscated spellings cannot slip through.
+/// The output is then checked with the leakage check's own rules (<see cref="ResidualRules"/>): what it would still flag
+/// (a value created by a replacement, e.g. a pseudonym ending in digits glued to digits, or left by a skipped overlap) is
+/// replaced too, never a produced pseudonym itself, until nothing is flagged (at most <see cref="MaxPasses"/> passes).
 /// </summary>
 public sealed partial class TextSanitiser
 {
+    /// <summary>Passes over a text at most: the sanitising pass plus re-checks of its own output.</summary>
+    public const int MaxPasses = 3;
+
     private readonly SanitiserLexicon dictionary;
     private readonly PseudonymMap map;
 
@@ -51,7 +57,24 @@ public sealed partial class TextSanitiser
             return text ?? string.Empty;
         }
 
-        var input = Normalize(text);
+        var (output, owners) = this.FirstPass(Normalize(text));
+        for (var pass = 1; pass < MaxPasses; pass++)
+        {
+            var edits = this.Recheck(output, owners);
+            if (edits.Count == 0)
+            {
+                break;
+            }
+
+            (output, owners) = Apply(output, owners, edits);
+        }
+
+        return output;
+    }
+
+    // The output and, per character, the replacement that produced it (0: kept from the input; null: nothing was replaced).
+    private (string Output, int[]? Owners) FirstPass(string input)
+    {
         var spans = new List<(int Index, int Length, string Replacement)>();
         bool Free(int index, int length) => !spans.Exists(s => s.Index < index + length && index < s.Index + s.Length);
 
@@ -99,19 +122,147 @@ public sealed partial class TextSanitiser
 
         if (spans.Count == 0)
         {
-            return input;
+            return (input, null);
         }
 
         spans.Sort((a, b) => a.Index.CompareTo(b.Index));
-        var output = new StringBuilder(input.Length);
-        var position = 0;
-        foreach (var (index, length, replacement) in spans)
+        return Apply(input, null, spans);
+    }
+
+    // What the leakage check would still flag in the output: a replacement created a value (a token ending in digits glued to
+    // digits, two pseudonyms glued into one e-mail address), a skipped overlap left one (a phone inside a coordinate pair that
+    // starts in a URL), or it is spelled with escapes. A produced pseudonym is never pseudonymised again: only the input text
+    // around it is replaced (separated from it by a space), and pseudonyms glued to each other are separated.
+    private List<(int Index, int Length, string Replacement)> Recheck(string text, int[]? owners)
+    {
+        var edits = new List<(int Index, int Length, string Replacement)>();
+        bool Produced(int i) => owners is not null && owners[i] != 0;
+        void Edit(int index, int length, string replacement)
         {
-            output.Append(input, position, index - position).Append(replacement);
+            if (!edits.Exists(e => (e.Index < index + length && index < e.Index + e.Length) || (e.Index == index && (e.Length == 0 || length == 0))))
+            {
+                edits.Add((index, length, replacement));
+            }
+        }
+
+        // Stored as is, the text is checked with escapes decoded; inside a JSON column (tool-call arguments) it is checked literally.
+        var residuals = ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts)
+            .Concat(ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts, decodeEscapes: false));
+        foreach (var residual in residuals)
+        {
+            var pieces = Unproduced(text, owners, residual.Kind, residual.Index, residual.Length);
+            foreach (var (index, length) in pieces)
+            {
+                var end = index + length;
+                Edit(index, length, (index > 0 && Produced(index - 1) ? " " : string.Empty) + this.Pseudonym(residual.Kind, text.Substring(index, length)) + (end < text.Length && Produced(end) ? " " : string.Empty));
+            }
+
+            if (pieces.Count > 0)
+            {
+                continue;
+            }
+
+            // Only pseudonyms and punctuation: glued together they read as one value (mail…@example.invalidmail…), a space separates them.
+            var boundaries = Enumerable.Range(residual.Index + 1, Math.Max(0, residual.Length - 1))
+                .Where(i => owners is not null && owners[i] != owners[i - 1] && (owners[i] != 0 || owners[i - 1] != 0))
+                .ToList();
+            if (boundaries.Count > 0)
+            {
+                boundaries.ForEach(i => Edit(i, 0, " "));
+            }
+            else
+            {
+                Edit(residual.Index, residual.Length, this.Pseudonym(residual.Kind, text.Substring(residual.Index, residual.Length)));
+            }
+        }
+
+        edits.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Length.CompareTo(b.Length));
+        return edits;
+    }
+
+    private string Pseudonym(string kind, string value) => kind switch
+    {
+        ResidualRules.Number => this.map.For("number", value),
+        ResidualRules.Handle => this.map.For("handle", value.TrimStart('@').ToLowerInvariant()),
+        ResidualRules.UrlHost => this.map.For("host", value.ToLowerInvariant()),
+        _ => this.map.For(kind, Key(value, kind)),
+    };
+
+    // The runs of [index, index + length) kept from the input, trimmed to the characters of the value (and a leading escape).
+    private static List<(int Index, int Length)> Unproduced(string text, int[]? owners, string kind, int index, int length)
+    {
+        var pieces = new List<(int Index, int Length)>();
+        var end = index + length;
+        var i = index;
+        while (i < end)
+        {
+            if (owners is not null && owners[i] != 0)
+            {
+                i++;
+                continue;
+            }
+
+            var start = i;
+            while (i < end && (owners is null || owners[i] == 0))
+            {
+                i++;
+            }
+
+            var first = start;
+            while (first < i && !IsValueChar(kind, text[first]) && text[first] != '\\')
+            {
+                first++;
+            }
+
+            var last = i;
+            while (last > first && !IsValueChar(kind, text[last - 1]))
+            {
+                last--;
+            }
+
+            if (last > first)
+            {
+                pieces.Add((first, last - first));
+            }
+        }
+
+        return pieces;
+    }
+
+    // A handle name keeps _ and . and an e-mail address ._%+- (the pattern reads them as part of the value).
+    private static bool IsValueChar(string kind, char c) => char.IsLetterOrDigit(c) || kind switch
+    {
+        ResidualRules.Handle => c is '_' or '.',
+        SensitiveDataRedactor.IdentifierKinds.Email => c is '.' or '_' or '%' or '+' or '-',
+        _ => false,
+    };
+
+    // Applies sorted, non-overlapping replacements; every character of a replacement gets the replacement's owner id.
+    private static (string Output, int[] Owners) Apply(string text, int[]? owners, List<(int Index, int Length, string Replacement)> edits)
+    {
+        var output = new StringBuilder(text.Length);
+        var mask = new List<int>(text.Length);
+        var nextOwner = owners is null || owners.Length == 0 ? 1 : owners.Max() + 1;
+        void Keep(int from, int count)
+        {
+            output.Append(text, from, count);
+            for (var i = from; i < from + count; i++)
+            {
+                mask.Add(owners is null ? 0 : owners[i]);
+            }
+        }
+
+        var position = 0;
+        foreach (var (index, length, replacement) in edits)
+        {
+            Keep(position, index - position);
+            output.Append(replacement);
+            mask.AddRange(Enumerable.Repeat(replacement.Length == 1 && replacement[0] == ' ' && length == 0 ? 0 : nextOwner++, replacement.Length));
             position = index + length;
         }
 
-        return output.Append(input, position, input.Length - position).ToString();
+        Keep(position, text.Length - position);
+        return (output.ToString(), mask.ToArray());
     }
 
     /// <summary>A channel or user id: the letter prefix stays (<c>discord-dm-</c>, <c>webchat</c>), numbers and dictionary terms are pseudonymised.</summary>

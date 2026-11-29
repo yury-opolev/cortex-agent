@@ -180,4 +180,112 @@ public sealed class TextSanitiserTests
 
         Assert.Contains("lines 2, 3, 4", error.Message, StringComparison.Ordinal);
     }
+
+    private static readonly SanitiserLexicon ScanLexicon = Dictionary(
+        """{"term":"Alvenia","kind":"person"}""",
+        """{"term":"example.org","kind":"public-host"}""");
+
+    private static void AssertNoResidual(TextSanitiser sanitiser, params string[] outputs)
+    {
+        var scanner = new LeakageScanner(ScanLexicon, sanitiser.Pseudonyms);
+        foreach (var output in outputs)
+        {
+            scanner.Scan("messages.Content", output);
+        }
+
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
+    public void Sanitise_PhoneInsideACoordinatePairThatStartsInAUrl_ReplacedOnTheRecheck()
+    {
+        // The pair 55.676, 12.12345678 starts inside the URL (skipped), and the phone 12345678 lost to the pair.
+        var sanitiser = Sanitiser(ScanLexicon);
+
+        var output = sanitiser.Sanitise("map https://maps.test/?ll=55.676, 12.12345678 ok");
+
+        Assert.DoesNotContain("12345678", output, StringComparison.Ordinal);
+        AssertNoResidual(sanitiser, output);
+    }
+
+    [Fact]
+    public void Sanitise_PseudonymEndingInDigitsGluedToDigits_NoPhoneLeft()
+    {
+        // A token may end in two digits (2-9); glued to the six digits after the name they made an eight-digit phone.
+        var probe = new PseudonymMap(Secret);
+        var name = Enumerable.Range(0, 2000).Select(i => "Navn" + new string((char)('a' + (i % 26)), 1) + new string((char)('a' + (i / 26 % 26)), 1) + "ia")
+            .First(n => probe.For("person", SanitiserLexicon.Canonical(n)) is var p && char.IsAsciiDigit(p[^1]) && char.IsAsciiDigit(p[^2]) && !char.IsAsciiDigit(p[^3]));
+        var sanitiser = Sanitiser(Dictionary($$"""{"term":"{{name}}","kind":"person"}"""));
+
+        var output = sanitiser.Sanitise(name + "123456 ok");
+
+        Assert.StartsWith(sanitiser.Sanitise(name), output, StringComparison.Ordinal);
+        Assert.DoesNotContain("123456", output, StringComparison.Ordinal);
+        AssertNoResidual(sanitiser, output);
+    }
+
+    [Fact]
+    public void Sanitise_LiteralEscapedDigits_ReplacedLikeTheDigits()
+    {
+        var sanitiser = Sanitiser(ScanLexicon);
+
+        var output = sanitiser.Sanitise(@"ring \u0031\u0032\u0033\u0034\u0035\u0036\u0037\u0038 or a\n123456789");
+
+        AssertNoResidual(sanitiser, output);
+        Assert.StartsWith("ring phone", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sanitise_CleanText_Unchanged()
+    {
+        var sanitiser = Sanitiser();
+        const string text = "On 2026-05-04 at 14:30 (\"ok\") I paid 129.95 for 3 tickets, see https://example.org; ref 12345, \\n done.";
+
+        Assert.Equal(text, sanitiser.Sanitise(text));
+    }
+
+    [Fact]
+    public void Sanitise_OutputTheCheckAlreadyPasses_NotChangedByTheRecheck()
+    {
+        var sanitiser = Sanitiser();
+
+        var output = sanitiser.Sanitise("Alvenia in Krøllvik, call +45 12 34 56 78 or @night_owl");
+
+        Assert.Equal($"{sanitiser.Sanitise("Alvenia")} in {sanitiser.Sanitise("Krøllvik")}, call {sanitiser.Sanitise("12345678")} or @{sanitiser.Sanitise("@night_owl")[1..]}", output);
+    }
+
+    [Fact]
+    public void Sanitise_GeneratedDigitAndPunctuationStrings_LeakageCheckFindsNothing()
+    {
+        const string alphabet = "0123456789000045      +-.,:;/\\\"'()@_xé\nи";
+        string[] fragments = ["Alvenia", "https://a.test/", "https://example.org/", "@", "+45 ", "0045", "\\u0022", "\\n", "mail@x.dk", "55.676, ", "Alvenia12", "…"];
+        var random = new Random(20261129);
+        var sanitiser = Sanitiser(ScanLexicon);
+        var outputs = new List<string>();
+        for (var i = 0; i < 2000; i++)
+        {
+            var builder = new System.Text.StringBuilder();
+            var length = random.Next(4, 60);
+            while (builder.Length < length)
+            {
+                builder.Append(random.Next(8) == 0 ? fragments[random.Next(fragments.Length)] : alphabet[random.Next(alphabet.Length)].ToString());
+            }
+
+            var output = sanitiser.Sanitise(builder.ToString());
+            Assert.Equal(output, sanitiser.Sanitise(builder.ToString()));
+            outputs.Add(output);
+            outputs.Add(System.Text.Json.JsonSerializer.Serialize(
+                new[] { new Cortex.Contained.Agent.Host.Storage.ToolCallSummaryEntry("tool", output, true, "before") },
+                System.Text.Json.JsonSerializerOptions.Web));
+        }
+
+        var check = new LeakageScanner(ScanLexicon, sanitiser.Pseudonyms);
+        foreach (var output in outputs)
+        {
+            check.Scan("messages.Content", output);
+        }
+
+        var residual = check.Findings.Where(f => f.Kind != "dictionary-term").ToList();
+        Assert.True(residual.Count == 0, string.Join("; ", residual.Select(f => f.Describe())));
+    }
 }
