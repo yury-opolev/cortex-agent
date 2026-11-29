@@ -11,6 +11,9 @@ public static class DigestSources
 
     /// <summary>The merge failed: content kept, the segment recorded as a gap and evicted.</summary>
     public const string Fallback = "fallback";
+
+    /// <summary>A nightly rewrite of the digest itself (background consolidation): same coverage, more compact text.</summary>
+    public const string Rewrite = "rewrite";
 }
 
 /// <summary>A run of evicted messages that the digest does not summarise (still searchable in history).</summary>

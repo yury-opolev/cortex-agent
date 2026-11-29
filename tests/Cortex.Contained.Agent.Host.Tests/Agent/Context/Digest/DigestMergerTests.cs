@@ -126,4 +126,44 @@ public sealed class DigestMergerTests
         Assert.Equal("2026-11-29 08:02 [USER] last", text);
         Assert.Equal(2, cut!.Count);
     }
+
+    // ── Rewrite (nightly consolidation) ────────────────────────────────
+
+    [Fact]
+    public async Task RewriteAsync_ValidOutputKeepingEvidenceIds_Succeeds()
+    {
+        this.Answer(DigestTestContent.Valid);
+
+        var result = await this.Merger().RewriteAsync(DigestTestContent.Digest(), 8000, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(DigestTestContent.Valid, result.Content);
+        await this.llm.Received(1).CompleteAsync(
+            Arg.Is<LlmCompletionRequest>(r =>
+                r.Model == "test-model"
+                && r.Messages[0].Content!.Contains("Rewrite the digest", StringComparison.Ordinal)
+                && r.Messages[1].Content == "<digest>\n" + DigestTestContent.Valid + "\n</digest>"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RewriteAsync_DroppingAnEvidenceId_IsInvalid()
+    {
+        this.Answer(DigestTestContent.Valid.Replace(" (ev_abc)", string.Empty, StringComparison.Ordinal));
+
+        var result = await this.Merger().RewriteAsync(DigestTestContent.Digest(), 8000, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("invalid_output", result.FailureReason);
+    }
+
+    [Fact]
+    public async Task RewriteAsync_ProviderFailure_IsAnLlmError()
+    {
+        this.Answer(null, success: false);
+
+        var result = await this.Merger().RewriteAsync(DigestTestContent.Digest(), 8000, CancellationToken.None);
+
+        Assert.Equal("llm_error", result.FailureReason);
+    }
 }
