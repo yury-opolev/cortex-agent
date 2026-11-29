@@ -47,6 +47,7 @@ internal sealed class OutboxHarness : IAsyncDisposable
         this.Time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 9, 0, 0, TimeSpan.Zero));
         this.Store = new MessageStore(Path.Combine(this.dir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.Recorder = new DeliveryRecorder(this.Store, this.Time, NullLogger<DeliveryRecorder>.Instance);
+        this.Outbox = new Outbox(this.Store, this.Store, this.Transport, () => this.Options, this.Time, NullLogger<Outbox>.Instance, this.Recorder);
     }
 
     public OutboxOptions Options { get; set; }
@@ -59,6 +60,7 @@ internal sealed class OutboxHarness : IAsyncDisposable
 
     public DeliveryRecorder Recorder { get; }
 
+    public Outbox Outbox { get; private set; } = null!;
     public static OutboundRequest Reply(string correlationId = "c1", string text = "hello", string channel = "webchat-default") => new()
     {
         Kind = OutboundKind.Reply,
