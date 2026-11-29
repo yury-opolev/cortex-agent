@@ -286,7 +286,65 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundPolicy>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>());
 });
-builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
+// --- Proactivity governance (docs/superpowers/specs/2026-11-29-proactivity-governance-design.md): quiet hours,
+// budgets, urgency and digests in front of the outbox. Producers get the governed IOutbox; the digest release and the
+// Bridge reports use Outbox directly.
+builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp =>
+{
+    var notifyOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider(
+        () => notifyOptions.CurrentValue,
+        overrides: null,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>>());
+});
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    var scheduler = sp.GetRequiredService<SchedulerService>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        () => notifySettings.Current,
+        () => outboxOptions.CurrentValue.Enabled,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        taskId => scheduler.GetTask(taskId)?.Urgent == true,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>());
+});
+builder.Services.AddHostedService(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaseService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaseService>>(),
+        sp.GetRequiredService<IStorageState>());
+});
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IDeliveryReportSink>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
 builder.Services.AddHostedService(sp =>
 {
@@ -1063,7 +1121,10 @@ builder.Services.AddSingleton(sp =>
         digests: sp.GetRequiredService<IConversationDigestStore>(),
         outbox: sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>(),
         replyRuleOptions: sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>>(),
-        replyOutcomes: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>()));
+        replyOutcomes: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>(),
+        notificationsGoverned: () =>
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>().Current.Enabled
+            && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
