@@ -44,6 +44,12 @@ public interface IHistoryHub
     Task<EventBackfillResultDto> BackfillHistoryEvents();
 
     /// <summary>
+    /// Run the one-time memory source backfill: each memory without sources gets the history message it most
+    /// likely came from, as an inferred source. Idempotent; logs counts only.
+    /// </summary>
+    Task<MemorySourceBackfillResultDto> BackfillMemorySources();
+
+    /// <summary>
     /// List distinct channels that have at least one message, along with each channel's
     /// message count and last-activity timestamp. Ordered by most recent activity first.
     /// </summary>

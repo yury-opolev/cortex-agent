@@ -569,6 +569,15 @@ public sealed partial class HubClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Run the agent's one-time memory source backfill and return its report.</summary>
+    public async Task<MemorySourceBackfillResultDto> BackfillMemorySourcesAsync(CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<MemorySourceBackfillResultDto>(
+            nameof(IAgentHub.BackfillMemorySources),
+            cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Memories quarantined after a history deletion, awaiting review.</summary>
     public async Task<MemoryListResult> ListQuarantinedMemoriesAsync(CancellationToken cancellationToken)
     {

@@ -650,6 +650,17 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.MemoryManagemen
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(
     sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryManagementService>());
 
+// --- One-time memory source backfill (Recall page): inferred sources for memories stored before sources existed ---
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(sp =>
+    new Cortex.Contained.Agent.Host.Memory.HistoryMemorySourceMatcher(sp.GetRequiredService<HistoryRecallService>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>(),
+    sp.GetRequiredService<IMemoryService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService>>()));
+
 // --- Recall page (Bridge): settings, status, purge preview, quarantine review ---
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.QuarantineReviewService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),

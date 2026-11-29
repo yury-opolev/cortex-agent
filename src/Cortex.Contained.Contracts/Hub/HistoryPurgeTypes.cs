@@ -69,3 +69,16 @@ public sealed record EventBackfillResultDto
     /// <summary>Duration of the maintenance window, in milliseconds.</summary>
     public long ElapsedMs { get; init; }
 }
+
+/// <summary>Outcome of the one-time memory source backfill.</summary>
+public sealed record MemorySourceBackfillResultDto
+{
+    /// <summary>Memories without sources that were searched for.</summary>
+    public int Scanned { get; init; }
+
+    /// <summary>Memories that received an inferred source (0 on a repeated run).</summary>
+    public int Matched { get; init; }
+
+    /// <summary>Duration, in milliseconds.</summary>
+    public long ElapsedMs { get; init; }
+}

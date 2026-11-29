@@ -51,6 +51,9 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     private readonly Cortex.Contained.Agent.Host.Evaluation.EvaluationFiles? evaluationFiles;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun;
+    private readonly MemorySourceBackfillService? memorySourceBackfill;
+    private readonly MemorySourceRenderer? memorySources;
+    private readonly Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources;
     private readonly Cortex.Contained.Agent.Host.Mcp.McpToolStore mcpToolStore;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly AgentMetrics metrics;
@@ -93,8 +96,14 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         Cortex.Contained.Agent.Host.Evaluation.EvaluationJobService? evaluationJobs = null,
         Cortex.Contained.Agent.Host.Evaluation.EvaluationFiles? evaluationFiles = null,
         Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora = null,
-        Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun = null)
+        Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun = null,
+        MemorySourceBackfillService? memorySourceBackfill = null,
+        MemorySourceRenderer? memorySources = null,
+        Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources = null)
     {
+        this.memorySourceBackfill = memorySourceBackfill;
+        this.memorySources = memorySources;
+        this.messageSources = messageSources;
         this.runtime = runtime;
         this.llmClient = llmClient;
         this.bridgeClientAccessor = bridgeClientAccessor;
@@ -605,6 +614,32 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         {
             Scanned = report.Scanned,
             Inserted = report.Inserted,
+            ElapsedMs = (long)report.Elapsed.TotalMilliseconds,
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<MemorySourceBackfillResultDto> BackfillMemorySources()
+    {
+        if (this.memorySourceBackfill is null)
+        {
+            throw new HubException("The memory source backfill is not available on this agent.");
+        }
+
+        MemorySourceBackfillReport report;
+        try
+        {
+            report = await this.memorySourceBackfill.RunAsync(Context.ConnectionAborted).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new HubException(ex.Message);
+        }
+
+        return new MemorySourceBackfillResultDto
+        {
+            Scanned = report.Scanned,
+            Matched = report.Matched,
             ElapsedMs = (long)report.Elapsed.TotalMilliseconds,
         };
     }
