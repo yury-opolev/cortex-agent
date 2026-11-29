@@ -289,6 +289,7 @@ internal sealed partial class TurnResponseDelivery
         PersistText = ChooseAssistantContent(session, responseText),
         CorrelationId = this.target.CorrelationId,
         MessageId = messageId,
+        DedupScope = this.target.FinalKind == OutboundKind.Followup ? OutboundContent.ConversationScope : null,
         Hints = new OutboundHints
         {
             Usage = usage is null ? null : new TokenUsage { PromptTokens = usage.PromptTokens, CompletionTokens = usage.CompletionTokens, TotalTokens = usage.TotalTokens },

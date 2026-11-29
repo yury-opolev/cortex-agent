@@ -320,4 +320,21 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable
         Assert.Equal("do it", envelope.Extra.InstructionText);
         Assert.NotNull(await h.Store.GetOutboxByKeyAsync("task:run_t1", CancellationToken.None));
     }
+
+    [Fact]
+    public async Task DeliverFinalResponse_DurableFollowup_KeyedBySourceInConversationScope()
+    {
+        await using var h = new OutboxHarness();
+        var delivery = new TurnResponseDelivery(
+            Substitute.For<IAgentHubClient>(), h.Store, h.Outbox,
+            new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", UseProactiveDelivery: false, FinalKind: OutboundKind.Followup, FollowupSourceId: "sa-1"),
+            NullLogger.Instance);
+
+        var result = await delivery.DeliverFinalResponseAsync(new AgentSession("conv-x"), "subagent done", null, null, 1, "m1", CancellationToken.None);
+
+        var row = await h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None);
+        Assert.Equal("followup:sa-1", row!.IdempotencyKey);
+        Assert.Equal(OutboundContent.ConversationScope, row.DedupScope);
+        Assert.Equal(OutboundKind.Followup, Assert.Single(h.Transport.Sent).Kind);
+    }
 }

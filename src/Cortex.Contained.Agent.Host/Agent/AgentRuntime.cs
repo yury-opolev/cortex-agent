@@ -728,7 +728,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // since clocks across processes aren't perfectly aligned.
             var queueWaitMs = (long)Math.Max(0, (DateTimeOffset.UtcNow - message.Timestamp).TotalMilliseconds);
 
-            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken)
+            // Subagent / coding-agent turns answer something the owner did not just say: their text is a follow-up.
+            var followupSourceId = message.Source is AgentMessageSource.SubagentCompletion or AgentMessageSource.CodingAgentInjection
+                ? message.SubagentTaskId ?? message.CorrelationId
+                : null;
+
+            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken, followupSourceId)
                 .ConfigureAwait(false);
 
             // The composer session is discarded. Anything it produced but did NOT send is recorded
@@ -889,7 +894,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         bool isVoice,
         long queueWaitMs,
         HashSet<string> consumedSubagentTaskIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? followupSourceId = null)
     {
         var client = this.bridgeClientAccessor.Client;
         if (client is null)
@@ -917,7 +923,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         var delivery = new TurnResponseDelivery(
             client, this.messageStore, this.outbox,
-            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice),
+            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId),
             this.logger);
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
@@ -994,13 +1000,22 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.AddMessage(new LlmMessage { Role = "assistant", Content = responseText });
             }
 
+            if (followupSourceId is not null && responseText.Length == 0)
+            {
+                // The agent chose silence on a follow-up: nothing to send and nothing to redeliver.
+                this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+                break;
+            }
+
             var messageId = Guid.NewGuid().ToString("N");
             var finalResult = await delivery.DeliverFinalResponseAsync(
                 session, responseText, instructionText, streamed.Usage, streamed.SequenceNumber, messageId, cancellationToken).ConfigureAwait(false);
 
-            // Confirm consumed subagent completions unless the send definitely or possibly failed (then the
-            // caller's finally releases them for redelivery, as before the outbox).
-            if (finalResult.State is not (Outbound.OutboxState.Ambiguous or Outbound.OutboxState.Failed))
+            // A written follow-up row owns delivery (retries, expiry), so it is confirmed in any state — releasing
+            // it would redeliver into the same idempotency key forever. Without a row (passthrough) and for
+            // replies, a send that definitely or possibly failed is released for redelivery, as before the outbox.
+            if ((followupSourceId is not null && finalResult.OutboxId is not null)
+                || finalResult.State is not (Outbound.OutboxState.Ambiguous or Outbound.OutboxState.Failed))
             {
                 this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
             }
