@@ -67,7 +67,7 @@ internal sealed partial class IntentComposer
         CancellationToken cancellationToken,
         DateTimeOffset? intentTimestamp = null)
     {
-        var composed = new AgentSession(live.ConversationId) { SystemPromptSuffix = Framing };
+        var composed = new AgentSession(live.ConversationId) { SystemPromptSuffix = Framing, PersistsDigest = false };
 
         // Read at use time, like every other consumer of this config — but never DESCRIBE. A
         // composer run is small and frequent, and this happens BEFORE the turn is abortable, so

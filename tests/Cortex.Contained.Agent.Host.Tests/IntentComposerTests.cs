@@ -101,6 +101,15 @@ public sealed class IntentComposerTests
     }
 
     [Fact]
+    public async Task The_composer_session_reads_but_never_writes_the_conversation_digest()
+    {
+        var composed = await Composer().CreateSessionAsync(Live(User("hi")), "go", CancellationToken.None);
+
+        Assert.False(composed.PersistsDigest);
+        Assert.True(composed.ReadsDigest);
+    }
+
+    [Fact]
     public async Task The_live_conversation_is_left_untouched()
     {
         // The intent must never become part of the conversation — not as a user turn, not at all.

@@ -572,7 +572,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         if (isEphemeral)
         {
-            session = new AgentSession(message.ConversationId);
+            // Scheduled runs are isolated: they neither read nor write the conversation's digest.
+            session = new AgentSession(message.ConversationId) { PersistsDigest = false, ReadsDigest = false };
         }
         else
         {

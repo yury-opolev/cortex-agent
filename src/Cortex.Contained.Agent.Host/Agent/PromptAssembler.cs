@@ -169,6 +169,7 @@ internal sealed partial class PromptAssembler
 
         LlmMessage? digestMessage = null;
         if (this.digests is not null
+            && session.ReadsDigest
             && await this.digests.GetDigestAsync(session.ConversationId, ct).ConfigureAwait(false) is { } digest)
         {
             digestMessage = DigestRenderer.Render(digest, (this.ownerClock ?? UtcClock).Zone);

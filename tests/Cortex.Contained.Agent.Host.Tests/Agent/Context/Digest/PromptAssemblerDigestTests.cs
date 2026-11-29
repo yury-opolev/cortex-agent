@@ -57,6 +57,18 @@ public sealed class PromptAssemblerDigestTests
     }
 
     [Fact]
+    public async Task BuildPrompt_SessionThatDoesNotReadDigests_GetsNone()
+    {
+        await this.digests.TryWriteDigestAsync(DigestTestContent.Digest(), 0, CancellationToken.None);
+        var session = new AgentSession("conv-1") { ReadsDigest = false };
+        session.AddMessage(new LlmMessage { Role = "user", Content = "q", Timestamp = StateTestKit.Now });
+
+        var messages = await this.Assembler().BuildPromptAsync(session, CancellationToken.None);
+
+        Assert.DoesNotContain(messages, m => m.MessageType == LlmMessageType.CompactionSummary);
+    }
+
+    [Fact]
     public async Task BuildPrompt_NoDigest_InsertsNothing()
     {
         var session = Session();
