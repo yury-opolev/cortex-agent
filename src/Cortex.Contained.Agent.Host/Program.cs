@@ -2,6 +2,7 @@ using System.Globalization;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Autonomy;
 using Cortex.Contained.Agent.Host.Agent.Context;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Hubs;
 using Cortex.Contained.Agent.Host.Llm;
@@ -156,6 +157,14 @@ builder.Services.AddSingleton(sp =>
             ? new MessageStoreEncryption(sp.GetRequiredService<StorageKeyRing>(), TimeSpan.FromSeconds(storageOptions.KeyWaitSeconds))
             : null));
 builder.Services.AddSingleton<IStorageState>(sp => sp.GetRequiredService<MessageStore>());
+
+// Context compiler part B: rolling conversation digests live in messages.db (docs/context-compiler.md).
+builder.Services.AddSingleton<IConversationDigestStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new DigestMigration(
+    sp.GetRequiredService<IConversationDigestStore>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<DigestMigration>>()));
 
 // --- Episodic history locator (increment 1): journal-fed FTS5 index, recall tools, erasure ---
 builder.Services.Configure<HistoryOptions>(builder.Configuration.GetSection(HistoryOptions.SectionName));
@@ -990,7 +999,8 @@ builder.Services.AddSingleton(sp =>
         deliveryReports: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryReportBuilder>(),
         historyTools: sp.GetRequiredService<Cortex.Contained.Agent.Host.History.HistoryToolsSwitch>(),
         ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
-        stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>()));
+        stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>(),
+        digests: sp.GetRequiredService<IConversationDigestStore>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
@@ -1004,10 +1014,10 @@ builder.Services.AddSingleton<IHostedService>(sp =>
         sp.GetRequiredService<ILoggerFactory>().CreateLogger<AgentProcessingService>(),
         storageEncryption,
         sp.GetRequiredService<StorageKeyRing>(),
-        TimeSpan.FromSeconds(storageOptions.KeyWaitSeconds)));
+        TimeSpan.FromSeconds(storageOptions.KeyWaitSeconds),
+        digestMigration: sp.GetRequiredService<DigestMigration>()));
 
 var app = builder.Build();
-
 // --- Wire the sandbox security-audit hook so blocked escape attempts are always logged,
 //     even when a tool's own catch(ArgumentException) swallows the exception. ---
 {
