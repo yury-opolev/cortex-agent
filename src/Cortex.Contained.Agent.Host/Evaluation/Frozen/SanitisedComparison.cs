@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Cortex.Contained.Agent.Host.Memory.Evaluation;
 using MemoryMcp.Core.Evaluation;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Frozen;
@@ -66,13 +67,40 @@ public static class SanitisedComparison
             .ToList();
     }
 
+    /// <summary>
+    /// Ids of the memory queries labelled identically in the raw and the frozen dataset. A freeze drops judgments of
+    /// memories that no longer exist (and queries left invalid), so only these queries compare like for like.
+    /// </summary>
+    public static IReadOnlySet<string> SameJudgments(IReadOnlyList<MemoryEvalQuery> raw, IReadOnlyList<MemoryEvalQuery> frozen)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        ArgumentNullException.ThrowIfNull(frozen);
+        var frozenById = frozen.ToDictionary(q => q.Id, StringComparer.Ordinal);
+        return raw
+            .Where(q => frozenById.TryGetValue(q.Id, out var f) && q.Judgments.SequenceEqual(f.Judgments))
+            .Select(q => q.Id)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>The run's report rebuilt (summaries and paired comparisons) on <paramref name="queryIds"/> only.</summary>
+    public static AblationReport Restrict(AblationReport report, IReadOnlySet<string> queryIds, string baseline)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(queryIds);
+        return AblationReporting.Build(report.Scores.Where(s => queryIds.Contains(s.QueryId)).ToList(), baseline);
+    }
+
     /// <summary>The report.</summary>
-    public static string Markdown(string title, IReadOnlyList<ConfigDifference> configs, IReadOnlyList<ComparisonDifference> comparisons)
+    public static string Markdown(string title, IReadOnlyList<ConfigDifference> configs, IReadOnlyList<ComparisonDifference> comparisons, string? scope = null)
     {
         ArgumentNullException.ThrowIfNull(configs);
         ArgumentNullException.ThrowIfNull(comparisons);
         var text = new StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture, $"# Raw vs sanitised copy — {title}").AppendLine();
+        if (scope is not null)
+        {
+            text.AppendLine(scope).AppendLine();
+        }
         text.AppendLine("| Config | Queries | nDCG@10 raw | nDCG@10 sanitised | Δ (sanitised − raw) [95% CI] | Recall@10 raw / sanitised | MRR raw / sanitised |");
         text.AppendLine("|---|---|---|---|---|---|---|");
         foreach (var c in configs)

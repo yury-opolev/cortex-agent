@@ -49,6 +49,8 @@ plus the source is pooled and `JudgeModel` grades it 0–2 in batches) → `vali
 configuration is chosen by that rule on dev only (`holdout` in `ablation.json`; with the reranker on, the rerank curve
 and a Gate R configuration too) → `register` → `holdout` (raw) → `gate-r` → `eval-corpus suggest --llm` → *your
 dictionary approval* → `freeze` → `holdout --corpus frozen:vN` → `compare` → *your passphrase* → `export` → summary.
+A step that fails stops the run in its phase; *Resume* runs that step again (a freeze that stopped with an error is
+re-run directly, without asking for the dictionary again).
 
 | Setting (`Evaluation:Labelling:…`) | Default | |
 |---|---|---|
@@ -207,21 +209,37 @@ e-mail, phone number, CPR number, IBAN, card number, GPS position, URL path, non
 
 `.\scripts\Invoke-CortexEval.ps1 -Tool eval-corpus -- freeze`
 
-Both workspaces must be registered and unchanged, and every label must point to a message or memory that still
-exists. The job builds `/app/state/eval/frozen/vN` (encrypted), then runs the **leakage check**. If it prints lines
+Both workspaces must be registered and unchanged, and every history label must point to a message that still exists.
+The job builds `/app/state/eval/frozen/vN` (encrypted), then runs the **leakage check**. If it prints lines
 like `leak: messages.Content dictionary-term ×3`, nothing was kept: add the missing spellings to the dictionary
 (another `suggest` helps) and freeze again. When it passes: `Frozen vN: … leakage check passed …`.
+
+**Memories can change between labelling and the freeze.** The memory store is live: background consolidation and
+compaction merge or delete memories, so some memory judgments may point to memories that no longer exist. The freeze
+drops those judgments, then drops every query left without judgments or that the dataset rules would now reject (a
+non-abstention query with no relevant memory, a `multi` query with fewer than two). It prints
+`N memory judgments (M queries) dropped: their memories no longer exist in the live store (merged or deleted since
+labelling).` and records both counts in the version's `manifest.json` (`droppedMemoryJudgments`,
+`droppedMemoryQueries`; 0 in older manifests). The frozen copy registers the pruned dataset (the 250-query minimum
+applied to the raw dataset when it was registered). If more than **5%** of the memory judgments would be dropped, the
+freeze still fails with the counts: that points at something else (check the memory store, update the memory
+`dataset.jsonl` and register again). The raw holdout is unaffected (it ran on the live store, where a missing memory
+simply cannot be retrieved). A future improvement is to snapshot the memory store at labelling time.
 
 When the dictionary grows later, re-check older versions: `… -- check --version vN`.
 
 ### A5. Raw vs sanitised comparison (§4.2)
 
 1. `… -Tool history-eval -- holdout --corpus frozen:vN` (and `-Tool memory-eval -- holdout --corpus frozen:vN`).
+   The frozen holdout verifies the frozen copy's own registration (same plans, pruned dataset); its `verdict.json`
+   carries the version and the dropped counts, and the job prints the dropped line.
 2. `… -Tool eval-corpus -- compare --version vN` (add `--tool memory-eval` for memory). The report
    (`/app/state/eval/compare/*.md`) shows nDCG@10, recall@10 and MRR on both corpora, the per-query difference with
    a 95% CI, and both confidence intervals of the pre-registered comparison. Report both numbers and the difference
    with the gate result. **The gate decision uses the raw run.** Results on a mostly pre-event-log snapshot are
-   provisional (re-run after ≥ 4 weeks of live capture).
+   provisional (re-run after ≥ 4 weeks of live capture). When the freeze dropped memory judgments, the memory
+   comparison is restricted on **both** sides to the queries labelled identically in the raw and the frozen dataset
+   (the report says how many and repeats the dropped counts; the JSON has them under `scope`).
 
 ### A6. Off-machine backup in SafeExchange
 

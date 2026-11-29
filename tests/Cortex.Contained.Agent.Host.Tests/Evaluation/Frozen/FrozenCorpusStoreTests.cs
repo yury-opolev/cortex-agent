@@ -27,6 +27,21 @@ public sealed class FrozenCorpusStoreTests : IDisposable
     }
 
     [Fact]
+    public void Manifest_DroppedMemoryCounts_RoundTripAndOldManifestsReadZero()
+    {
+        Directory.CreateDirectory(this.root);
+        var path = Path.Combine(this.root, FrozenCorpusManifest.FileName);
+        new FrozenCorpusManifest { Version = "v1", DroppedMemoryJudgments = 120, DroppedMemoryQueries = 9 }.Write(path);
+
+        var read = FrozenCorpusManifest.Read(path)!;
+
+        Assert.Equal((120, 9), (read.DroppedMemoryJudgments, read.DroppedMemoryQueries));
+        File.WriteAllText(path, """{"version":"v2","memories":3,"memoryQueries":270}""");
+        var old = FrozenCorpusManifest.Read(path)!;
+        Assert.Equal(("v2", 270, 0, 0), (old.Version, old.MemoryQueries, old.DroppedMemoryJudgments, old.DroppedMemoryQueries));
+    }
+
+    [Fact]
     public void Ledger_AndVersionCounter_LiveOutsideTheEvaluationDirectoryAndSurviveItsErasure()
     {
         var store = new FrozenCorpusStore(this.Eval);
