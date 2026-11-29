@@ -1,4 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Storage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
@@ -16,4 +19,29 @@ internal static class ConsolidationTestKit
 
     /// <summary>A fake clock at Paris wall time.</summary>
     public static FakeTimeProvider Time(int day, int hour, int minute = 0) => new(Local(day, hour, minute));
+}
+
+/// <summary>A real <see cref="MessageStore"/> in a temp directory (unencrypted).</summary>
+internal sealed class TempMessageStore : IAsyncDisposable
+{
+    private readonly string dir = Path.Combine(Path.GetTempPath(), $"consolidation-{Guid.NewGuid():N}");
+
+    public TempMessageStore() =>
+        this.Store = new MessageStore(Path.Combine(this.dir, "messages.db"), NullLogger<MessageStore>.Instance);
+
+    public MessageStore Store { get; }
+
+    public async ValueTask DisposeAsync()
+    {
+        await this.Store.DisposeAsync();
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            Directory.Delete(this.dir, recursive: true);
+        }
+        catch (IOException)
+        {
+            // best effort
+        }
+    }
 }

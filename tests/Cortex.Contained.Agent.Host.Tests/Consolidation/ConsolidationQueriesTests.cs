@@ -1,0 +1,55 @@
+using System.Text.Json.Nodes;
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Contracts.Hub;
+
+namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
+
+public sealed class ConsolidationQueriesTests : IAsyncDisposable
+{
+    private readonly TempMessageStore db = new();
+
+    public ValueTask DisposeAsync() => this.db.DisposeAsync();
+
+    private Task<string> AppendAsync(string type, int hour) =>
+        this.db.Store.AppendAsync(new EventDraft(type, AuthorKinds.System) { Ts = ConsolidationTestKit.Local(29, hour), Payload = new JsonObject { ["n"] = hour } }, CancellationToken.None);
+
+    [Fact]
+    public async Task ListByTypes_FiltersTypeAndRange_NewestFirst()
+    {
+        await this.AppendAsync(EventTypes.ReplyOutcome, 8);
+        var later = await this.AppendAsync(EventTypes.ReplyOutcome, 20);
+        await this.AppendAsync(EventTypes.NotifyMuteAdded, 9);
+        await this.AppendAsync(EventTypes.DigestUpdated, 10);
+        await this.AppendAsync(EventTypes.ReplyOutcome, 23);
+
+        var events = await this.db.Store.ListByTypesAsync(
+            [EventTypes.ReplyOutcome, EventTypes.NotifyMuteAdded],
+            ConsolidationTestKit.Local(29, 0),
+            ConsolidationTestKit.Local(29, 22),
+            limit: 10,
+            CancellationToken.None);
+
+        Assert.Equal(3, events.Count);
+        Assert.Equal(later, events[0].Id);
+        Assert.Equal(EventTypes.NotifyMuteAdded, events[1].Type);
+        Assert.Equal(8, events[2].Payload["n"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task ListByTypes_NoTypes_IsEmpty()
+    {
+        Assert.Empty(await this.db.Store.ListByTypesAsync([], ConsolidationTestKit.Local(29, 0), ConsolidationTestKit.Local(30, 0), 10, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task LastOwnerMessage_IgnoresAssistantAndInternalRows()
+    {
+        Assert.Null(await this.db.Store.GetLastOwnerMessageAtAsync(CancellationToken.None));
+
+        await this.db.Store.SaveMessageAsync("owner", "webchat-default", "user", "hi", ConsolidationTestKit.Local(29, 9));
+        await this.db.Store.SaveMessageAsync("assistant", "webchat-default", "assistant", "hello", ConsolidationTestKit.Local(29, 10));
+        await this.db.Store.SaveMessageAsync("scheduler", "webchat-default", "user", "task instruction", ConsolidationTestKit.Local(29, 11), category: MessageCategory.Internal);
+
+        Assert.Equal(ConsolidationTestKit.Local(29, 9), await this.db.Store.GetLastOwnerMessageAtAsync(CancellationToken.None));
+    }
+}
