@@ -1568,7 +1568,7 @@
                                         <table class="table table-sm small mb-2">
                                             <thead><tr><th></th><th>Term</th><th>Kind</th><th>Same person as</th><th>Seen</th><th>From</th></tr></thead>
                                             <tbody>
-                                                <template x-for="s in shownSuggestions" :key="s.term + s.source">
+                                                <template x-for="s in shownSuggestions" :key="s.id">
                                                     <tr>
                                                         <td><input type="checkbox" class="form-check-input" x-model="s.accept"></td>
                                                         <td x-text="s.term"></td>
