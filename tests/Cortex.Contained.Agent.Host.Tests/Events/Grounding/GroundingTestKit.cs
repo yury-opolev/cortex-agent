@@ -21,4 +21,13 @@ internal static class GroundingTestKit
 
     public static IReadOnlyList<EvidenceValue> Evidence(string body) =>
         JsonEvidenceExtractor.Extract(body, Context, maxValues: 500, maxChars: 1_048_576);
+
+    public static GroundingResult Check(string text, IReadOnlyList<EvidenceValue>? owner = null, bool partial = false, int maxSpans = 40, IReadOnlyList<(string Id, string Body)>? evidence = null) =>
+        GroundingMatcher.Match(
+            text,
+            ValueExtractor.Extract(text, Context).Values,
+            owner ?? [],
+            [.. (evidence ?? []).Select(e => new EvidenceItem(e.Id, Evidence(e.Body)))],
+            maxSpans,
+            partial);
 }
