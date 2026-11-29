@@ -143,6 +143,14 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
             }
         }
 
+        // Reply-like rows the Bridge should have reported on by now: honest "unknown", never resent.
+        var reportDeadline = now - TimeSpan.FromSeconds(opts.AckTimeoutSeconds);
+        foreach (var row in await this.store.ListOutboxAwaitingReportAsync(reportDeadline, SweepBatch, cancellationToken).ConfigureAwait(false))
+        {
+            await this.MarkAmbiguousAsync(row, now, "ack_timeout", UnknownReasons.Timeout).ConfigureAwait(false);
+            this.FeedBreaker(row.ChannelId, OutboxState.Ambiguous);
+        }
+
         if (now - this.lastPrune >= PruneInterval)
         {
             this.lastPrune = now;
@@ -170,9 +178,57 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         await this.SweepAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <inheritdoc />
-    public Task ApplyReportAsync(string outboxId, bool ok, Contracts.Hub.DeliveryErrorKind? errorKind, CancellationToken cancellationToken)
-        => Task.CompletedTask; // Implemented in Task C3.
+    /// <summary>
+    /// Settles a row from a Bridge <c>ReportDelivery</c> (spec A3): <c>sending|sent|ambiguous</c> → <c>delivered</c>
+    /// or <c>failed</c> (never retried — a reply may have partly streamed). A report that races the inline dispatcher
+    /// is retried once against the fresh state.
+    /// </summary>
+    public async Task ApplyReportAsync(string outboxId, bool ok, Contracts.Hub.DeliveryErrorKind? errorKind, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outboxId);
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var row = await this.store.GetOutboxAsync(outboxId, CancellationToken.None).ConfigureAwait(false);
+            if (row is null || row.State is not (OutboxState.Sending or OutboxState.Sent or OutboxState.Ambiguous))
+            {
+                this.LogReportIgnored(outboxId, ok);
+                return;
+            }
+
+            var now = this.time.GetUtcNow();
+            var to = ok ? OutboxState.Delivered : OutboxState.Failed;
+            var transition = new OutboxTransition(row.Id, row.State, to, now)
+            {
+                AckMode = AckModes.Report,
+                LastErrorClass = ok ? null : ErrorClassFor(errorKind),
+                MarkMessageUndelivered = !ok,
+            };
+            if (!await this.store.TransitionOutboxAsync(transition, CancellationToken.None).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            if (this.Records(row))
+            {
+                var info = new OutboxEventInfo(row.Id, row.OperationId, row.Kind.ToWire(), Math.Max(1, row.Attempts));
+                var interrupted = OutboxExtra.Deserialize(row.ExtraJson).Interrupted;
+                await this.deliveries!.AcknowledgedAsync(new DeliveryAttempt(row.OperationId, now), info, row.ChannelId, ok, row.MessageRowId, AckModes.Report, interrupted, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            this.FeedBreaker(row.ChannelId, to);
+            this.metrics?.Terminal(row.Kind, to);
+            this.metrics?.AckLatency(row.Kind, now - row.CreatedAt);
+            this.LogReported(row.Id, row.Kind, to);
+            return;
+        }
+    }
+
+    private static string ErrorClassFor(Contracts.Hub.DeliveryErrorKind? kind) => kind switch
+    {
+        Contracts.Hub.DeliveryErrorKind.NotFound => "not_found",
+        Contracts.Hub.DeliveryErrorKind.Transient => "transient",
+        _ => "rejected",
+    };
 
     private async Task MarkAmbiguousAsync(OutboxRow row, DateTimeOffset now, string errorClass, string reason)
     {
@@ -414,6 +470,11 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         Reason = outcome?.Reason,
     };
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "outbox {OutboxId} ({Kind}) reported by the Bridge: {State}")]
+    private partial void LogReported(string outboxId, OutboundKind kind, OutboxState state);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "outbox report for {OutboxId} ignored (ok={Ok}): unknown or settled row")]
+    private partial void LogReportIgnored(string outboxId, bool ok);
     [LoggerMessage(Level = LogLevel.Information, Message = "outbox {OutboxId} ({Kind}) to {ChannelId} suppressed: {Reason}")]
     private partial void LogSuppressed(string outboxId, OutboundKind kind, string channelId, string reason);
 
