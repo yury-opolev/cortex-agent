@@ -122,6 +122,13 @@ only a Bridge that advertises `SupportsDeliveryReports` is waited for). The outb
 an old agent without the hub methods makes the capabilities push fail per tenant, which is logged. Details:
 [event-log.md](event-log.md#bridge-acknowledgement-reports-handshake-ack-timeout).
 
+### Reply rule
+
+A directed owner message (`AgentMessageSource.User`) carries a per-turn `ReplyObligation` (on `ToolExecutionContext.Reply`).
+`AgentRuntime` ends such a turn with exactly one recorded outcome: the reply, a deliberate `no_reply`, a single ephemeral
+nudge when the model ends empty, then a fallback text or notice; `ReplyOutcomeRecorder` appends the content-free
+`reply_outcome` event. Pure decisions live in `ReplyRule`. See [event-log.md](event-log.md#reply-rule).
+
 ### Credential flow
 
 ```

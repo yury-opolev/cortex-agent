@@ -132,6 +132,46 @@ delivery report uses the newest terminal event. Metrics (meter `Cortex.Outbound`
 `outbox.enqueued`, `outbox.terminal`, `outbox.suppressed`, `outbox.retries`, `outbox.ack_latency_ms`,
 `outbox.breaker_state`.
 
+## Reply rule
+
+Every **directed** owner message (`MessageSourceBehavior.RequiresReplyOutcome`, true only for `AgentMessageSource.User`;
+the Bridge already filters to DMs, mentions and voice) ends with exactly one recorded `reply_outcome`. Scheduled tasks,
+timers, subagent completions and coding-agent injections carry no obligation: an empty final text on those turns is
+simply not sent. Slash commands (`/compact`, `/context`) and rejected empty messages never reach the LLM and record no
+outcome.
+
+**`no_reply`** (built-in, always registered on the main runtime so the tool list stays cache-stable; excluded from
+subagents): `{reason: ack_only|handled_by_action|owner_asked_silence|duplicate|other, note?: ≤120}`. The round runs, then
+the turn ends with no further LLM call and nothing is sent. If the same assistant message also has text, the text wins
+(it is delivered as the reply, outcome `replied`, `no_reply_overridden` is logged). On a turn without an enforced
+obligation (non-directed, or the rule disabled) it is a no-op returning "Nothing to deliver". The note is never stored
+or logged. When a directed message was merged into the same round, the turn does not end.
+
+**Turn-end decision** (`ReplyRule.Decide`, applied by `AgentRuntime`):
+
+1. A reply row exists → `replied`, or `reply_failed` when the inline result is `failed` (an `ambiguous` row is still
+   `replied` with `delivery: ambiguous`; a later failure report shows only in `delivery_acknowledged`).
+2. Cancelled before any reply → `cancelled` (no nudge). LLM error or doom loop → `error_notice`.
+3. `no_reply` called → `no_reply`.
+4. Otherwise (empty text, tool-only ending, empty completion) — **one nudge**: an ephemeral user-role
+   `<harness>…</harness>` note inserted into the built prompt just before a trailing state tail (never stored in
+   history or the snapshot) and one more LLM call with the same tool list. In that round only `no_reply` runs; other
+   calls get a `skipped: reply required` tool result and the round's text is kept as undelivered text. If the nudge also
+   yields nothing: a delivered segment → `segment_only` (nothing more is sent); undelivered text → sent as the reply,
+   `fallback_text`; else `fallbackNotice` (voice: `voiceFallbackNotice`) as a `notice`, `fallback_notice`. An exhausted
+   tool-round budget goes straight to the fallback (no nudge).
+
+**`reply_outcome` payload** (content-free): `outcome`, `nudged`, `rounds`, optionally `reason` (the `no_reply` enum
+value), `outboxId`, `delivery` (`pending|sent|delivered|ambiguous|failed`), `into`. `CausationId` is the directed
+`user_message` event; the idempotency key `reply_outcome:{correlationId}` makes it one event per directed message. A
+directed message merged into another turn gets `reply_outcome{outcome: merged, into: <corr>}`.
+
+Reply drop rate = (`fallback_text` + `fallback_notice` + `reply_failed`) / directed turns, computed from
+`reply_outcome` events; the meter also counts outcomes and nudges (`ReplyOutcomeRecorder`).
+
+`Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true, `nudge` true, `fallbackNotice`,
+`voiceFallbackNotice` ("Done."). With the rule disabled the runtime behaves as before.
+
 ## `event_get`
 
 `event_get { id: "ev_…", includeInternal? }` returns the event, the current text of the message it
