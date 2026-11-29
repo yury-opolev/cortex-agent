@@ -695,8 +695,19 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         string? system = null;
         var result = new List<AnthropicMessage>();
 
-        foreach (var msg in messages)
+        // Third cache breakpoint (after the system block and the last tool): when the request ends with
+        // the per-call state tail, the block just before it closes the stable history prefix.
+        var tailIndex = messages.Count > 0 && messages[^1].MessageType == LlmMessageType.StateTail ? messages.Count - 1 : -1;
+        AnthropicContentBlock? historyBreakpoint = null;
+
+        for (var index = 0; index < messages.Count; index++)
         {
+            var msg = messages[index];
+            if (index == tailIndex && result.Count > 0 && result[^1].Content.Count > 0)
+            {
+                historyBreakpoint = result[^1].Content[^1];
+            }
+
             if (string.Equals(msg.Role, "system", StringComparison.OrdinalIgnoreCase))
             {
                 system = string.IsNullOrEmpty(system) ? msg.Content : system + "\n\n" + msg.Content;
@@ -839,6 +850,11 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
                 Role    = msg.Role,
                 Content = [new AnthropicContentBlock { Type = "text", Text = msg.Content }],
             });
+        }
+
+        if (historyBreakpoint is not null)
+        {
+            historyBreakpoint.CacheControl = new AnthropicCacheControl();
         }
 
         return (system, result);

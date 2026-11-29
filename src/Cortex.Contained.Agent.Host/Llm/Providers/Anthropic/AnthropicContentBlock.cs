@@ -9,6 +9,8 @@ namespace Cortex.Contained.Agent.Host.Llm.Providers.Anthropic;
 ///   "image"       → Source (with Type, MediaType, Data)
 ///   "tool_use"    → Id, Name, Input
 ///   "tool_result" → ToolUseId, Content
+/// <c>cache_control</c> marks a prompt-cache breakpoint; set only on the block that closes the stable
+/// history before the per-call state tail.
 /// Null properties are omitted by ProviderClientHelpers.JsonOptions.DefaultIgnoreCondition = WhenWritingNull.
 /// </summary>
 internal sealed class AnthropicContentBlock
@@ -21,4 +23,5 @@ internal sealed class AnthropicContentBlock
     public JsonElement? Input { get; set; }
     public string? ToolUseId { get; set; }    // snake_case → tool_use_id
     public string? Content { get; set; }
+    public AnthropicCacheControl? CacheControl { get; set; }  // snake_case → cache_control
 }
