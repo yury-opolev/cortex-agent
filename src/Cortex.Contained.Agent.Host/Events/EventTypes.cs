@@ -63,6 +63,21 @@ public static class EventTypes
     /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
     public const string DigestUpdated = "digest_updated";
 
+    /// <summary>A nightly consolidation run ended or paused (content-free: step statuses, call counts, counts).</summary>
+    public const string ConsolidationRun = "consolidation_run";
+
+    /// <summary>The nightly hygiene deleted a contradicted, superseded or expired memory (ids and source refs only).</summary>
+    public const string MemoryInvalidated = "memory_invalidated";
+
+    /// <summary>A self-notes/skill change was proposed (ids, target, op count, risk and factors only).</summary>
+    public const string RuleProposed = "rule_proposed";
+
+    /// <summary>A proposal was approved, auto-applied, rejected, became stale or expired.</summary>
+    public const string RuleProposalDecided = "rule_proposal_decided";
+
+    /// <summary>A proposal's ops were written to its target file.</summary>
+    public const string RuleApplied = "rule_applied";
+
     /// <summary>Tombstone of a purge (content-free).</summary>
     public const string HistoryPurged = "history_purged";
 }

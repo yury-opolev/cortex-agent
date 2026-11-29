@@ -1,0 +1,86 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.Storage;
+
+namespace Cortex.Contained.Agent.Host.Consolidation;
+
+/// <summary>
+/// Content-free consolidation events (spec §5): author <c>system</c>, run <c>nightly:{runId}</c>, ids, enums and counts
+/// only — never memory text, lessons, rationale or file content. Best effort: a failed append is logged.
+/// </summary>
+public sealed partial class ConsolidationEventRecorder
+{
+    private readonly IEventLog log;
+    private readonly TimeProvider time;
+    private readonly ILogger<ConsolidationEventRecorder> logger;
+    private readonly IStorageState? storage;
+
+    /// <summary>Creates the recorder; with <paramref name="storage"/> it never waits for a storage key.</summary>
+    public ConsolidationEventRecorder(IEventLog log, TimeProvider time, ILogger<ConsolidationEventRecorder> logger, IStorageState? storage = null)
+    {
+        this.log = log;
+        this.time = time;
+        this.logger = logger;
+        this.storage = storage;
+    }
+
+    /// <summary>The event run id of maintenance run <paramref name="runId"/>.</summary>
+    public static string RunLabel(long runId) => string.Create(CultureInfo.InvariantCulture, $"nightly:{runId}");
+
+    /// <summary><c>consolidation_run{runId, targetDate, status, steps:{name:{status, llmCalls, counts}}}</c>.</summary>
+    public Task RunAsync(long runId, DateOnly targetDate, string status, IReadOnlyList<MaintenanceStepRecord> steps, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+        var stepsJson = new JsonObject();
+        foreach (var step in steps)
+        {
+            stepsJson[step.Step] = new JsonObject
+            {
+                ["status"] = step.Status,
+                ["llmCalls"] = step.LlmCalls,
+                ["counts"] = ParseCounts(step.CountsJson),
+            };
+        }
+
+        var payload = new JsonObject
+        {
+            ["runId"] = runId,
+            ["targetDate"] = targetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["status"] = status,
+            ["steps"] = stepsJson,
+        };
+        return this.AppendAsync(EventTypes.ConsolidationRun, RunLabel(runId), payload, cancellationToken);
+    }
+
+    private static JsonObject ParseCounts(string? json) =>
+        json is null ? new JsonObject() : JsonNode.Parse(json) as JsonObject ?? new JsonObject();
+
+    private async Task AppendAsync(string type, string? runLabel, JsonObject payload, CancellationToken cancellationToken)
+    {
+        if (this.storage is { CanServeWithoutWaiting: false })
+        {
+            this.LogSkipped(type);
+            return;
+        }
+
+        try
+        {
+            await this.log.AppendAsync(
+                new EventDraft(type, AuthorKinds.System) { RunId = runLabel, Ts = this.time.GetUtcNow(), Payload = payload },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var errorType = ex.GetType().Name;
+            this.LogFailed(type, errorType);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Skipped recording {Type}: storage is not open")]
+    private partial void LogSkipped(string type);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not record {Type}: {ErrorType}")]
+    private partial void LogFailed(string type, string errorType);
+}
