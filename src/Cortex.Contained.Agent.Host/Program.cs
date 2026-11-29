@@ -293,6 +293,16 @@ builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.Notif
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyRefResolver(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore(
     Path.Combine(stateRoot, "notify-settings.json"),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>>()));
