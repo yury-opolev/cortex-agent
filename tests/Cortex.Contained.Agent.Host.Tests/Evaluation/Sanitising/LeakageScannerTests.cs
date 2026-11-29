@@ -59,6 +59,23 @@ public sealed class LeakageScannerTests
     }
 
     [Fact]
+    public void Scan_NamesInOtherScripts_ShapesHoldOnlyMasksMarkersAndAsciiPunctuation()
+    {
+        string[] names = ["राहुल", "สมศักดิ์", "مُحَمَّد", "שָׁלוֹם", "Анна", "王小明"];
+        var lexicon = SanitiserLexicon.Parse(names.Select(n => $$"""{"term":"{{n}}","kind":"person"}""").ToArray());
+        var scanner = new LeakageScanner(lexicon, []);
+
+        foreach (var name in names)
+        {
+            scanner.Scan("messages.Content", $"{name} {name}: 12 34 56 78 «{name}» ‹x› ½ {new string('7', 50)} ¶{name}");
+        }
+
+        var shapes = scanner.Findings.SelectMany(f => f.Shapes).ToList();
+        Assert.Contains(scanner.Findings, f => f.Kind == "dictionary-term");
+        Assert.All(shapes, s => Assert.Matches(@"^[ad?⟦⟧ !-/:-@\[-`{-~]+$", s));
+    }
+
+    [Fact]
     public void Scan_ManyFindings_AtMostFiveShapesWithoutDigitsOrLetters()
     {
         var scanner = new LeakageScanner(Lexicon, []);
@@ -73,7 +90,7 @@ public sealed class LeakageScannerTests
         {
             Assert.InRange(finding.Shapes.Count, 1, 5);
             Assert.All(finding.Shapes, s => Assert.DoesNotContain(s, c => char.IsNumber(c) || (char.IsLetter(c) && c is not ('a' or 'd'))));
-            Assert.All(finding.Shapes, s => Assert.True(s.Length <= 6 + 1 + 40 + 1 + 1 + 6, s));
+            Assert.All(finding.Shapes, s => Assert.True(s.Length <= 6 + 1 + 40 + 3 + 1 + 6, s));
         }
     }
 

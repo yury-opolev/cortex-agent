@@ -85,8 +85,9 @@ internal static partial class ResidualRules
     }
 
     /// <summary>
-    /// The shape of a flagged value without its content: every letter becomes <c>a</c>, every digit <c>d</c>, other characters
-    /// stay (controls become a space); the value (at most 40 characters) sits in ⟦ ⟧ between 6 characters of context each side.
+    /// The shape of a flagged value without its content: every letter becomes <c>a</c>, every digit <c>d</c>, whitespace a
+    /// space, ASCII punctuation stays, anything else (combining marks, other symbols) becomes <c>?</c>; the value (at most 40
+    /// characters, longer ones end in ...) sits in ⟦ ⟧ between 6 characters of context each side.
     /// </summary>
     public static string Shape(string text, int index, int length)
     {
@@ -101,7 +102,7 @@ internal static partial class ResidualRules
         Mask(shape, text.AsSpan(index, Math.Min(length, MaxValue)));
         if (length > MaxValue)
         {
-            shape.Append('…');
+            shape.Append("...");
         }
 
         shape.Append('⟧');
@@ -117,8 +118,8 @@ internal static partial class ResidualRules
             {
                 _ when char.IsLetter(c) => 'a',
                 _ when char.IsNumber(c) => 'd',
-                _ when char.IsSurrogate(c) => '?',
-                _ when char.IsControl(c) => ' ',
+                _ when char.IsWhiteSpace(c) => ' ',
+                _ when char.IsAsciiLetterOrDigit(c) || !char.IsAscii(c) || char.IsControl(c) => '?',
                 _ => c,
             });
         }
