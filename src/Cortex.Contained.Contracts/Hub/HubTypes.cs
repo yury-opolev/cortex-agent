@@ -459,9 +459,6 @@ public sealed record MemorySourceDto
 
     /// <summary>True when the referenced message no longer exists.</summary>
     public bool Deleted { get; init; }
-
-    /// <summary>History-visible messages after this one in its channel (to open the right History page).</summary>
-    public long? NewerInChannel { get; init; }
 }
 
 /// <summary>A memory search result with similarity score.</summary>

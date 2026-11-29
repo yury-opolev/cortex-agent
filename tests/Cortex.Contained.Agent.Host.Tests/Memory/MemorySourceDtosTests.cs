@@ -12,7 +12,7 @@ public sealed class MemorySourceDtosTests
     {
         var lookup = Substitute.For<IMessageSourceLookup>();
         lookup.GetSourceInfoAsync(Arg.Any<IReadOnlyCollection<long>>(), Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<long, MessageSourceInfo> { [5] = new(5, "user", "webchat-default", Sent, 120) });
+            .Returns(new Dictionary<long, MessageSourceInfo> { [5] = new(5, "user", "webchat-default", Sent) });
         var item = new MemoryItem
         {
             MemoryId = "m1",
@@ -26,7 +26,6 @@ public sealed class MemorySourceDtosTests
         Assert.Equal("user", resolved[0].Role);
         Assert.Equal("webchat-default", resolved[0].ChannelId);
         Assert.Equal(Sent, resolved[0].Timestamp);
-        Assert.Equal(120, resolved[0].NewerInChannel);
         Assert.Equal("inferred", resolved[1].Kind);
         Assert.True(resolved[1].Deleted);
         Assert.Equal("owner-edit", resolved[2].Kind);

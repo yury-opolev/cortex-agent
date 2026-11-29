@@ -644,6 +644,13 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     }
 
     /// <inheritdoc />
+    public Task<long?> LocateHistoryMessage(string channelId, long messageId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        return this.messageStore.LocateInHistoryAsync(channelId, messageId, Context.ConnectionAborted);
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<ChannelSummaryDto>> GetChannelSummaries()
     {
         var summaries = await this.messageStore.GetChannelSummariesAsync(Context.ConnectionAborted)

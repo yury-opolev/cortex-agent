@@ -85,6 +85,16 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task LocateHistoryMessage_VisibleRow_ReturnsNewerVisibleCount()
+    {
+        var first = await this.h.SayAsync("a", 0, channel: "x");
+        await this.h.SayAsync("b", 1, channel: "x");
+
+        Assert.Equal(1, await this.hub.LocateHistoryMessage("x", first));
+        Assert.Null(await this.hub.LocateHistoryMessage("y", first));
+    }
+
+    [Fact]
     public async Task PurgeHistory_ReturnsErasureStatus()
     {
         await this.h.SayAsync("a", 0);

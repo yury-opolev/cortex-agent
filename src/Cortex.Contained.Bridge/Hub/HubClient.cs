@@ -578,6 +578,17 @@ public sealed partial class HubClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Visible messages after <paramref name="messageId"/> in its channel's History view, or null when not there.</summary>
+    public async Task<long?> LocateHistoryMessageAsync(string channelId, long messageId, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<long?>(
+            nameof(IAgentHub.LocateHistoryMessage),
+            channelId,
+            messageId,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Memories quarantined after a history deletion, awaiting review.</summary>
     public async Task<MemoryListResult> ListQuarantinedMemoriesAsync(CancellationToken cancellationToken)
     {

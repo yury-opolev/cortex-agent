@@ -831,6 +831,28 @@ public static class TenantEndpoints
             }
         }).RequireAuthorization();
 
+        // GET /api/tenants/{tenantId}/history/{channelId}/locate/{messageId} — position of a message in the History view
+        // ({ newer }: visible messages after it), used to open a memory's source. 404 when it is not there.
+        app.MapGet("/api/tenants/{tenantId}/history/{channelId}/locate/{messageId:long}", async (
+            string tenantId, string channelId, long messageId, TenantRouter router) =>
+        {
+            var client = router.GetClient(tenantId);
+            if (client is null || !client.IsConnected)
+            {
+                return Results.NotFound(new { error = $"Tenant '{tenantId}' not available" });
+            }
+
+            try
+            {
+                var newer = await client.LocateHistoryMessageAsync(channelId, messageId, CancellationToken.None).ConfigureAwait(false);
+                return newer is { } count ? Results.Ok(new { newer = count }) : Results.NotFound(new { error = "Message not found in this channel" });
+            }
+            catch
+            {
+                return Results.StatusCode(503);
+            }
+        }).RequireAuthorization();
+
         // DELETE /api/tenants/{tenantId}/history — delete messages older than a date (or all).
         // ?dependentMemories=review (default) | delete chooses what happens to memories created in that period.
         app.MapDelete("/api/tenants/{tenantId}/history", async (

@@ -155,12 +155,11 @@ function tenantMemoryPage() {
             return prefix + this.sourceWho(src.role) + ", " + prettifyChannelId(src.channelId) + ", " + this.formatDate(src.timestamp);
         },
 
-        // The History page of the message's channel that contains it (pages of 50, newest first).
+        // The message's channel History page; that page finds the row's page itself.
         sourceLink(src) {
             if ((src.kind !== "message" && src.kind !== "inferred") || src.deleted || !src.channelId) return null;
-            const offset = Math.floor((src.newerInChannel || 0) / 50) * 50;
             return `/tenants/${encodeURIComponent(this.tenantId)}/history/${encodeURIComponent(src.channelId)}` +
-                `?offset=${offset}&highlight=${encodeURIComponent(src.messageId)}`;
+                `?highlight=${encodeURIComponent(src.messageId)}`;
         },
 
         openSource(src) {

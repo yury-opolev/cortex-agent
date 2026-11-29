@@ -646,6 +646,10 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
 
                 CREATE INDEX IF NOT EXISTS idx_messages_channel_id
                     ON Messages (ChannelId, Id);
+
+                -- Covers locating a message in its channel's History view (count of newer visible rows).
+                CREATE INDEX IF NOT EXISTS idx_messages_channel_category_id
+                    ON Messages (ChannelId, Category, Id);
                 """;
             cmd.ExecuteNonQuery();
         }

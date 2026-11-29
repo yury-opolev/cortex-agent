@@ -17,7 +17,7 @@ public static class MemorySourceDtos
     }
 
     /// <summary>
-    /// <paramref name="items"/> with their message sources resolved (role, channel, time, History position) or
+    /// <paramref name="items"/> with their message sources resolved (role, channel, time) or
     /// marked deleted. A failing or missing lookup returns the items unresolved rather than failing the page.
     /// </summary>
     public static async Task<IReadOnlyList<MemoryItem>> ResolveAsync(IReadOnlyList<MemoryItem> items, IMessageSourceLookup? lookup, CancellationToken cancellationToken)
@@ -50,7 +50,7 @@ public static class MemorySourceDtos
         }
 
         return rows.TryGetValue(id, out var row)
-            ? source with { Role = row.Role, ChannelId = row.ChannelId, Timestamp = row.Timestamp, NewerInChannel = row.NewerVisibleInChannel }
+            ? source with { Role = row.Role, ChannelId = row.ChannelId, Timestamp = row.Timestamp }
             : source with { Deleted = true };
     }
 

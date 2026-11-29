@@ -22,17 +22,29 @@ function tenantChannelHistoryPage() {
         get channelId() { return Alpine.store("router").channelId; },
         get prettyChannel() { return prettifyChannelId(this.channelId); },
 
-        // Deep link from a memory's source: ?offset=<page offset>&highlight=<message row id>.
+        // Deep link from a memory's source: ?highlight=<message row id> opens the page that holds it.
         highlightId: null,
 
         async init() {
             const params = new URLSearchParams(window.location.search);
-            const offset = parseInt(params.get("offset") || "0", 10);
-            if (Number.isFinite(offset) && offset > 0) this.msgOffset = offset;
             this.highlightId = params.get("highlight");
+            if (this.highlightId) await this.locateHighlight();
             await this.loadMessages();
             if (this.highlightId) {
                 this.$nextTick(() => document.getElementById("msg-row-" + this.highlightId)?.scrollIntoView({ block: "center" }));
+            }
+        },
+
+        async locateHighlight() {
+            try {
+                const r = await api.get(
+                    `/api/tenants/${encodeURIComponent(this.tenantId)}/history/${encodeURIComponent(this.channelId)}` +
+                    `/locate/${encodeURIComponent(this.highlightId)}`
+                );
+                this.msgOffset = Math.floor((r?.newer || 0) / this.msgLimit) * this.msgLimit;
+            } catch (e) {
+                Alpine.store("toast").error("That message is no longer in this channel's history.");
+                this.highlightId = null;
             }
         },
 

@@ -8,8 +8,7 @@ namespace Cortex.Contained.Agent.Host.Memory;
 /// <param name="Role">user, assistant, ...</param>
 /// <param name="ChannelId">The channel the message belongs to.</param>
 /// <param name="Timestamp">When it was sent.</param>
-/// <param name="NewerVisibleInChannel">History-visible messages after it in its channel (the History page offset).</param>
-public sealed record MessageSourceInfo(long Id, string Role, string ChannelId, DateTimeOffset Timestamp, long NewerVisibleInChannel = 0)
+public sealed record MessageSourceInfo(long Id, string Role, string ChannelId, DateTimeOffset Timestamp)
 {
     /// <summary>The stored category.</summary>
     public Contracts.Hub.MessageCategory Category { get; init; }
