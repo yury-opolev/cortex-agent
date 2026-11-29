@@ -723,7 +723,7 @@
                             <div x-show="systemPromptErrors.length" class="alert alert-danger py-2 px-3 small mb-2">
                                 <div><i class="bi bi-exclamation-triangle me-1"></i>Save failed:</div>
                                 <ul class="mb-0 ps-3">
-                                    <template x-for="err in systemPromptErrors" :key="err">
+                                    <template x-for="(err, errIndex) in systemPromptErrors" :key="errIndex">
                                         <li x-text="err"></li>
                                     </template>
                                 </ul>
@@ -731,7 +731,7 @@
                             <div x-show="systemPromptWarnings.length" class="alert alert-warning py-2 px-3 small mb-2">
                                 <div><i class="bi bi-exclamation-circle me-1"></i>Warnings:</div>
                                 <ul class="mb-0 ps-3">
-                                    <template x-for="warn in systemPromptWarnings" :key="warn">
+                                    <template x-for="(warn, warnIndex) in systemPromptWarnings" :key="warnIndex">
                                         <li x-text="warn"></li>
                                     </template>
                                 </ul>
@@ -1007,7 +1007,7 @@
                     <small class="text-body-secondary" x-text="totalMessages + ' messages'"></small>
                 </div>
                 <div class="d-flex flex-column gap-2">
-                    <template x-for="msg in messages" :key="msg.messageId">
+                    <template x-for="(msg, msgIndex) in messages" :key="msgIndex">
                         <div class="d-flex gap-2" :class="{ 'opacity-50': isSystemMessage(msg), 'opacity-75': isProactiveMessage(msg) }">
                             <span class="badge rounded-pill align-self-start mt-1" :class="roleBadge(msg.role)">
                                 <i class="bi" :class="roleIcon(msg.role)"></i>
@@ -1159,7 +1159,7 @@
                                 </div>
                             </div>
                             <div class="mt-1 d-flex flex-wrap align-items-center gap-1">
-                                <template x-for="tag in (m.tags || [])" :key="tag">
+                                <template x-for="(tag, tagIndex) in (m.tags || [])" :key="tagIndex">
                                     <span class="badge bg-secondary" x-text="tag"></span>
                                 </template>
                                 <small class="text-body-secondary" x-text="formatDateTime(m.createdAt)"></small>
@@ -1328,7 +1328,7 @@
                         </div>
 
                         <div x-show="settingsError" class="alert alert-danger py-1 px-2 small" x-text="settingsError"></div>
-                        <template x-for="n in notices" :key="n">
+                        <template x-for="(n, nIndex) in notices" :key="nIndex">
                             <div class="alert alert-info py-1 px-2 small mb-1" x-text="n"></div>
                         </template>
 
@@ -1543,7 +1543,7 @@
                             <p class="small text-secondary mb-2">Accept the names, places, organisations and handles the sanitised copy must replace; add spellings that are missing.</p>
                             <div x-show="run.leaks.length > 0" class="alert alert-warning py-1 small">
                                 The last freeze was refused (<span x-text="run.freezeRounds"></span>): personal values remained.
-                                <template x-for="leak in run.leaks" :key="leak"><div x-text="leak"></div></template>
+                                <template x-for="(leak, leakIndex) in run.leaks" :key="leakIndex"><div x-text="leak"></div></template>
                             </div>
                             <div class="d-flex gap-2 mb-2">
                                 <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" x-model="dict.password">
@@ -1572,7 +1572,7 @@
                                                     <tr>
                                                         <td><input type="checkbox" class="form-check-input" x-model="s.accept"></td>
                                                         <td x-text="s.term"></td>
-                                                        <td><select class="form-select form-select-sm" x-model="s.kind"><template x-for="k in kinds" :key="k"><option :value="k" x-text="k"></option></template></select></td>
+                                                        <td><select class="form-select form-select-sm" x-model="s.kind"><template x-for="(k, kIndex) in kinds" :key="kIndex"><option :value="k" x-text="k"></option></template></select></td>
                                                         <td><input class="form-control form-control-sm" x-model="s.entity" placeholder="optional"></td>
                                                         <td x-text="s.count"></td>
                                                         <td x-text="s.source === 'llm' ? 'LLM' : 'heuristic'"></td>
@@ -1584,7 +1584,7 @@
                                     </div>
                                     <div class="d-flex gap-2 mb-2">
                                         <input class="form-control form-control-sm" placeholder="Add a term" x-model="dict.draft.term" @keydown.enter.prevent="addTerm()">
-                                        <select class="form-select form-select-sm" style="max-width: 140px;" x-model="dict.draft.kind"><template x-for="k in kinds" :key="k"><option :value="k" x-text="k"></option></template></select>
+                                        <select class="form-select form-select-sm" style="max-width: 140px;" x-model="dict.draft.kind"><template x-for="(k, kIndex) in kinds" :key="kIndex"><option :value="k" x-text="k"></option></template></select>
                                         <input class="form-control form-control-sm" placeholder="same person as (optional)" x-model="dict.draft.entity">
                                         <button class="btn btn-sm btn-outline-secondary" @click="addTerm()">Add</button>
                                     </div>
@@ -1632,7 +1632,7 @@
                         </template>
                         <div class="small" x-show="run.reports.length > 0">
                             <span class="text-secondary">Reports:</span>
-                            <template x-for="key in run.reports" :key="key">
+                            <template x-for="(key, keyIndex) in run.reports" :key="keyIndex">
                                 <a href="#" class="me-2" @click.prevent="openReport(key)" x-text="key"></a>
                             </template>
                         </div>
@@ -1956,8 +1956,8 @@
                         <div class="modal-body small">
                             <div class="alert alert-danger py-1 px-2" x-show="previewError" x-text="previewError"></div>
                             <div x-show="preview">
-                            <template x-for="w in preview?.warnings || []" :key="w"><div class="alert alert-warning py-1 px-2 mb-1" x-text="w"></div></template>
-                            <template x-for="b in preview?.blockers || []" :key="b"><div class="alert alert-danger py-1 px-2 mb-1" x-text="b"></div></template>
+                            <template x-for="(w, wIndex) in preview?.warnings || []" :key="wIndex"><div class="alert alert-warning py-1 px-2 mb-1" x-text="w"></div></template>
+                            <template x-for="(b, bIndex) in preview?.blockers || []" :key="bIndex"><div class="alert alert-danger py-1 px-2 mb-1" x-text="b"></div></template>
                             <div class="fw-semibold mt-2">Will be encrypted</div>
                             <ul class="mb-1"><template x-for="i in preview?.willEncrypt || []" :key="i.id"><li x-text="i.label + ' (' + bytes(i.bytes) + ')'"></li></template></ul>
                             <div class="fw-semibold" x-show="preview?.willErase?.length">Will be erased (if checked below)</div>
@@ -2078,7 +2078,7 @@
 
                                 <!-- Model tags -->
                                 <div class="provider-models">
-                                    <template x-for="m in p.models" :key="m">
+                                    <template x-for="(m, mIndex) in p.models" :key="mIndex">
                                         <span class="model-tag" x-text="m"></span>
                                     </template>
                                 </div>
@@ -2091,7 +2091,7 @@
                                             <select class="form-select form-select-sm d-inline-block w-auto"
                                                     :value="defaultModels[p.name]"
                                                     @change="onDefaultModelChange(p.name, $event.target.value)">
-                                                <template x-for="m in p.models" :key="m">
+                                                <template x-for="(m, mIndex) in p.models" :key="mIndex">
                                                     <option :value="m" x-text="m" :selected="m === defaultModels[p.name]"></option>
                                                 </template>
                                             </select>
@@ -2102,7 +2102,7 @@
                                                     :value="memoryModels[p.name]"
                                                     @change="onMemoryModelChange(p.name, $event.target.value)">
                                                 <option value="" :selected="!memoryModels[p.name]">Same as default</option>
-                                                <template x-for="m in p.models" :key="m">
+                                                <template x-for="(m, mIndex) in p.models" :key="mIndex">
                                                     <option :value="m" x-text="m" :selected="m === memoryModels[p.name]"></option>
                                                 </template>
                                             </select>
@@ -2121,7 +2121,7 @@
                             Drag to reorder. When the primary provider fails, the next provider in the list will be tried.
                         </p>
                         <div class="fallback-list">
-                            <template x-for="(name, idx) in fallbackOrder" :key="name">
+                            <template x-for="(name, idx) in fallbackOrder" :key="idx + ':' + name">
                                 <div class="fallback-item" draggable="true"
                                      @dragstart="dragStart($event, name)"
                                      @dragend="dragEnd($event)"
@@ -2256,7 +2256,7 @@
                                             <select class="form-select form-select-sm"
                                                     :value="getFieldValue(ch, field)"
                                                     @change="setFieldValue(ch, field, $event.target.value)">
-                                                <template x-for="opt in field.options" :key="opt">
+                                                <template x-for="(opt, optIndex) in field.options" :key="optIndex">
                                                     <option :value="opt" x-text="opt"
                                                             :selected="opt === getFieldValue(ch, field)"></option>
                                                 </template>
@@ -2442,7 +2442,7 @@
                                 </button>
                                 <div x-show="langAddMenuOpen" @click.outside="langAddMenuOpen = false"
                                      class="lang-add-menu">
-                                    <template x-for="l in unusedLanguages" :key="l">
+                                    <template x-for="(l, lIndex) in unusedLanguages" :key="lIndex">
                                         <a href="#" @click.prevent.stop="addLanguageRow(l)"
                                            x-text="langName(l)"></a>
                                     </template>
@@ -3088,7 +3088,7 @@
                                                 All tools exposed (no restriction). Uncheck to restrict.
                                             </div>
                                             <div class="d-flex flex-wrap gap-3">
-                                                <template x-for="t in form.tools" :key="t">
+                                                <template x-for="(t, tIndex) in form.tools" :key="tIndex">
                                                     <div class="form-check">
                                                         <input class="form-check-input" type="checkbox"
                                                                :id="'allow-' + t" :checked="isAllowed(t)" @change="toggleAllowTool(t)">
@@ -3110,7 +3110,7 @@
                                                 direct path. This is never inferred from tool names — unmarked tools are treated as read-only.
                                             </div>
                                             <div class="d-flex flex-wrap gap-3">
-                                                <template x-for="t in form.tools" :key="'mut-' + t">
+                                                <template x-for="(t, tIndex) in form.tools" :key="'mut-' + tIndex">
                                                     <div class="form-check">
                                                         <input class="form-check-input" type="checkbox"
                                                                :id="'mutate-' + t" :checked="isMutation(t)" @change="toggleMutationTool(t)">
