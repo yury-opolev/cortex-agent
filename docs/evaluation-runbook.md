@@ -32,8 +32,10 @@ Your part is five steps; everything else runs inside the agent, resumable across
    answers the query, **1** partly or as needed context, **0** not relevant (keys `0` `1` `2`, `→` skip, `←` back).
    75 items by default.
 3. **Approve dictionary terms** when asked: tick the names, places, organisations and handles to replace, add missing
-   spellings (*same person as* groups nicknames), *Approve and freeze*. If the leakage check still finds personal
-   values, the page lists where (location, kind, count) and asks again.
+   spellings (*same person as* groups nicknames), *Approve and freeze*. If the leakage check still finds dictionary
+   terms, the page lists where (location, kind, count) and asks again. Any other finding (phone, number, e-mail, host…)
+   is a value the sanitiser should have replaced: the run stops with the findings instead of asking you again, and after
+   the sanitiser is fixed *Resume* freezes again without a new dictionary round.
 4. **Package passphrase** when asked: at least 12 characters, twice (not the recovery kit's), *Export*. Then download the
    package and attach it to SafeExchange as in A6, steps 2–5.
 5. **Read the results**: per tool the chosen configuration, Δ nDCG@10 with its 95 % CI, the Gate H verdict

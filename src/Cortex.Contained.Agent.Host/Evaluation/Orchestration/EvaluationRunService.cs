@@ -477,6 +477,20 @@ public sealed partial class EvaluationRunService : BackgroundService
         if (run.Phase == EvaluationRunPlan.Freeze && job.ExitCode == 1)
         {
             run.Leaks = EvaluationRunPlan.Leaks(job.Output);
+
+            // Only missing dictionary terms are the owner's to fix. Anything else (phones, numbers, e-mails, hosts…) is
+            // a value the sanitiser should have replaced: stop for a fix instead of asking for another dictionary round;
+            // Resume then freezes again.
+            var sanitiserFindings = run.Leaks.Where(l => !EvaluationRunPlan.IsDictionaryLeak(l)).ToList();
+            if (sanitiserFindings.Count > 0)
+            {
+                this.Stop(run, "The leakage check found values the sanitiser should have replaced (not missing dictionary terms): "
+                    + string.Join("; ", sanitiserFindings)
+                    + ". This needs a sanitiser fix; after it is deployed, press Resume — the freeze runs again without a new dictionary round.");
+                run.Phase = EvaluationRunPlan.Freeze;
+                return;
+            }
+
             if (++run.FreezeRounds >= EvaluationRunPlan.MaxFreezeRounds)
             {
                 this.Stop(run, string.Create(CultureInfo.InvariantCulture,

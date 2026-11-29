@@ -25,6 +25,7 @@ public sealed class EvaluationRunServiceTests : IDisposable
     private EvaluationRunService service;
     private int freezes;
     private int freezeErrors;
+    private string firstFreezeLeak = "leak: messages.Content dictionary-term ×2";
     private readonly Queue<int> labelExits = new();
     private TaskCompletionSource<int>? initGate;
     private bool reranker;
@@ -155,7 +156,7 @@ public sealed class EvaluationRunServiceTests : IDisposable
                 await run.Output.WriteLineAsync("error: 120 memory judgments refer to memories that no longer exist");
                 return 2;
             case "freeze" when ++this.freezes == 1:
-                await run.Output.WriteLineAsync("leak: messages.Content dictionary-term ×2");
+                await run.Output.WriteLineAsync(this.firstFreezeLeak);
                 return 1;
             case "freeze":
                 await run.Output.WriteLineAsync("Frozen v1: 10 messages, 3 memories");
@@ -599,6 +600,40 @@ public sealed class EvaluationRunServiceTests : IDisposable
         Assert.False(state.RerankBases.ContainsKey("history-eval"));
         Assert.DoesNotContain(this.calls, c => c.StartsWith("history-eval rerank-curve", StringComparison.Ordinal) || c.StartsWith("history-eval gate-r", StringComparison.Ordinal));
         Assert.Contains("memory-eval rerank-curve --condition normal --base hybrid-rrf20", this.calls);
+    }
+
+    [Fact]
+    public async Task Freeze_RefusedForSanitiserFindings_StopsAndResumeFreezesAgainWithoutTheDictionary()
+    {
+        this.firstFreezeLeak = "leak: messages.ToolCalls phone ×25 (shapes: «aa\"⟦dddddddd⟧-dd»)";
+        await this.UntilDictionaryAsync();
+        Assert.Null(this.service.ApproveDictionary([new DictionaryTerm("PersonA", "person")]));
+        var stopped = await this.UntilAsync(s => s.Status == RunStatus.Stopped || s.Waiting == RunWait.Dictionary && s.FreezeRounds > 0);
+
+        Assert.Equal((RunStatus.Stopped, EvaluationRunPlan.Freeze), (stopped.Status, stopped.Phase));
+        Assert.Equal(0, stopped.FreezeRounds);
+        Assert.Contains("sanitiser", stopped.Message, StringComparison.Ordinal);
+        Assert.Contains("phone ×25", stopped.Message, StringComparison.Ordinal);
+        this.calls.Clear();
+
+        Assert.Null(this.service.Resume());
+        var state = await this.UntilAsync(s => s.Waiting == RunWait.Passphrase || s.Status == RunStatus.Stopped || s.Waiting == RunWait.Dictionary);
+
+        Assert.Equal(RunWait.Passphrase, state.Waiting);
+        Assert.Equal("eval-corpus freeze", this.calls[0]);
+        Assert.DoesNotContain(this.calls, c => c.StartsWith("eval-corpus suggest", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Freeze_RefusedForDictionaryTermsAndSanitiserFindings_StopsForTheSanitiserFirst()
+    {
+        this.firstFreezeLeak = "leak: messages.Content dictionary-term ×2\nleak: memory/dataset.jsonl number ×3";
+        await this.UntilDictionaryAsync();
+        Assert.Null(this.service.ApproveDictionary([new DictionaryTerm("PersonA", "person")]));
+        var stopped = await this.UntilAsync(s => s.Status == RunStatus.Stopped || s.Waiting == RunWait.Dictionary && s.FreezeRounds > 0);
+
+        Assert.Equal((RunStatus.Stopped, EvaluationRunPlan.Freeze), (stopped.Status, stopped.Phase));
+        Assert.Contains("number ×3", stopped.Message, StringComparison.Ordinal);
     }
 
     [Fact]
