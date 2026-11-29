@@ -42,6 +42,28 @@ function tenantSettingsPage() {
         savingSelfNotes: false,
         selfNotesStatus: "",
 
+        // Notifications (proactivity governance)
+        notify: { enabled: true, activeStart: "08:00", activeEnd: "22:00", dailyBudget: 12, hourlyBudget: 4, urgentPerDay: 6, defaultChannel: "", timeZone: "" },
+        notifyStatus: null,
+        notifyMutes: [],
+        notifyError: "",
+        savingNotify: false,
+        newMuteKeywords: "",
+        notifyChannelOptions: [
+            { id: "", label: "Most recent conversation" },
+            { id: "webchat-default", label: "WebChat" },
+            { id: "discord-dm", label: "Discord (DM)" },
+            { id: "discord-guild", label: "Discord (server)" },
+        ],
+
+        get notifyStatusText() {
+            const s = this.notifyStatus;
+            if (!s) return "";
+            const quiet = s.quietNow ? "quiet hours now · " : "";
+            const next = s.queued > 0 && s.nextDigestAt ? ` · next digest ${this.formatNotifyTime(s.nextDigestAt)}` : "";
+            return `${quiet}${s.queued} queued${next} · ${s.sentToday}/${s.dailyBudget} today`;
+        },
+
         // Voice identification
         voiceIdLoading: false,
         savingVoiceId: false,
@@ -74,7 +96,7 @@ function tenantSettingsPage() {
 
         async init() {
             await Promise.all([this.load(), this.loadBotInfo()]);
-            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId()]);
+            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId(), this.loadNotify()]);
         },
 
         async load() {
@@ -318,6 +340,105 @@ function tenantSettingsPage() {
                 Alpine.store("toast").error(e.message);
             }
             this.savingSelfNotes = false;
+        },
+
+        // ── Notifications ──────────────────────────────────
+
+        notifyBase() {
+            return `/api/tenants/${encodeURIComponent(this.tenantId)}/notify`;
+        },
+
+        async loadNotify() {
+            this.notifyError = "";
+            try {
+                const [settings, status, mutes] = await Promise.all([
+                    api.get(`${this.notifyBase()}/settings`),
+                    api.get(`${this.notifyBase()}/status`),
+                    api.get(`${this.notifyBase()}/mutes`),
+                ]);
+                if (settings) this.notify = settings;
+                this.notifyStatus = status;
+                this.notifyMutes = mutes || [];
+            } catch (e) {
+                this.notifyError = "Notifications unavailable: " + e.message;
+            }
+        },
+
+        async saveNotifySettings() {
+            this.savingNotify = true;
+            this.notifyError = "";
+            try {
+                const result = await api.put(`${this.notifyBase()}/settings`, {
+                    enabled: this.notify.enabled,
+                    activeStart: this.notify.activeStart,
+                    activeEnd: this.notify.activeEnd,
+                    dailyBudget: Number(this.notify.dailyBudget),
+                    hourlyBudget: Number(this.notify.hourlyBudget),
+                    urgentPerDay: Number(this.notify.urgentPerDay),
+                    defaultChannel: this.notify.defaultChannel || "",
+                });
+                this.notify = result.settings;
+                this.notifyStatus = await api.get(`${this.notifyBase()}/status`);
+                Alpine.store("toast").success("Notification settings saved");
+            } catch (e) {
+                this.notifyError = e.body && Array.isArray(e.body.errors) && e.body.errors.length > 0 ? e.body.errors.join(" ") : e.message;
+            }
+            this.savingNotify = false;
+        },
+
+        async releaseNotifyQueue() {
+            if (!(await Alpine.store("confirm").ask({ title: "Send digest now", message: "Send every queued notification now as one digest?", confirmText: "Send" }))) {
+                return;
+            }
+            this.savingNotify = true;
+            try {
+                const result = await api.post(`${this.notifyBase()}/release`);
+                Alpine.store("toast").success(`Digest sent (${result.digested} item(s))`);
+                await this.loadNotify();
+            } catch (e) {
+                Alpine.store("toast").error(e.message);
+            }
+            this.savingNotify = false;
+        },
+
+        async addTopicMute() {
+            const keywords = this.newMuteKeywords.trim();
+            if (!keywords) return;
+            this.savingNotify = true;
+            try {
+                await api.post(`${this.notifyBase()}/mutes`, { keyType: "topic", keyValue: keywords });
+                this.newMuteKeywords = "";
+                await this.loadNotify();
+            } catch (e) {
+                Alpine.store("toast").error(e.message);
+            }
+            this.savingNotify = false;
+        },
+
+        async removeMuteRule(rule) {
+            const what = rule.label || rule.keyValue;
+            if (!(await Alpine.store("confirm").ask({ title: "Remove mute", message: `Notifications for "${what}" will be sent again.`, confirmText: "Remove", danger: true }))) {
+                return;
+            }
+            this.savingNotify = true;
+            try {
+                await api.del(`${this.notifyBase()}/mutes/${encodeURIComponent(rule.id)}`);
+                await this.loadNotify();
+            } catch (e) {
+                Alpine.store("toast").error(e.message);
+            }
+            this.savingNotify = false;
+        },
+
+        formatNotifyTime(iso) {
+            if (!iso) return "";
+            const date = new Date(iso);
+            const options = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+            try {
+                return date.toLocaleString([], { ...options, timeZone: this.notify.timeZone || undefined });
+            } catch {
+                return date.toLocaleString([], options);
+            }
         },
 
         // \u2500\u2500 Voice Identification \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
