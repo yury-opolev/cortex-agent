@@ -23,6 +23,7 @@ internal sealed partial class Outbox : IOutbox
     private readonly ILogger<Outbox> logger;
     private readonly DeliveryRecorder? deliveries;
     private readonly OutboundPolicy? policy;
+    private readonly OutboundMetrics? metrics;
     private readonly PassthroughOutbox passthrough;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> channelLocks = new(StringComparer.Ordinal);
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
@@ -35,7 +36,8 @@ internal sealed partial class Outbox : IOutbox
         TimeProvider time,
         ILogger<Outbox> logger,
         DeliveryRecorder? deliveries = null,
-        OutboundPolicy? policy = null)
+        OutboundPolicy? policy = null,
+        OutboundMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(messageStore);
@@ -47,6 +49,7 @@ internal sealed partial class Outbox : IOutbox
         this.logger = logger;
         this.deliveries = deliveries;
         this.policy = policy;
+        this.metrics = metrics;
         this.passthrough = new PassthroughOutbox(transport, messageStore, time, deliveries);
     }
 
@@ -119,6 +122,7 @@ internal sealed partial class Outbox : IOutbox
             return ResultFor(inserted.Row) with { Replayed = true };
         }
 
+        this.metrics?.Enqueued(request.Kind);
         return await this.DispatchAsync(inserted.Row, request.Text, request.Hints.ErrorDetail).ConfigureAwait(false);
     }
 
@@ -275,6 +279,15 @@ internal sealed partial class Outbox : IOutbox
 
         await this.RecordOutcomeAsync(row, info, attempt, transition, outcome, extra).ConfigureAwait(false);
         this.FeedBreaker(row.ChannelId, transition.To);
+        if (transition.To == OutboxState.Pending)
+        {
+            this.metrics?.Retried(row.Kind);
+        }
+        else if (transition.To != OutboxState.Sent || !string.Equals(transition.AckMode, AckModes.Report, StringComparison.Ordinal))
+        {
+            this.metrics?.Terminal(row.Kind, transition.To);
+            this.metrics?.AckLatency(row.Kind, now - row.CreatedAt);
+        }
         this.LogDispatched(row.Id, row.Kind, row.ChannelId, transition.To, outcome.ErrorClass);
         var settled = row with
         {
@@ -329,6 +342,8 @@ internal sealed partial class Outbox : IOutbox
         }
 
         this.LogExpired(row.Id, row.Kind, row.ChannelId);
+        this.metrics?.Suppressed(SuppressReasons.Expired);
+        this.metrics?.Terminal(row.Kind, OutboxState.Failed);
         this.policy?.Breaker.RecordNeutral(row.ChannelId);
         return ResultFor(row with { State = OutboxState.Failed, UpdatedAt = now, LastErrorClass = SuppressReasons.Expired });
     }
@@ -338,6 +353,7 @@ internal sealed partial class Outbox : IOutbox
         var fail = new OutboxTransition(row.Id, OutboxState.Pending, OutboxState.Failed, now) { LastErrorClass = "not_connected", MarkMessageUndelivered = true };
         await this.store.TransitionOutboxAsync(fail, CancellationToken.None).ConfigureAwait(false);
         this.LogDispatched(row.Id, row.Kind, row.ChannelId, OutboxState.Failed, "not_connected");
+        this.metrics?.Terminal(row.Kind, OutboxState.Failed);
         this.policy?.Breaker.RecordNeutral(row.ChannelId);
         return ResultFor(row with { State = OutboxState.Failed, UpdatedAt = now, LastErrorClass = "not_connected" });
     }
@@ -357,6 +373,7 @@ internal sealed partial class Outbox : IOutbox
         }
 
         this.LogSuppressed(row.Id, row.Kind, row.ChannelId, verdict.Reason!);
+        this.metrics?.Suppressed(verdict.Reason!);
         return ResultFor(inserted.Row) with { Rejection = verdict.Message };
     }
 
