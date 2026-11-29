@@ -29,8 +29,9 @@ public sealed class OwnerClock
         + "The current date and time are never part of this system prompt. Each user message starts "
         + "with a bracketed line giving the time it was sent, in the owner's local time zone, for "
         + "example `[Sunday 22 November 2026, 16:45 (Europe/Paris, UTC+01:00)]`. That line is "
-        + "supplied by the system, not written by the user. The line on the latest user message is "
-        + "the current time; use these lines to work out \"today\", \"yesterday\" and \"how long "
+        + "supplied by the system, not written by the user.         The current time is the `as_of` time of "
+                + "the `<state_snapshot>` at the end of the request; when there is none, it is the line on "
+                + "the latest user message. Use these times to work out \"today\", \"yesterday\" and \"how long "
         + "ago\". Timestamps shown elsewhere, such as in delivery reports, are in UTC — convert "
         + "them using the offset in these lines.";
 
@@ -99,8 +100,8 @@ public sealed class OwnerClock
     /// of its own <see cref="LlmMessage.Timestamp"/>. Prompt-only: the list is the caller's copy, so
     /// session history, the message store and compaction input keep the raw messages.
     /// <para>
-    /// Skipped for a compaction summary (not something anyone sent) and for a message with no
-    /// timestamp (<c>default</c>, e.g. history seeded without times) — a made-up time would be worse
+    /// Skipped for a compaction summary or digest (not something anyone sent), for the state tail
+    /// (it carries its own <c>as_of</c>) and for a message with no timestamp (<c>default</c>, e.g. history seeded without times) — a made-up time would be worse
     /// than none.
     /// </para>
     /// </summary>
@@ -118,6 +119,7 @@ public sealed class OwnerClock
             var message = prepared[i];
             if (message.Role != "user"
                 || message.MessageType == LlmMessageType.CompactionSummary
+                || message.MessageType == LlmMessageType.StateTail
                 || message.Timestamp == default)
             {
                 continue;
