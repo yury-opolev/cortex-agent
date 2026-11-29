@@ -26,7 +26,7 @@ public enum RefOrigin
 /// <param name="Edit">An op replaces or removes a line.</param>
 /// <param name="Modal">A new line uses absolute wording.</param>
 /// <param name="Fundamental">An op is under a fundamental heading.</param>
-/// <param name="External">Some evidence is not owner or system.</param>
+/// <param name="External">No owner message is cited, some evidence is not owner or system, or the lessons came from mixed content.</param>
 public sealed record ProposalRiskFactors(bool Skill, bool Edit, bool Modal, bool Fundamental, bool External);
 
 /// <summary>Risk levels.</summary>
@@ -51,12 +51,12 @@ public sealed record ProposalRisk(string Level, ProposalRiskFactors Factors)
 /// <summary>
 /// Deterministic proposal risk (spec §2.7): high when the target is a skill, any op replaces or removes, any new line
 /// uses an absolute modal (<c>MUST|NEVER|ALWAYS|DO NOT|ONLY</c> in capitals, or starts with "Never"/"Always"), any op
-/// is under a fundamental heading, or any evidence is not owner/system; otherwise low.
+/// is under a fundamental heading, or the evidence does not include an owner message, includes anything not owner/system, or the lessons were extracted from a chunk with non-owner content; otherwise low.
 /// </summary>
 public static partial class ProposalRiskClassifier
 {
     /// <summary>Classifies ops on <paramref name="fileText"/> for <paramref name="target"/>.</summary>
-    public static ProposalRisk Classify(string target, string fileText, IReadOnlyList<LineOp> ops, IReadOnlyCollection<RefOrigin> origins, IReadOnlyList<string> fundamentalHeadings)
+    public static ProposalRisk Classify(string target, string fileText, IReadOnlyList<LineOp> ops, IReadOnlyCollection<RefOrigin> origins, IReadOnlyList<string> fundamentalHeadings, bool lessonsExternal = false)
     {
         ArgumentNullException.ThrowIfNull(ops);
         ArgumentNullException.ThrowIfNull(origins);
@@ -67,7 +67,7 @@ public static partial class ProposalRiskClassifier
             Edit: ops.Any(op => op.Op is LineOpKinds.Replace or LineOpKinds.Remove),
             Modal: ops.Any(op => IsModal(op.NewText)),
             Fundamental: ops.Any(op => HeadingOf(op, lines) is { } heading && fundamentalHeadings.Contains(heading, StringComparer.OrdinalIgnoreCase)),
-            External: origins.Any(origin => origin is not (RefOrigin.Owner or RefOrigin.System)));
+            External: lessonsExternal || !origins.Contains(RefOrigin.Owner) || origins.Any(origin => origin is not (RefOrigin.Owner or RefOrigin.System)));
         var high = factors.Skill || factors.Edit || factors.Modal || factors.Fundamental || factors.External;
         return new ProposalRisk(high ? ProposalRiskLevels.High : ProposalRiskLevels.Low, factors);
     }

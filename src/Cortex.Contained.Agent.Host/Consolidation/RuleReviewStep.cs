@@ -155,6 +155,7 @@ public sealed partial class RuleReviewStep : IConsolidationStep
                         Target = lesson.Target,
                         Text = lesson.Text,
                         Refs = lesson.Refs,
+                        External = chunk.HasNonOwnerContent,
                         CreatedAt = now,
                     })],
                     cancellationToken).ConfigureAwait(false);

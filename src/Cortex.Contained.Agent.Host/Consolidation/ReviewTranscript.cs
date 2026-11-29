@@ -11,7 +11,8 @@ namespace Cortex.Contained.Agent.Host.Consolidation;
 /// <param name="Index">0-based chunk index within the day.</param>
 /// <param name="Text">Lines, each ending with <c>\n</c>.</param>
 /// <param name="Refs"><c>ev_…</c> and <c>msg:…</c> references of the lines.</param>
-public sealed record ReviewChunk(int Index, string Text, IReadOnlyList<string> Refs);
+/// <param name="HasNonOwnerContent">Some line is a non-owner message (assistant text may echo tool or web content).</param>
+public sealed record ReviewChunk(int Index, string Text, IReadOnlyList<string> Refs, bool HasNonOwnerContent = false);
 
 /// <summary>
 /// Builds the reviewer transcript of one day (spec §2.7): content-free signal lines first, then one line per owner or
@@ -34,29 +35,32 @@ public static class ReviewTranscript
         ArgumentNullException.ThrowIfNull(signals);
         ArgumentNullException.ThrowIfNull(zone);
 
-        var lines = new List<(string Text, string Ref)>();
-        lines.AddRange(signals.OrderBy(s => s.Ts).Select(s => (SignalLine(s, zone), s.Id)));
-        lines.AddRange(messages.Select(m => (MessageLine(m, zone), MemorySources.Message(m.Id))));
+        var lines = new List<(string Text, string Ref, bool NonOwner)>();
+        lines.AddRange(signals.OrderBy(s => s.Ts).Select(s => (SignalLine(s, zone), s.Id, false)));
+        lines.AddRange(messages.Select(m => (MessageLine(m, zone), MemorySources.Message(m.Id), !string.Equals(m.Role, "user", StringComparison.Ordinal))));
 
         var chunks = new List<ReviewChunk>();
         var builder = new StringBuilder();
         var refs = new List<string>();
-        foreach (var (text, reference) in lines)
+        var nonOwner = false;
+        foreach (var (text, reference, isNonOwner) in lines)
         {
             if (builder.Length > 0 && builder.Length + text.Length + 1 > MaxChunkChars)
             {
-                chunks.Add(new ReviewChunk(chunks.Count, builder.ToString(), refs));
+                chunks.Add(new ReviewChunk(chunks.Count, builder.ToString(), refs, nonOwner));
                 builder.Clear();
                 refs = [];
+                nonOwner = false;
             }
 
             builder.Append(text).Append('\n');
             refs.Add(reference);
+            nonOwner |= isNonOwner;
         }
 
         if (builder.Length > 0)
         {
-            chunks.Add(new ReviewChunk(chunks.Count, builder.ToString(), refs));
+            chunks.Add(new ReviewChunk(chunks.Count, builder.ToString(), refs, nonOwner));
         }
 
         return chunks;

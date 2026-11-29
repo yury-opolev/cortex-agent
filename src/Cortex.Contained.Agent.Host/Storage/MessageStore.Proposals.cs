@@ -14,7 +14,7 @@ namespace Cortex.Contained.Agent.Host.Storage;
 public sealed partial class MessageStore : IRuleProposalStore
 {
     private const string ProposalColumns = "Id, RunId, Target, OpsJson, Rationale, EvidenceRefsJson, Risk, FlagsJson, BaseHash, TextHash, OpHashesJson, State, CreatedAt, DecidedAt, DecidedBy";
-    private const string LessonColumns = "Id, RunId, TargetDate, Kind, Target, Lesson, RefsJson, CreatedAt, ConsumedAt";
+    private const string LessonColumns = "Id, RunId, TargetDate, Kind, Target, Lesson, RefsJson, CreatedAt, ConsumedAt, External";
 
     /// <summary>A reference (<c>r.value</c> of <c>json_each</c>) whose message or event no longer exists.</summary>
     private const string VanishedRefSql = """
@@ -150,7 +150,8 @@ public sealed partial class MessageStore : IRuleProposalStore
             {
                 foreach (var lesson in lessons)
                 {
-                    await using var cmd = this.WriterCommand(transaction, $"INSERT INTO RuleLessons ({LessonColumns}) VALUES (@id, @run, @date, @kind, @target, @lesson, @refs, @created, NULL);");
+                    await using var cmd = this.WriterCommand(transaction, $"INSERT INTO RuleLessons ({LessonColumns}) VALUES (@id, @run, @date, @kind, @target, @lesson, @refs, @created, NULL, @external);");
+                    cmd.Parameters.AddWithValue("@external", lesson.External ? 1 : 0);
                     cmd.Parameters.AddWithValue("@id", lesson.Id);
                     cmd.Parameters.AddWithValue("@run", lesson.RunId);
                     cmd.Parameters.AddWithValue("@date", lesson.TargetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -188,6 +189,7 @@ public sealed partial class MessageStore : IRuleProposalStore
                 Refs = JsonSerializer.Deserialize<List<string>>(reader.GetString(6), ProposalJson) ?? [],
                 CreatedAt = SqliteDateTimeText.Parse(reader.GetString(7)),
                 ConsumedAt = reader.IsDBNull(8) ? null : SqliteDateTimeText.Parse(reader.GetString(8)),
+                External = reader.GetInt32(9) != 0,
             });
         }
 
@@ -256,6 +258,14 @@ public sealed partial class MessageStore : IRuleProposalStore
             CREATE INDEX IF NOT EXISTS ix_rule_lessons_open ON RuleLessons (ConsumedAt, CreatedAt);
             """;
         cmd.ExecuteNonQuery();
+
+        // Lessons stored before the column existed cannot be vouched for: default them to external.
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('RuleLessons') WHERE name = 'External';";
+        if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+        {
+            cmd.CommandText = "ALTER TABLE RuleLessons ADD COLUMN External INTEGER NOT NULL DEFAULT 1;";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     /// <summary>Inside the purge transaction: forget proposal/lesson text that cites erased messages or events.</summary>

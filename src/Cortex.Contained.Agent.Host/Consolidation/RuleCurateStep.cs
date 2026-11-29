@@ -4,22 +4,26 @@ using Cortex.Contained.Agent.Host.Memory;
 
 namespace Cortex.Contained.Agent.Host.Consolidation;
 
-/// <summary>Content-free position of the curate step: ops used tonight and the next target index.</summary>
-internal readonly record struct CurateCursor(int OpsUsed, int NextTarget)
+/// <summary>
+/// Content-free position of the curate step: the run it belongs to, the ops used in that run and the key of the next
+/// target. A key (not an index) because consumed targets drop out of the rebuilt list.
+/// </summary>
+internal readonly record struct CurateCursor(long RunId, int OpsUsed, string? NextTarget)
 {
-    /// <summary>Parses <c>opsUsed|nextTarget</c>; anything else starts over.</summary>
+    /// <summary>Parses <c>runId|opsUsed|nextTarget</c>; anything else starts over.</summary>
     public static CurateCursor Parse(string? text)
     {
-        var parts = text?.Split('|');
-        return parts is { Length: 2 }
-            && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var used)
-            && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var next)
-            ? new CurateCursor(used, next)
-            : new CurateCursor(0, 0);
+        var parts = text?.Split('|', 3);
+        return parts is { Length: 3 }
+            && long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var run)
+            && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var used)
+            && parts[2].Length > 0
+            ? new CurateCursor(run, used, parts[2])
+            : new CurateCursor(0, 0, null);
     }
 
-    /// <summary><c>opsUsed|nextTarget</c>.</summary>
-    public static string Encode(int opsUsed, int nextTarget) => string.Create(CultureInfo.InvariantCulture, $"{opsUsed}|{nextTarget}");
+    /// <summary><c>runId|opsUsed|nextTarget</c>.</summary>
+    public static string Encode(long runId, int opsUsed, string nextTarget) => string.Create(CultureInfo.InvariantCulture, $"{runId}|{opsUsed}|{nextTarget}");
 }
 
 /// <summary>
@@ -102,9 +106,10 @@ public sealed partial class RuleCurateStep : IConsolidationStep
             .ThenBy(g => g.Key, StringComparer.Ordinal)
             .ToList();
         var cursor = CurateCursor.Parse(context.Cursor);
-        var opsUsed = cursor.OpsUsed;
+        var opsUsed = cursor.RunId == context.RunId ? cursor.OpsUsed : 0;
+        var firstIndex = cursor.NextTarget is { } resumeKey ? groups.FindIndex(g => CompareTargets(g.Key, resumeKey) >= 0) : 0;
 
-        for (var index = cursor.NextTarget; index < groups.Count; index++)
+        for (var index = Math.Max(firstIndex, 0); index < groups.Count; index++)
         {
             var target = groups[index].Key;
             var groupLessons = groups[index].ToList();
@@ -132,7 +137,7 @@ public sealed partial class RuleCurateStep : IConsolidationStep
                 cancellationToken).ConfigureAwait(false);
             if (result.ShouldStop)
             {
-                return StepResult.Stopped(result.StopStatus, CurateCursor.Encode(opsUsed, index), counts.Snapshot());
+                return StepResult.Stopped(result.StopStatus, CurateCursor.Encode(context.RunId, opsUsed, target), counts.Snapshot());
             }
 
             if (!result.IsOk)
@@ -172,6 +177,14 @@ public sealed partial class RuleCurateStep : IConsolidationStep
         return StepResult.Done(counts.Snapshot());
     }
 
+    private static int CompareTargets(string left, string right)
+    {
+        var byGroup = GroupOf(left).CompareTo(GroupOf(right));
+        return byGroup != 0 ? byGroup : string.CompareOrdinal(left, right);
+    }
+
+    private static int GroupOf(string target) => string.Equals(target, RuleTargets.SelfNotes, StringComparison.Ordinal) ? 0 : 1;
+
     private async Task<RuleProposal> ProposeAsync(
         StepContext context,
         string target,
@@ -183,9 +196,9 @@ public sealed partial class RuleCurateStep : IConsolidationStep
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var refs = lessons.SelectMany(l => l.Refs).Distinct(StringComparer.Ordinal).Take(MemorySources.MaxSources).ToList();
+        var refs = lessons.SelectMany(l => l.Refs).Distinct(StringComparer.Ordinal).ToList();
         var origins = await this.trust.ClassifyAsync(refs, cancellationToken).ConfigureAwait(false);
-        var risk = ProposalRiskClassifier.Classify(target, file, accepted, origins, options.FundamentalHeadingList());
+        var risk = ProposalRiskClassifier.Classify(target, file, accepted, origins, options.FundamentalHeadingList(), lessons.Any(l => l.External));
         var opHashes = accepted.Select(RuleText.OpHash).ToList();
         var proposal = new RuleProposal
         {

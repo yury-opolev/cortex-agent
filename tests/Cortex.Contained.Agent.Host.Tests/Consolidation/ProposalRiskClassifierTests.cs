@@ -65,4 +65,29 @@ public sealed class ProposalRiskClassifierTests
     {
         Assert.Equal(external, Classify(RuleTargets.SelfNotes, Add("- Prefer 24-hour times"), [RefOrigin.Owner, origin]).Factors.External);
     }
+
+    [Theory]
+    [InlineData(RefOrigin.System)]
+    [InlineData(RefOrigin.Unknown)]
+    public void NoOwnerMessageRef_IsHigh(RefOrigin origin)
+    {
+        var risk = Classify(RuleTargets.SelfNotes, Add("- Prefer 24-hour times"), [origin]);
+
+        Assert.True(risk.Factors.External);
+        Assert.True(risk.IsHigh);
+    }
+
+    [Fact]
+    public void NoEvidenceAtAll_IsHigh()
+    {
+        Assert.True(Classify(RuleTargets.SelfNotes, Add("- Prefer 24-hour times"), []).IsHigh);
+    }
+
+    [Fact]
+    public void LessonsFromMixedContent_AreHigh_EvenWithOwnerRefs()
+    {
+        var risk = ProposalRiskClassifier.Classify(RuleTargets.SelfNotes, Notes, [Add("- Prefer 24-hour times")], OwnerOnly, Fundamental, lessonsExternal: true);
+
+        Assert.True(risk.Factors.External);
+    }
 }

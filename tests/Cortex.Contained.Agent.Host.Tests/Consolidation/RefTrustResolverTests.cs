@@ -24,6 +24,9 @@ public sealed class RefTrustResolverTests
         this.Event("ev_file", EventTypes.ToolResult, "file_read");
         this.Event("ev_clock", EventTypes.ToolResult, "date_time");
         this.Event("ev_outcome", EventTypes.ReplyOutcome, null);
+        this.Event("ev_applied", EventTypes.RuleApplied, null);
+        this.Event("ev_invalidated", EventTypes.MemoryInvalidated, null);
+        this.Event("ev_notify", EventTypes.NotifySuppressed, null);
     }
 
     private void Event(string id, string type, string? tool)
@@ -41,7 +44,15 @@ public sealed class RefTrustResolverTests
             CancellationToken.None);
 
         Assert.Equal(
-            [RefOrigin.Owner, RefOrigin.Agent, RefOrigin.Unknown, RefOrigin.External, RefOrigin.External, RefOrigin.External, RefOrigin.System, RefOrigin.System, RefOrigin.Unknown, RefOrigin.Unknown],
+            [RefOrigin.Owner, RefOrigin.Agent, RefOrigin.Unknown, RefOrigin.External, RefOrigin.External, RefOrigin.External, RefOrigin.System, RefOrigin.Unknown, RefOrigin.Unknown, RefOrigin.Unknown],
             origins);
+    }
+
+    [Fact]
+    public async Task SignalEvents_AreNotTrustBearing()
+    {
+        var origins = await new RefTrustResolver(this.messages, this.events).ClassifyAsync(["ev_applied", "ev_invalidated", "ev_notify"], CancellationToken.None);
+
+        Assert.All(origins, origin => Assert.Equal(RefOrigin.Unknown, origin));
     }
 }

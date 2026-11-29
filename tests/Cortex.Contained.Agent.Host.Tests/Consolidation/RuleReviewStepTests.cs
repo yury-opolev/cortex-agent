@@ -94,6 +94,28 @@ public sealed class RuleReviewStepTests : IDisposable
     }
 
     [Fact]
+    public async Task ChunkWithAssistantMessage_MarksTheLessonExternal()
+    {
+        using var activity = new FakeActivity();
+
+        await this.Step().RunAsync(Context(activity), CancellationToken.None);
+
+        Assert.True(Assert.Single(this.lessons).External);
+    }
+
+    [Fact]
+    public async Task ChunkWithOnlyOwnerMessages_LeavesTheLessonOwnerSourced()
+    {
+        using var activity = new FakeActivity();
+        this.messages.ListConversationMessagesAsync(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new List<MessageRecord> { ReviewTranscriptTests.Message(11, "user", "No, the meeting is at 10, not 9", 9) });
+
+        await this.Step().RunAsync(Context(activity), CancellationToken.None);
+
+        Assert.False(Assert.Single(this.lessons).External);
+    }
+
+    [Fact]
     public async Task MissedDays_AreAllReviewed_UpToThree()
     {
         using var activity = new FakeActivity();

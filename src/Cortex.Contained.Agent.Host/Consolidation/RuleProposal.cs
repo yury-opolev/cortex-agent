@@ -117,6 +117,9 @@ public sealed record RuleLesson
     /// <summary>Evidence references (at least one).</summary>
     public IReadOnlyList<string> Refs { get; init; } = [];
 
+    /// <summary>The reviewed chunk held non-owner content (assistant text may echo tool or web content), so the lesson is not owner-sourced.</summary>
+    public bool External { get; init; }
+
     /// <summary>When extracted.</summary>
     public required DateTimeOffset CreatedAt { get; init; }
 

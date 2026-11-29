@@ -15,7 +15,7 @@ public interface IRefTrust
 /// <summary>
 /// <see cref="IRefTrust"/> over stored messages (role/category, metadata only) and events (type and tool name). Tools
 /// that read outside content (<c>mcp__*</c>, <c>file_read</c>, <c>grep</c>, <c>run_command</c>,
-/// <c>coding_session_history</c>, <c>event_get</c>) are external; anything unresolvable is unknown (fail closed).
+/// <c>coding_session_history</c>, <c>event_get</c>) are external; anything unresolvable is unknown (fail closed). Signal events (reply outcomes, notifications, invalidations, applied rules) are not trust-bearing and also resolve as unknown.
 /// </summary>
 public sealed class RefTrustResolver : IRefTrust
 {
@@ -92,7 +92,7 @@ public sealed class RefTrustResolver : IRefTrust
         {
             EventTypes.MessageReceived => RefOrigin.Owner,
             EventTypes.MessageSent => RefOrigin.Agent,
-            _ => RefOrigin.System,
+            _ => RefOrigin.Unknown,
         };
     }
 }

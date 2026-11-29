@@ -16,13 +16,14 @@ public sealed class RuleCurateStepTests : IAsyncDisposable
     private readonly List<EventDraft> drafts = [];
     private readonly ConsolidationOptions options = new();
     private RefOrigin origin = RefOrigin.Owner;
+    private string? externalRef;
     private string curatorAnswer = AddTip;
 
     public RuleCurateStepTests()
     {
         this.files.Files[RuleTargets.SelfNotes] = LineOpApplierTests.Notes;
         this.trust.ClassifyAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
-            .Returns(call => (IReadOnlyList<RefOrigin>)call.Arg<IReadOnlyCollection<string>>().Select(_ => this.origin).ToList());
+            .Returns(call => (IReadOnlyList<RefOrigin>)call.Arg<IReadOnlyCollection<string>>().Select(reference => reference == this.externalRef ? RefOrigin.External : this.origin).ToList());
         this.llm.Answer((system, _) => system.StartsWith(ReviewPrompts.CuratorMarker, StringComparison.Ordinal) ? this.curatorAnswer : null);
         this.log.AppendAsync(Arg.Do<EventDraft>(this.drafts.Add), Arg.Any<CancellationToken>()).Returns("ev_1");
     }
@@ -51,8 +52,8 @@ public sealed class RuleCurateStepTests : IAsyncDisposable
             NullLogger<RuleCurateStep>.Instance);
     }
 
-    private StepContext Context(FakeActivity activity, string? cursor = null) => new(
-        7,
+    private StepContext Context(FakeActivity activity, string? cursor = null, long runId = 7) => new(
+        runId,
         new DateOnly(2026, 11, 29),
         cursor,
         LlmBudget.For(this.options),
@@ -63,11 +64,11 @@ public sealed class RuleCurateStepTests : IAsyncDisposable
     private Task SeedLessonAsync(string target = RuleTargets.SelfNotes) =>
         this.db.Store.AddLessonsAsync([RuleProposalStoreTests.Lesson(refs: ["msg:1"]) with { Target = target }], CancellationToken.None);
 
-    private async Task<StepResult> RunAsync(FakeActivity? busy = null)
+    private async Task<StepResult> RunAsync(FakeActivity? busy = null, string? cursor = null, long runId = 7)
     {
         using var activity = busy ?? new FakeActivity();
         using var applier = this.Applier();
-        return await this.Step(applier).RunAsync(this.Context(activity), CancellationToken.None);
+        return await this.Step(applier).RunAsync(this.Context(activity, cursor, runId), CancellationToken.None);
     }
 
     [Fact]
@@ -163,7 +164,70 @@ public sealed class RuleCurateStepTests : IAsyncDisposable
         var result = await this.RunAsync(new FakeActivity { Reason = BusyReason.TurnInFlight });
 
         Assert.Equal(StepStatus.Paused, result.Status);
-        Assert.Equal("0|0", result.Cursor);
+        Assert.Equal("7|0|self-notes", result.Cursor);
         Assert.Single(await this.db.Store.ListOpenLessonsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task LessonFromMixedContent_IsHigh_EvenWithOwnerRefs()
+    {
+        this.options.AutoApplyLowRisk = true;
+        await this.db.Store.AddLessonsAsync([RuleProposalStoreTests.Lesson(refs: ["msg:1"]) with { External = true }], CancellationToken.None);
+
+        await this.RunAsync();
+
+        var proposal = Assert.Single(await this.db.Store.ListProposalsAsync(RuleProposalStates.Pending, 10, CancellationToken.None));
+        Assert.True(proposal.Factors.External);
+        Assert.Equal(LineOpApplierTests.Notes, this.files.Files[RuleTargets.SelfNotes]);
+    }
+
+    [Fact]
+    public async Task EveryRef_IsClassifiedAndStored_NotJustTheFirstTwenty()
+    {
+        string[] refs = [.. Enumerable.Range(1, 25).Select(i => $"msg:{i}")];
+        this.externalRef = "msg:25";
+        await this.db.Store.AddLessonsAsync([RuleProposalStoreTests.Lesson(refs: refs)], CancellationToken.None);
+
+        await this.RunAsync();
+
+        var proposal = Assert.Single(await this.db.Store.ListProposalsAsync(RuleProposalStates.Pending, 10, CancellationToken.None));
+        Assert.Equal(25, proposal.EvidenceRefs.Count);
+        Assert.True(proposal.Factors.External);
+    }
+
+    [Fact]
+    public async Task PausedAfterOneOfThreeTargets_ResumesWithTheRemainingTwo()
+    {
+        this.files.Files[RuleTargets.Skill("alpha")] = "## Tips\n- Look outside";
+        this.files.Files[RuleTargets.Skill("beta")] = "## Tips\n- Look inside";
+        await this.SeedLessonAsync();
+        await this.SeedLessonAsync(RuleTargets.Skill("alpha"));
+        await this.SeedLessonAsync(RuleTargets.Skill("beta"));
+        using var pausing = new FakeActivity();
+        pausing.Script.Enqueue(BusyReason.None);
+        pausing.Script.Enqueue(BusyReason.TurnInFlight);
+
+        var first = await this.RunAsync(pausing);
+        var second = await this.RunAsync(cursor: first.Cursor);
+
+        Assert.Equal(StepStatus.Paused, first.Status);
+        Assert.Equal(StepStatus.Done, second.Status);
+        Assert.Equal(3, this.llm.Requests.Count);
+        Assert.Empty(await this.db.Store.ListOpenLessonsAsync(CancellationToken.None));
+        Assert.Equal(3, (await this.db.Store.ListProposalsAsync(RuleProposalStates.Pending, 10, CancellationToken.None)).Count);
+    }
+
+    [Theory]
+    [InlineData("1|0")]
+    [InlineData("6|1|self-notes")]
+    public async Task CursorFromAnEarlierNight_DoesNotChargeTheOpCap(string cursor)
+    {
+        this.options.MaxOpsPerNight = 1;
+        await this.SeedLessonAsync();
+
+        var result = await this.RunAsync(cursor: cursor);
+
+        Assert.Single(this.llm.Requests);
+        Assert.Equal(1, result.Counts["proposals"]);
     }
 }
