@@ -22,6 +22,7 @@ internal sealed partial class Outbox : IOutbox
     private readonly TimeProvider time;
     private readonly ILogger<Outbox> logger;
     private readonly DeliveryRecorder? deliveries;
+    private readonly OutboundPolicy? policy;
     private readonly PassthroughOutbox passthrough;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> channelLocks = new(StringComparer.Ordinal);
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
@@ -33,7 +34,8 @@ internal sealed partial class Outbox : IOutbox
         Func<OutboxOptions> options,
         TimeProvider time,
         ILogger<Outbox> logger,
-        DeliveryRecorder? deliveries = null)
+        DeliveryRecorder? deliveries = null,
+        OutboundPolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(messageStore);
@@ -44,6 +46,7 @@ internal sealed partial class Outbox : IOutbox
         this.time = time;
         this.logger = logger;
         this.deliveries = deliveries;
+        this.policy = policy;
         this.passthrough = new PassthroughOutbox(transport, messageStore, time, deliveries);
     }
 
@@ -58,6 +61,18 @@ internal sealed partial class Outbox : IOutbox
         }
 
         var now = this.time.GetUtcNow();
+        var existing = await this.store.GetOutboxByKeyAsync(request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            this.LogReplayed(existing.Id, request.Kind);
+            return ResultFor(existing) with
+            {
+                Replayed = true,
+                Rejection = existing.State == OutboxState.Suppressed ? $"Not sent ({existing.LastErrorClass})." : null,
+            };
+        }
+
+        var gated = request.Kind.IsPolicyGated();
         var messageId = request.MessageId ?? Guid.NewGuid().ToString("N");
         var row = new OutboxRow
         {
@@ -70,11 +85,22 @@ internal sealed partial class Outbox : IOutbox
             RunId = RunScope.Current?.RunId,
             OperationId = EventIds.NewOperationId(),
             ExtraJson = OutboxExtra.From(request, messageId).Serialize(),
+            ContentHash = gated ? OutboundContent.Hash(request.ChannelId, request.Text) : null,
+            DedupScope = gated ? request.DedupScope ?? OutboundContent.ConversationScope : null,
             State = OutboxState.Pending,
             ExpiresAt = now + opts.ExpiryFor(request.Kind, request.Hints.IsVoice),
             CreatedAt = now,
             UpdatedAt = now,
         };
+        if (gated && this.policy is not null)
+        {
+            var verdict = await this.policy.EvaluateAsync(row, cancellationToken).ConfigureAwait(false);
+            if (!verdict.Allowed)
+            {
+                return await this.SuppressAsync(row, verdict, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         var payload = new MessageRecord
         {
             UserId = "assistant",
@@ -182,6 +208,8 @@ internal sealed partial class Outbox : IOutbox
 
         if (!this.transport.IsConnected)
         {
+            // Nothing was attempted, so a half-open probe slot taken by the policy must be released.
+            this.policy?.Breaker.RecordNeutral(row.ChannelId);
             return extra.IsVoice ? await this.FailUnsentAsync(row, now).ConfigureAwait(false) : ResultFor(row);
         }
 
@@ -246,6 +274,7 @@ internal sealed partial class Outbox : IOutbox
         }
 
         await this.RecordOutcomeAsync(row, info, attempt, transition, outcome, extra).ConfigureAwait(false);
+        this.FeedBreaker(row.ChannelId, transition.To);
         this.LogDispatched(row.Id, row.Kind, row.ChannelId, transition.To, outcome.ErrorClass);
         var settled = row with
         {
@@ -300,6 +329,7 @@ internal sealed partial class Outbox : IOutbox
         }
 
         this.LogExpired(row.Id, row.Kind, row.ChannelId);
+        this.policy?.Breaker.RecordNeutral(row.ChannelId);
         return ResultFor(row with { State = OutboxState.Failed, UpdatedAt = now, LastErrorClass = SuppressReasons.Expired });
     }
 
@@ -308,7 +338,47 @@ internal sealed partial class Outbox : IOutbox
         var fail = new OutboxTransition(row.Id, OutboxState.Pending, OutboxState.Failed, now) { LastErrorClass = "not_connected", MarkMessageUndelivered = true };
         await this.store.TransitionOutboxAsync(fail, CancellationToken.None).ConfigureAwait(false);
         this.LogDispatched(row.Id, row.Kind, row.ChannelId, OutboxState.Failed, "not_connected");
+        this.policy?.Breaker.RecordNeutral(row.ChannelId);
         return ResultFor(row with { State = OutboxState.Failed, UpdatedAt = now, LastErrorClass = "not_connected" });
+    }
+
+    private async Task<OutboxResult> SuppressAsync(OutboxRow row, PolicyVerdict verdict, CancellationToken cancellationToken)
+    {
+        // Suppressed rows carry no payload: nothing was sent and nothing should appear in the chat UI.
+        var inserted = await this.store.InsertOutboxAsync(row with { State = OutboxState.Suppressed, LastErrorClass = verdict.Reason }, payload: null, cancellationToken).ConfigureAwait(false);
+        if (!inserted.Created)
+        {
+            return ResultFor(inserted.Row) with { Replayed = true };
+        }
+
+        if (this.Records(row))
+        {
+            await this.deliveries!.SuppressedAsync(new OutboxEventInfo(row.Id, row.OperationId, row.Kind.ToWire(), 0), row.ChannelId, verdict.Reason!, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        this.LogSuppressed(row.Id, row.Kind, row.ChannelId, verdict.Reason!);
+        return ResultFor(inserted.Row) with { Rejection = verdict.Message };
+    }
+
+    private void FeedBreaker(string channelId, OutboxState state)
+    {
+        if (this.policy is null)
+        {
+            return;
+        }
+
+        switch (state)
+        {
+            case OutboxState.Sent or OutboxState.Delivered:
+                this.policy.Breaker.RecordSuccess(channelId);
+                break;
+            case OutboxState.Failed or OutboxState.Ambiguous:
+                this.policy.Breaker.RecordFailure(channelId);
+                break;
+            default:
+                this.policy.Breaker.RecordNeutral(channelId);
+                break;
+        }
     }
 
     private bool Records(OutboxRow row) => this.deliveries is not null && row.Kind != OutboundKind.TaskRecord;
@@ -322,6 +392,9 @@ internal sealed partial class Outbox : IOutbox
         ErrorClass = outcome?.ErrorClass ?? row.LastErrorClass,
         Reason = outcome?.Reason,
     };
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "outbox {OutboxId} ({Kind}) to {ChannelId} suppressed: {Reason}")]
+    private partial void LogSuppressed(string outboxId, OutboundKind kind, string channelId, string reason);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "outbox {OutboxId} ({Kind}) replayed: idempotency key already used")]
     private partial void LogReplayed(string outboxId, OutboundKind kind);

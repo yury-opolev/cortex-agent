@@ -41,14 +41,19 @@ internal sealed class OutboxHarness : IAsyncDisposable
 {
     private readonly string dir = Path.Combine(Path.GetTempPath(), $"outbox-{Guid.NewGuid():N}");
 
-    public OutboxHarness(OutboxOptions? options = null)
+    public OutboxHarness(OutboxOptions? options = null, bool withPolicy = false)
     {
         this.Options = options ?? new OutboxOptions();
         this.Time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 9, 0, 0, TimeSpan.Zero));
         this.Store = new MessageStore(Path.Combine(this.dir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.Recorder = new DeliveryRecorder(this.Store, this.Time, NullLogger<DeliveryRecorder>.Instance);
-        this.Outbox = new Outbox(this.Store, this.Store, this.Transport, () => this.Options, this.Time, NullLogger<Outbox>.Instance, this.Recorder);
+        this.Policy = withPolicy
+            ? new OutboundPolicy(this.Store, new ChannelCircuitBreaker(() => this.Options.Breaker, this.Time), () => this.Options, this.Time)
+            : null;
+        this.Outbox = new Outbox(this.Store, this.Store, this.Transport, () => this.Options, this.Time, NullLogger<Outbox>.Instance, this.Recorder, this.Policy);
     }
+
+    public OutboundPolicy? Policy { get; }
 
     public OutboxOptions Options { get; set; }
 

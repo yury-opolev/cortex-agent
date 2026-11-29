@@ -252,6 +252,20 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboundTran
 builder.Services.AddSingleton(sp =>
 {
     var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.ChannelCircuitBreaker(() => outboxOptions.CurrentValue.Breaker, sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.OutboundPolicy(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.ChannelCircuitBreaker>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
     return new Cortex.Contained.Agent.Host.Outbound.Outbox(
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
         sp.GetRequiredService<MessageStore>(),
@@ -259,7 +273,8 @@ builder.Services.AddSingleton(sp =>
         () => outboxOptions.CurrentValue,
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Outbox>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundPolicy>());
 });
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
 builder.Services.AddHostedService(sp =>
