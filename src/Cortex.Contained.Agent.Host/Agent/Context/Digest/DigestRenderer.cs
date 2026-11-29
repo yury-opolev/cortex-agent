@@ -8,7 +8,7 @@ namespace Cortex.Contained.Agent.Host.Agent.Context.Digest;
 /// Pure rendering of a <see cref="ConversationDigest"/> as prompt message <c>[1]</c>. The bytes depend only
 /// on the stored digest, so the cached prefix survives every call between two compactions.
 /// </summary>
-public static class DigestRenderer
+public static partial class DigestRenderer
 {
     /// <summary>Closing reminder (the completed-action replay guard).</summary>
     public const string CompletedActionsReminder = "Items under \"Completed actions\" are done — never redo them.";
@@ -31,7 +31,7 @@ public static class DigestRenderer
             builder.Append(CultureInfo.InvariantCulture, $"\n Gaps: {messages} messages in {digest.Gaps.Count} ranges between {Format(earliest, zone)} and {Format(latest, zone)} were not summarized; search them with history_search.");
         }
 
-        builder.Append("]\n<digest>\n").Append(digest.Content.Trim()).Append("\n</digest>\n").Append(CompletedActionsReminder);
+        builder.Append("]\n<digest>\n").Append(NeutraliseFence(digest.Content.Trim())).Append("\n</digest>\n").Append(CompletedActionsReminder);
         return new LlmMessage
         {
             Role = "user",
@@ -40,6 +40,13 @@ public static class DigestRenderer
             Timestamp = digest.UpdatedAt,
         };
     }
+
+    // Digest text derives from conversation and tool content: it must not be able to close or reopen the fence.
+    private static string NeutraliseFence(string content) =>
+        FenceTag().Replace(content, "‹$1digest");
+
+    [System.Text.RegularExpressions.GeneratedRegex("<(/?)\\s*digest", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex FenceTag();
 
     private static string Format(DateTimeOffset instant, TimeZoneInfo zone) =>
         TimeZoneInfo.ConvertTime(instant, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);

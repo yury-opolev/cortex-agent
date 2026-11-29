@@ -10,7 +10,7 @@ public static class PromptText
     /// <summary>Cap on one piece of agent-authored text.</summary>
     public const int MaxAgentAuthoredTextChars = 160;
 
-    /// <summary>Returns <paramref name="text"/> flattened to one line, with <c># ` * "</c> replaced by <c>'</c> and capped.</summary>
+    /// <summary>Returns <paramref name="text"/> flattened to one line, with <c># ` * "</c> replaced by <c>'</c>, <c>&lt; &gt;</c> by <c>‹ ›</c> (so it cannot close a fence) and capped.</summary>
     public static string Sanitize(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -22,7 +22,7 @@ public static class PromptText
         var builder = new System.Text.StringBuilder(flattened.Length);
         foreach (var ch in flattened)
         {
-            builder.Append(ch is '#' or '`' or '*' or '"' ? '\'' : ch);
+            builder.Append(ch switch { '#' or '`' or '*' or '"' => '\'', '<' => '‹', '>' => '›', _ => ch });
         }
 
         var cleaned = builder.ToString().Trim();
