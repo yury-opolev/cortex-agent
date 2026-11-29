@@ -163,6 +163,18 @@ public sealed class RecentDeliveriesTests : IAsyncDisposable
         Assert.Equal(1, GroundingSpanCodec.Decode(last.Grounding)!.Ungrounded);
     }
 
+    [Fact]
+    public async Task ListUngroundedDeliveriesAsync_OnlyFirstAttemptsWithValuesNotFound()
+    {
+        await this.AppendReplyAsync("op_bad", T0, ungrounded: 1, rowId: 3);
+        await this.AppendReplyAsync("op_good", T0.AddMinutes(1), ungrounded: 0, rowId: 4);
+        await this.AttemptAsync("op_plain", T0.AddMinutes(2));
+
+        var list = await this.store.ListUngroundedDeliveriesAsync(T0.AddMinutes(-1), T0.AddHours(1), 10, CancellationToken.None);
+
+        Assert.Equal(["op_bad"], list.Select(e => e.OperationId));
+    }
+
     private Task<string> AppendReplyAsync(string op, DateTimeOffset at, int ungrounded, long rowId) =>
         this.store.AppendAsync(
             new EventDraft(EventTypes.DeliveryAttempted, AuthorKinds.Main)

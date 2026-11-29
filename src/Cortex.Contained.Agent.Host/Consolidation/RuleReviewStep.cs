@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 
@@ -41,6 +42,9 @@ public sealed partial class RuleReviewStep : IConsolidationStep
 
     internal const int MaxMessagesPerDay = 2_000;
     internal const int MaxSignalsPerDay = 200;
+
+    /// <summary>Deliveries with values not found in their run's data, reviewed per day at most.</summary>
+    internal const int MaxGroundingSignalsPerDay = 50;
 
     private static readonly string[] SignalTypes =
         [EventTypes.ReplyOutcome, EventTypes.NotifyMuteAdded, EventTypes.NotifySuppressed, EventTypes.MemoryInvalidated, EventTypes.RuleApplied];
@@ -90,6 +94,7 @@ public sealed partial class RuleReviewStep : IConsolidationStep
         {
             EventTypes.ReplyOutcome => signal.Payload["outcome"]?.GetValue<string>() is { } outcome && FailureOutcomes.Contains(outcome),
             EventTypes.NotifySuppressed => string.Equals(signal.Payload["reason"]?.GetValue<string>(), NotifyReasons.Muted, StringComparison.Ordinal),
+            EventTypes.DeliveryAttempted => GroundingSpanCodec.Decode(signal.Payload["grounding"]) is { Ungrounded: > 0 },
             _ => true,
         };
     }
@@ -117,6 +122,7 @@ public sealed partial class RuleReviewStep : IConsolidationStep
             var rangeEnd = ActiveHours.ToInstant(date.AddDays(1), TimeOnly.MinValue, zone);
             var dayMessages = await this.messages.ListConversationMessagesAsync(rangeStart, rangeEnd, MaxMessagesPerDay, cancellationToken).ConfigureAwait(false);
             var signals = (await this.events.ListByTypesAsync(SignalTypes, rangeStart, rangeEnd, MaxSignalsPerDay, cancellationToken).ConfigureAwait(false))
+                .Concat(await this.events.ListUngroundedDeliveriesAsync(rangeStart, rangeEnd, MaxGroundingSignalsPerDay, cancellationToken).ConfigureAwait(false))
                 .Where(IsRelevantSignal)
                 .ToList();
             var chunks = ReviewTranscript.Build(dayMessages, signals, zone);

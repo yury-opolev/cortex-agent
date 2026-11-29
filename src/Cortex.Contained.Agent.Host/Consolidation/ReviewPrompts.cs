@@ -30,7 +30,9 @@ public static class ReviewPrompts
             - Every lesson cites the refs it is based on; cite only ids that appear in the transcript.
             - owner_correction: the owner corrected the assistant. agent_retraction: the assistant took back something it said.
               preference: the owner said how they want something done. mute: the owner asked not to be notified about
-              something. failure: a reply or delivery failed (signal lines).
+              something. failure: a reply or delivery failed (signal lines), or a delivery_attempted signal reports
+              not_found values (concrete values sent that the sending run's tool results did not contain — unverified,
+              not necessarily wrong; a lesson may be to check or fetch the data before stating such values).
             - target is "self-notes" unless the lesson is specifically about one of these skills: {{skillList}}.
             - Do not turn complaints about made-up facts into new anti-fabrication rules; describe what went wrong instead.
             - At most 5 lessons. Return {"lessons":[]} when nothing is worth keeping.

@@ -65,6 +65,38 @@ public sealed partial class MessageStore : IEventQuery, IOwnerMessageClock, IRev
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<EventRecord>> ListUngroundedDeliveriesAsync(DateTimeOffset rangeStart, DateTimeOffset rangeEnd, int limit, CancellationToken cancellationToken)
+    {
+        var result = new List<EventRecord>();
+        if (limit <= 0)
+        {
+            return result;
+        }
+
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT Seq, Id, Ts, Type, AuthorKind, AuthorId, ChannelId, RunId, CausationId, MessageRowId, OperationId, Payload
+            FROM Events
+            WHERE Type = 'delivery_attempted' AND Ts >= @from AND Ts < @to
+              AND COALESCE(json_extract(Payload, '$.grounding.counts.ungrounded'), 0) > 0
+              AND COALESCE(json_extract(Payload, '$.attempt'), 1) = 1
+            ORDER BY Ts DESC, Seq DESC
+            LIMIT @limit;
+            """;
+        cmd.Parameters.AddWithValue("@from", SqliteDateTimeText.Format(rangeStart));
+        cmd.Parameters.AddWithValue("@to", SqliteDateTimeText.Format(rangeEnd));
+        cmd.Parameters.AddWithValue("@limit", limit);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            result.Add(HistorySourceSnapshot.ReadEvent(reader));
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
     public async Task<DateTimeOffset?> GetLastOwnerMessageAtAsync(CancellationToken cancellationToken)
     {
         await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);

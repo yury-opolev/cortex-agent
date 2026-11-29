@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Agent.Host.Storage;
 
@@ -86,6 +87,13 @@ public static class ReviewTranscript
             SignalKeys
                 .Where(key => signal.Payload[key] is not null)
                 .Select(key => key + "=" + PayloadText(signal.Payload[key]!)));
+        if (signal.Type == EventTypes.DeliveryAttempted && GroundingSpanCodec.Decode(signal.Payload["grounding"]) is { } grounding)
+        {
+            // Counts only: the values themselves are in the message lines (or erased with them).
+            var author = signal.AuthorId is null ? signal.AuthorKind : signal.AuthorKind + "/" + signal.AuthorId;
+            details = string.Create(CultureInfo.InvariantCulture, $"{details} author={author} grounded={grounding.Grounded} owner={grounding.Owner} not_found={grounding.Ungrounded}").TrimStart();
+        }
+
         var local = TimeZoneInfo.ConvertTime(signal.Ts, zone);
         return string.Create(CultureInfo.InvariantCulture, $"[{signal.Id} signal {signal.Type} {local:HH:mm}] {details}");
     }

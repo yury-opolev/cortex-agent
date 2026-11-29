@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Consolidation;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Agent.Host.Storage;
 using Microsoft.Data.Sqlite;
@@ -34,6 +35,8 @@ public sealed class RuleReviewStepTests : IDisposable
                 ReviewTranscriptTests.Message(12, "assistant", "Sorry, I fixed it.", 9, 1),
             });
         this.events.ListByTypesAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new List<EventRecord>());
+        this.events.ListUngroundedDeliveriesAsync(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(new List<EventRecord>());
         this.store.AddLessonsAsync(Arg.Do<IReadOnlyList<RuleLesson>>(this.lessons.AddRange), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
         this.llm.Answer((system, _) => system.StartsWith(ReviewPrompts.ReviewerMarker, StringComparison.Ordinal) ? this.reviewerAnswer : null);
@@ -168,6 +171,36 @@ public sealed class RuleReviewStepTests : IDisposable
     public void IsRelevantSignal_KeepsFailuresMutesAndInvalidations(string type, string key, string value, bool relevant)
     {
         var signal = new EventRecord(1, "ev_a", ConsolidationTestKit.Local(29, 9), type, AuthorKinds.System, null, null, null, null, null, null, new JsonObject { [key] = value });
+
+        Assert.Equal(relevant, RuleReviewStep.IsRelevantSignal(signal));
+    }
+
+    [Fact]
+    public async Task UngroundedDeliveries_ReachTheReviewerAsSignals()
+    {
+        using var activity = new FakeActivity();
+        var signal = new EventRecord(
+            9, "ev_sig", ConsolidationTestKit.Local(29, 7), EventTypes.DeliveryAttempted, AuthorKinds.ScheduledTask, "t_42", "discord-dm", "run_1", null, null, "op_1",
+            new JsonObject
+            {
+                ["kind"] = "proactive",
+                ["grounding"] = GroundingSpanCodec.Encode(new GroundingResult { Spans = [], TextSha = "0123456789abcdef", Grounded = 2, Ungrounded = 1 }),
+            });
+        this.events.ListUngroundedDeliveriesAsync(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new List<EventRecord> { signal });
+
+        await this.Step().RunAsync(Context(activity), CancellationToken.None);
+
+        Assert.Contains(this.llm.Requests, request => (request.Messages[^1].Content ?? string.Empty).Contains("[ev_sig signal delivery_attempted 07:00] kind=proactive author=scheduled_task/t_42 grounded=2 owner=0 not_found=1", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void IsRelevantSignal_DeliveryWithValuesNotFound(int ungrounded, bool relevant)
+    {
+        var signal = new EventRecord(1, "ev_a", ConsolidationTestKit.Local(29, 9), EventTypes.DeliveryAttempted, AuthorKinds.ScheduledTask, null, null, null, null, null, null,
+            new JsonObject { ["grounding"] = GroundingSpanCodec.Encode(new GroundingResult { Spans = [], TextSha = "0123456789abcdef", Ungrounded = ungrounded }) });
 
         Assert.Equal(relevant, RuleReviewStep.IsRelevantSignal(signal));
     }
