@@ -138,6 +138,36 @@ function tenantMemoryPage() {
             return new Date(ts).toLocaleString();
         },
 
+        // ── Sources (where a memory came from; ids and metadata only) ───────
+        sourceWho(role) {
+            if (role === "user") return "you";
+            if (role === "assistant") return "assistant";
+            return role || "";
+        },
+
+        sourceLabel(src) {
+            if (src.kind === "owner-edit") return "owner edit, " + (src.date || "");
+            if (src.kind === "event") return "tool result (" + src.ref + ")";
+            if (src.kind !== "message" && src.kind !== "inferred") return src.ref;
+            const prefix = src.kind === "inferred" ? "inferred — " : "";
+            if (src.deleted) return prefix + "message " + src.messageId + " (deleted)";
+            if (!src.channelId) return prefix + "message " + src.messageId;
+            return prefix + this.sourceWho(src.role) + ", " + prettifyChannelId(src.channelId) + ", " + this.formatDate(src.timestamp);
+        },
+
+        // The History page of the message's channel that contains it (pages of 50, newest first).
+        sourceLink(src) {
+            if ((src.kind !== "message" && src.kind !== "inferred") || src.deleted || !src.channelId) return null;
+            const offset = Math.floor((src.newerInChannel || 0) / 50) * 50;
+            return `/tenants/${encodeURIComponent(this.tenantId)}/history/${encodeURIComponent(src.channelId)}` +
+                `?offset=${offset}&highlight=${encodeURIComponent(src.messageId)}`;
+        },
+
+        openSource(src) {
+            const url = this.sourceLink(src);
+            if (url) Alpine.store("router").navigate(url);
+        },
+
         wasUpdated(m) {
             if (!m.updatedAt || !m.createdAt) return false;
             return new Date(m.updatedAt).getTime() - new Date(m.createdAt).getTime() > 1000;

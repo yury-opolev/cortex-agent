@@ -412,6 +412,9 @@ public sealed record MessageEntryDto
     public required DateTimeOffset Timestamp { get; init; }
     public string? ChannelId { get; init; }
     public MessageCategory Category { get; init; }
+
+    /// <summary>The stored row id (memory sources reference it as <c>msg:&lt;RowId&gt;</c>); 0 when unknown.</summary>
+    public long RowId { get; init; }
 }
 
 // --- Memory Management DTOs ---
@@ -425,6 +428,40 @@ public sealed record MemoryItem
     public IReadOnlyList<string> Tags { get; init; } = [];
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
+
+    /// <summary>Where the memory came from (empty = unknown). Message references carry metadata only, never text.</summary>
+    public IReadOnlyList<MemorySourceDto> Sources { get; init; } = [];
+}
+
+/// <summary>One source of a memory, resolved for display.</summary>
+public sealed record MemorySourceDto
+{
+    /// <summary>The stored reference (<c>msg:&lt;id&gt;</c>, <c>inferred:msg:&lt;id&gt;</c>, <c>owner-edit:&lt;date&gt;</c>, <c>ev_&lt;id&gt;</c>).</summary>
+    public required string Ref { get; init; }
+
+    /// <summary><c>message</c>, <c>inferred</c>, <c>owner-edit</c>, <c>event</c> or <c>unknown</c>.</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>The message row id for <c>message</c> and <c>inferred</c>.</summary>
+    public long? MessageId { get; init; }
+
+    /// <summary>Who wrote the message (<c>user</c>, <c>assistant</c>, ...) when it still exists.</summary>
+    public string? Role { get; init; }
+
+    /// <summary>The message's channel when it still exists.</summary>
+    public string? ChannelId { get; init; }
+
+    /// <summary>When the message was sent, when it still exists.</summary>
+    public DateTimeOffset? Timestamp { get; init; }
+
+    /// <summary>The owner-edit date (<c>yyyy-mm-dd</c>).</summary>
+    public string? Date { get; init; }
+
+    /// <summary>True when the referenced message no longer exists.</summary>
+    public bool Deleted { get; init; }
+
+    /// <summary>History-visible messages after this one in its channel (to open the right History page).</summary>
+    public long? NewerInChannel { get; init; }
 }
 
 /// <summary>A memory search result with similarity score.</summary>

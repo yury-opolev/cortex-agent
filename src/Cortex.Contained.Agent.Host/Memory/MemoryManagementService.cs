@@ -52,7 +52,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         // Get paginated list (metadata from chunk index 0)
         using var listCmd = this.readConnection.CreateCommand();
         listCmd.CommandText = """
-            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt
+            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt, Sources
             FROM chunks
             WHERE ChunkIndex = 0
             ORDER BY UpdatedAt DESC
@@ -70,6 +70,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
             var tags = JsonSerializer.Deserialize<List<string>>(reader.GetString(2)) ?? [];
             var createdAt = DateTimeOffset.Parse(reader.GetString(3), System.Globalization.CultureInfo.InvariantCulture);
             var updatedAt = DateTimeOffset.Parse(reader.GetString(4), System.Globalization.CultureInfo.InvariantCulture);
+            var sources = ReadSources(reader, 5);
 
             // Read content from file (decrypted when the store is encrypted)
             var contentPath = Path.Combine(this.options.MemoriesDirectory, $"{memoryId}.memory.data");
@@ -85,6 +86,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
                 Tags = tags,
                 CreatedAt = createdAt,
                 UpdatedAt = updatedAt,
+                Sources = MemorySourceDtos.Unresolved(sources),
             });
         }
 
@@ -219,6 +221,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         Tags = result.Tags,
         CreatedAt = result.CreatedAt,
         UpdatedAt = result.UpdatedAt,
+        Sources = MemorySourceDtos.Unresolved(result.Sources),
     };
 
     private async Task EnsureConnectionAsync(CancellationToken cancellationToken)

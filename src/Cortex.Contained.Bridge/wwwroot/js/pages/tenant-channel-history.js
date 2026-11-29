@@ -22,8 +22,22 @@ function tenantChannelHistoryPage() {
         get channelId() { return Alpine.store("router").channelId; },
         get prettyChannel() { return prettifyChannelId(this.channelId); },
 
+        // Deep link from a memory's source: ?offset=<page offset>&highlight=<message row id>.
+        highlightId: null,
+
         async init() {
+            const params = new URLSearchParams(window.location.search);
+            const offset = parseInt(params.get("offset") || "0", 10);
+            if (Number.isFinite(offset) && offset > 0) this.msgOffset = offset;
+            this.highlightId = params.get("highlight");
             await this.loadMessages();
+            if (this.highlightId) {
+                this.$nextTick(() => document.getElementById("msg-row-" + this.highlightId)?.scrollIntoView({ block: "center" }));
+            }
+        },
+
+        isHighlighted(msg) {
+            return this.highlightId !== null && String(msg.rowId) === this.highlightId;
         },
 
         async loadMessages() {

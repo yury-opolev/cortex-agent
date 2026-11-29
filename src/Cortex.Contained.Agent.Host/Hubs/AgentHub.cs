@@ -52,7 +52,6 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     private readonly Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun;
     private readonly MemorySourceBackfillService? memorySourceBackfill;
-    private readonly MemorySourceRenderer? memorySources;
     private readonly Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources;
     private readonly Cortex.Contained.Agent.Host.Mcp.McpToolStore mcpToolStore;
     private readonly IHttpClientFactory httpClientFactory;
@@ -98,11 +97,9 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora = null,
         Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun = null,
         MemorySourceBackfillService? memorySourceBackfill = null,
-        MemorySourceRenderer? memorySources = null,
         Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources = null)
     {
         this.memorySourceBackfill = memorySourceBackfill;
-        this.memorySources = memorySources;
         this.messageSources = messageSources;
         this.runtime = runtime;
         this.llmClient = llmClient;
@@ -470,6 +467,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                 Timestamp = m.Timestamp,
                 ChannelId = m.ChannelId,
                 Category = m.Category,
+                RowId = m.Id,
             }).ToList(),
             TotalCount = (int)totalCount,
         };
@@ -491,6 +489,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                 Timestamp = m.Timestamp,
                 ChannelId = m.ChannelId,
                 Category = m.Category,
+                RowId = m.Id,
             }).ToList(),
             TotalCount = messages.Count,
         };
@@ -693,16 +692,18 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     // --- Memory Management ---
 
     /// <inheritdoc />
-    public Task<MemoryListResult> ListMemories(int limit, int offset)
+    public async Task<MemoryListResult> ListMemories(int limit, int offset)
     {
         this.LogMemoryList(limit, offset);
-        return this.memoryService.ListAsync(limit, offset, Context.ConnectionAborted);
+        var result = await this.memoryService.ListAsync(limit, offset, Context.ConnectionAborted).ConfigureAwait(false);
+        return result with { Items = await MemorySourceDtos.ResolveAsync(result.Items, this.messageSources, Context.ConnectionAborted).ConfigureAwait(false) };
     }
 
     /// <inheritdoc />
-    public Task<MemoryItem?> GetMemory(string memoryId)
+    public async Task<MemoryItem?> GetMemory(string memoryId)
     {
-        return this.memoryService.GetAsync(memoryId, Context.ConnectionAborted);
+        var item = await this.memoryService.GetAsync(memoryId, Context.ConnectionAborted).ConfigureAwait(false);
+        return item is null ? null : (await MemorySourceDtos.ResolveAsync([item], this.messageSources, Context.ConnectionAborted).ConfigureAwait(false))[0];
     }
 
     /// <inheritdoc />
@@ -743,7 +744,11 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
             }
         }
 
-        return new MemoryListResult { Items = items, TotalCount = items.Count };
+        return new MemoryListResult
+        {
+            Items = await MemorySourceDtos.ResolveAsync(items, this.messageSources, Context.ConnectionAborted).ConfigureAwait(false),
+            TotalCount = items.Count,
+        };
     }
 
     /// <inheritdoc />

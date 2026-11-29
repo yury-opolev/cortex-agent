@@ -1008,7 +1008,7 @@
                 </div>
                 <div class="d-flex flex-column gap-2">
                     <template x-for="(msg, msgIndex) in messages" :key="msgIndex">
-                        <div class="d-flex gap-2" :class="{ 'opacity-50': isSystemMessage(msg), 'opacity-75': isProactiveMessage(msg) }">
+                        <div class="d-flex gap-2" :id="'msg-row-' + msg.rowId" :class="{ 'opacity-50': isSystemMessage(msg), 'opacity-75': isProactiveMessage(msg), 'border border-warning rounded p-1': isHighlighted(msg) }">
                             <span class="badge rounded-pill align-self-start mt-1" :class="roleBadge(msg.role)">
                                 <i class="bi" :class="roleIcon(msg.role)"></i>
                             </span>
@@ -1166,6 +1166,22 @@
                                 <template x-if="wasUpdated(m)">
                                     <small class="text-body-secondary fst-italic"
                                            x-text="'(updated ' + formatDateTime(m.updatedAt) + ')'"></small>
+                                </template>
+                            </div>
+                            <div class="mt-1 small text-body-secondary">
+                                <span>Source: </span>
+                                <template x-if="!m.sources || m.sources.length === 0">
+                                    <span>unknown</span>
+                                </template>
+                                <template x-for="(src, srcIndex) in (m.sources || [])" :key="srcIndex">
+                                    <span class="me-2">
+                                        <template x-if="sourceLink(src)">
+                                            <a href="#" @click.prevent="openSource(src)" x-text="sourceLabel(src)" title="Open in History"></a>
+                                        </template>
+                                        <template x-if="!sourceLink(src)">
+                                            <span x-text="sourceLabel(src)"></span>
+                                        </template>
+                                    </span>
                                 </template>
                             </div>
                         </div>
