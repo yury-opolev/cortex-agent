@@ -45,6 +45,21 @@ public static class EventTypes
     /// <summary>The single outcome of a directed owner message (content-free; spec B4).</summary>
     public const string ReplyOutcome = "reply_outcome";
 
+    /// <summary>A governed notification was queued for a digest (content-free).</summary>
+    public const string NotifyQueued = "notify_queued";
+
+    /// <summary>A governed notification was dropped: muted or expired (content-free).</summary>
+    public const string NotifySuppressed = "notify_suppressed";
+
+    /// <summary>Queued notifications were delivered in one digest (content-free; item ids only).</summary>
+    public const string NotifyDigested = "notify_digested";
+
+    /// <summary>The owner added a mute rule (no keywords or labels).</summary>
+    public const string NotifyMuteAdded = "notify_mute_added";
+
+    /// <summary>A mute rule was removed.</summary>
+    public const string NotifyMuteRemoved = "notify_mute_removed";
+
     /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
     public const string DigestUpdated = "digest_updated";
 
