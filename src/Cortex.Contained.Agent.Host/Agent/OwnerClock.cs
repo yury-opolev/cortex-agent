@@ -63,6 +63,9 @@ public sealed class OwnerClock
     /// <summary>The owner's time zone.</summary>
     public TimeZoneInfo Zone { get; }
 
+    /// <summary>The zone as the owner reads it (IANA id when known), e.g. <c>Europe/Paris</c>.</summary>
+    public string ZoneLabel => this.ZoneName();
+
     /// <summary>Whether user messages are stamped (and the system prompt explains it) at all.</summary>
     public bool StampEnabled { get; }
 
