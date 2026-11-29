@@ -61,6 +61,7 @@ public static class ToolPayloadPolicy
         "mcp_action_status", "mcp_action_cancel",
         "start_voice_enrollment", "decline_voice_enrollment", "cancel_voice_enrollment",
         "request_voice_reenrollment", "confirm_voice_reenrollment", "forget_voice_enrollment",
+        "notify_mute", "notify_unmute", "notify_mutes_list",
     ], StringComparer.Ordinal);
 
     /// <summary>The class of <paramref name="toolName"/> (exact, case-sensitive match; unknown names are metadata-only).</summary>

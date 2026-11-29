@@ -577,6 +577,16 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesReadTool(selfNotesStore));
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesWriteTool(selfNotesStore));
 builder.Services.AddSingleton<IAgentTool>(new NoReplyTool());
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyMuteTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyRefResolver>(),
+    taskId => sp.GetRequiredService<SchedulerService>().GetTask(taskId)?.Description,
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyUnmuteTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>()));
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyMutesListTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
 
 // --- Voice speaker identification (Agent.Host side) ---
 // The voiceprint SQLite store always exists (so the hub can answer GET

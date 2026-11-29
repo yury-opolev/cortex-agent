@@ -78,6 +78,8 @@ public sealed partial class SubagentRunner : IDisposable
             "schedule_task",   // subagent should not create scheduled tasks
             "session_timer",   // timers fire back into the parent conversation, not a subagent
             "no_reply",        // a subagent has no owner to answer
+            "notify_mute",     // owner preferences are set by the owner, never by a worker
+            "notify_unmute",
         ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Default context window when model provider is not available.</summary>

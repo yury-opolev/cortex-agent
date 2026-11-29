@@ -289,7 +289,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             ownerClock,
             stateSnapshots,
             this.digests,
-            replyRuleNote: () => this.replyRuleOptions?.CurrentValue.Enabled == true);
+            replyRuleNote: () => this.replyRuleOptions?.CurrentValue.Enabled == true,
+            notifyNote: () => this.notificationsGoverned?.Invoke() == true);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,

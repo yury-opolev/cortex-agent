@@ -47,6 +47,10 @@ public static class NotifyMessages
         return UrgentPrefix(settings) + "sent as a normal notification.";
     }
 
+    /// <summary>Static system-prompt line (cache-stable), appended while governance is on.</summary>
+    public const string SystemPromptNote =
+        "\n\nWhen the owner says not to notify them about something, call `notify_mute` for the delivery they mean; do not write it into self-notes.";
+
     private static string UrgentPrefix(NotifySettings settings) =>
         string.Create(CultureInfo.InvariantCulture, $"Urgent quota ({settings.UrgentPerDay}/day) used; ");
 }

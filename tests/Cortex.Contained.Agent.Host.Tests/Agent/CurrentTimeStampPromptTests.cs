@@ -21,7 +21,7 @@ public sealed class CurrentTimeStampPromptTests
     private OwnerClock NewClock(bool enabled = true) =>
         new(this.time, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"), enabled);
 
-    private static PromptAssembler NewAssembler(OwnerClock? clock)
+    private static PromptAssembler NewAssembler(OwnerClock? clock, Func<bool>? notifyNote = null)
     {
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.ContextWindow.Returns(128_000);
@@ -34,7 +34,20 @@ public sealed class CurrentTimeStampPromptTests
             modelProvider,
             imageAging,
             NullLogger<PromptAssembler>.Instance,
-            ownerClock: clock);
+            ownerClock: clock,
+            notifyNote: notifyNote);
+    }
+
+    [Fact]
+    public async Task BuildPrompt_NotificationsGoverned_AddsTheStaticMuteLine()
+    {
+        using var session = new AgentSession("conv");
+
+        var on = (await NewAssembler(null, notifyNote: () => true).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+        var off = (await NewAssembler(null).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+
+        Assert.Contains(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMessages.SystemPromptNote, on, StringComparison.Ordinal);
+        Assert.DoesNotContain("notify_mute", off, StringComparison.Ordinal);
     }
 
     private static string?[] Contents(IEnumerable<LlmMessage> messages) => [.. messages.Select(m => m.Content)];
