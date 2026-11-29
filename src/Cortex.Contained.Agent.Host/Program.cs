@@ -1355,6 +1355,16 @@ builder.Services.AddSingleton<IStateProjection>(sp => new DeliveriesProjection(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
     sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<IStateProjection>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new ReplyGroundingProjection(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+        sp.GetRequiredService<IStorageState>());
+});
 builder.Services.AddSingleton<IStateProjection>(sp => new NotificationsProjection(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader>(),
     sp.GetRequiredService<IStorageState>()));

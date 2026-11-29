@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace Cortex.Contained.Agent.Host.Events;
 
 /// <summary>
@@ -29,4 +31,15 @@ public interface IEventLog
     /// excluding ordinary replies of the main agent (<c>via=reply</c> by <c>main</c>), which are already in history.
     /// </summary>
     Task<IReadOnlyList<RecentDelivery>> ListRecentDeliveriesAsync(DateTimeOffset since, int limit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The newest labelled reply (<c>delivery_attempted</c> with <c>via=reply</c> and a <c>grounding</c> payload) on
+    /// <paramref name="channelId"/> at or after <paramref name="since"/>, or null.
+    /// </summary>
+    Task<LastReplyGrounding?> GetLastReplyGroundingAsync(string channelId, DateTimeOffset since, CancellationToken cancellationToken);
 }
+
+/// <summary>The grounding labels of a reply and the payload row they resolve against.</summary>
+/// <param name="Grounding">The <c>delivery_attempted.grounding</c> payload.</param>
+/// <param name="MessageRowId">The reply's <c>Messages</c> row, when recorded.</param>
+public sealed record LastReplyGrounding(JsonObject Grounding, long? MessageRowId);

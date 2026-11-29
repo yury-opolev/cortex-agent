@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Storage;
@@ -148,4 +149,33 @@ public sealed class RecentDeliveriesTests : IAsyncDisposable
         Assert.Null(list[0].Grounding);
         Assert.Equal(new DeliveryGroundingCounts(3, 1, 1, Partial: false), list[1].Grounding);
     }
+
+    [Fact]
+    public async Task GetLastReplyGroundingAsync_ReturnsTheNewestLabelledReply()
+    {
+        await this.AttemptAsync("op_plain", T0, via: "reply", authorKind: AuthorKinds.Main, authorId: null);
+        await this.AppendReplyAsync("op_old", T0.AddMinutes(1), ungrounded: 2, rowId: 3);
+        await this.AppendReplyAsync("op_new", T0.AddMinutes(2), ungrounded: 1, rowId: 4);
+
+        var last = await this.store.GetLastReplyGroundingAsync("discord-dm", T0.AddMinutes(-1), CancellationToken.None);
+
+        Assert.Equal(4, last!.MessageRowId);
+        Assert.Equal(1, GroundingSpanCodec.Decode(last.Grounding)!.Ungrounded);
+    }
+
+    private Task<string> AppendReplyAsync(string op, DateTimeOffset at, int ungrounded, long rowId) =>
+        this.store.AppendAsync(
+            new EventDraft(EventTypes.DeliveryAttempted, AuthorKinds.Main)
+            {
+                ChannelId = "discord-dm",
+                OperationId = op,
+                Ts = at,
+                Payload = new JsonObject
+                {
+                    ["via"] = "reply",
+                    ["messageRowId"] = rowId,
+                    ["grounding"] = GroundingSpanCodec.Encode(new GroundingResult { Spans = [], TextSha = "0123456789abcdef", Grounded = 1, Ungrounded = ungrounded }),
+                },
+            },
+            CancellationToken.None);
 }

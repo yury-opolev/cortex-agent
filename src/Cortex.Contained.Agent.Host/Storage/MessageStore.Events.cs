@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.History;
 using Microsoft.Data.Sqlite;
@@ -120,6 +121,32 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
         }
 
         return result;
+    }
+
+    /// <inheritdoc />
+    public async Task<LastReplyGrounding?> GetLastReplyGroundingAsync(string channelId, DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT json_extract(Payload, '$.grounding'), json_extract(Payload, '$.messageRowId')
+            FROM Events
+            WHERE ChannelId = @channel AND Ts >= @since AND Type = 'delivery_attempted'
+              AND json_extract(Payload, '$.via') = 'reply' AND json_extract(Payload, '$.grounding') IS NOT NULL
+            ORDER BY Seq DESC
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@channel", channelId);
+        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(since));
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            || JsonNode.Parse(reader.GetString(0)) is not JsonObject grounding)
+        {
+            return null;
+        }
+
+        return new LastReplyGrounding(grounding, reader.IsDBNull(1) ? null : reader.GetInt64(1));
     }
 
     /// <inheritdoc />
