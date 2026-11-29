@@ -6,10 +6,11 @@ namespace Cortex.Contained.Agent.Host.Consolidation;
 /// <summary>One maintenance window [<see cref="Start"/>, <see cref="End"/>).</summary>
 /// <param name="Start">First instant of the window.</param>
 /// <param name="End">First instant after the window.</param>
-public sealed record NightWindow(DateTimeOffset Start, DateTimeOffset End)
+/// <param name="Target">The reviewed day when it is fixed (manual runs); otherwise derived from <see cref="End"/>.</param>
+public sealed record NightWindow(DateTimeOffset Start, DateTimeOffset End, DateOnly? Target = null)
 {
-    /// <summary>The day the window reviews: the owner-local date of <see cref="End"/> minus one day.</summary>
-    public DateOnly TargetDate(TimeZoneInfo zone) => NightlyTaskScheduler.OwnerToday(this.End, zone).AddDays(-1);
+    /// <summary>The day the window reviews: the fixed target, else the owner-local date of <see cref="End"/> minus one day.</summary>
+    public DateOnly TargetDate(TimeZoneInfo zone) => this.Target ?? NightlyTaskScheduler.OwnerToday(this.End, zone).AddDays(-1);
 
     /// <summary>True when <paramref name="instant"/> is inside the window.</summary>
     public bool Contains(DateTimeOffset instant) => instant >= this.Start && instant < this.End;
@@ -69,4 +70,14 @@ public static class NightlyWindow
 
     /// <summary>A manual run's window: [<paramref name="now"/>, now + <see cref="ManualRunLength"/>).</summary>
     public static NightWindow Manual(DateTimeOffset now) => new(now, now + ManualRunLength);
+
+    /// <summary>
+    /// A manual run's window reviewing the owner-local day before today, so a run late in the evening (whose window
+    /// ends after midnight) never takes over the coming night's run.
+    /// </summary>
+    public static NightWindow Manual(DateTimeOffset now, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(zone);
+        return new NightWindow(now, now + ManualRunLength, NightlyTaskScheduler.OwnerToday(now, zone).AddDays(-1));
+    }
 }

@@ -71,6 +71,20 @@ public sealed class NightlyWindowTests
         Assert.Equal(new DateTimeOffset(2026, 3, 29, 3, 0, 0, TimeSpan.FromHours(2)), next.Start);
     }
 
+    [Theory]
+    [InlineData(22, 0)]
+    [InlineData(23, 30)]
+    [InlineData(14, 0)]
+    [InlineData(3, 0)]
+    public void ManualRun_AlwaysReviewsYesterday_EvenWhenItsWindowCrossesMidnight(int hour, int minute)
+    {
+        var now = ConsolidationTestKit.Local(30, hour, minute);
+
+        var window = NightlyWindow.Manual(now, Paris);
+
+        Assert.Equal(new DateOnly(2026, 11, 29), window.TargetDate(Paris));
+    }
+
     [Fact]
     public void Manual_LastsTwoAndAHalfHoursFromNow()
     {

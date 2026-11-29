@@ -85,7 +85,7 @@ public sealed partial class NightlyConsolidationService : BackgroundService
                 if (await this.manual.WaitAsync(sleep, stoppingToken).ConfigureAwait(false))
                 {
                     this.LogManualRun();
-                    await this.RunSafelyAsync(NightlyWindow.Manual(this.time.GetUtcNow()), stoppingToken).ConfigureAwait(false);
+                    await this.RunSafelyAsync(NightlyWindow.Manual(this.time.GetUtcNow(), this.clock.Zone), stoppingToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
