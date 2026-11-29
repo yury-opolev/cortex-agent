@@ -1,5 +1,9 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Contracts.Llm;
+using MemoryMcp.Core.Models;
+using MemoryMcp.Core.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Memory;
 
@@ -50,4 +54,40 @@ public sealed class ExtractionSourceLabelsTests
 
     private static ExtractionEntry Entry(string role, string content, string? sourceRef) =>
         new() { Role = role, Content = content, Timestamp = DateTimeOffset.UnixEpoch, SourceRef = sourceRef };
+}
+
+public sealed class MemoryExtractionSourcesTests
+{
+    [Theory]
+    [InlineData("""[{"content":"Invented cat Pixel is three","sources":["m3"]}]""", new[] { "msg:13" })]
+    [InlineData("""[{"content":"Invented cat Pixel is three","sources":"m1"}]""", new[] { "msg:11" })]
+    [InlineData("""[{"content":"Invented cat Pixel is three"}]""", new[] { "msg:11", "msg:13" })]
+    public async Task ProcessBatch_FactLabels_ReachTheStoredMemory(string extractionJson, string[] expected)
+    {
+        var llm = Substitute.For<ILlmClient>();
+        llm.CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new LlmCompletionResult { Success = true, Content = extractionJson });
+        var memories = Substitute.For<IMemoryService>();
+        memories.FindSimilarAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<CancellationToken>()).Returns(new List<SearchResult>());
+        memories.IngestAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
+            .Returns(new IngestResult { Success = true, MemoryId = "new-id" });
+        using var consolidation = new MemoryConsolidationService(llm, memories, NullLogger<MemoryConsolidationService>.Instance);
+        using var extraction = new MemoryExtractionService(llm, Substitute.For<IEmbeddingService>(), consolidation, NullLogger<MemoryExtractionService>.Instance);
+        await extraction.StartAsync(CancellationToken.None);
+
+        extraction.EnqueueBatch(
+            [
+                new ExtractionEntry { Role = "user", Content = "I adopted an invented cat called Pixel.", Timestamp = DateTimeOffset.UnixEpoch, SourceRef = "msg:11" },
+                new ExtractionEntry { Role = "assistant", Content = "Lovely.", Timestamp = DateTimeOffset.UnixEpoch, SourceRef = "msg:12" },
+                new ExtractionEntry { Role = "user", Content = "She is three.", Timestamp = DateTimeOffset.UnixEpoch, SourceRef = "msg:13" },
+            ],
+            "model",
+            "conv");
+        await extraction.WaitForIdleAsync(TimeSpan.FromSeconds(10));
+        await extraction.StopAsync(CancellationToken.None);
+
+        await memories.Received(1).IngestAsync(
+            "Invented cat Pixel is three", Arg.Any<string?>(), Arg.Any<List<string>?>(), true,
+            Arg.Is<IReadOnlyList<string>?>(s => s!.SequenceEqual(expected)), Arg.Any<CancellationToken>());
+    }
 }

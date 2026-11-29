@@ -185,7 +185,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
         {
             // No similar memories and no batch context — just ADD
             var ingestResult = await this.memoryService.IngestAsync(
-                fact.Content, fact.Title, fact.Tags, force: true, cancellationToken).ConfigureAwait(false);
+                fact.Content, fact.Title, fact.Tags, force: true, fact.Sources, cancellationToken).ConfigureAwait(false);
             this.LogMemoryAdded(conversationId, ingestResult.MemoryId!, fact.Content.Length);
             batchMemories?.Add(new BatchMemoryEntry(ingestResult.MemoryId!, fact.Title, fact.Content));
             return new ConsolidationResult
@@ -219,7 +219,8 @@ public sealed partial class MemoryConsolidationService : IDisposable
               Merge the information into a single comprehensive memory. Always prefer this when there is ANY
               topical overlap, even if the details differ. Provide the memory ID and the merged content that
               combines all details from both old and new.
-            - NOOP: The new fact is already fully covered by an existing memory. Do nothing.
+            - NOOP: The new fact is already fully covered by an existing memory. Do nothing, but provide the
+              ID of the memory that covers it.
             - DELETE: The new fact directly contradicts an existing memory, making it obsolete. Provide the
               memory ID to delete. The new fact will then be added separately.
             - ADD: The new fact is about a completely different topic, person, or entity than ALL existing
@@ -236,7 +237,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
               and trends must be preserved — they are not duplicates, they are a valuable record.
 
             Respond with exactly one JSON object and nothing else — no commentary, no explanation, no markdown:
-            {"action": "UPDATE|NOOP|DELETE|ADD", "memoryId": "id-if-UPDATE-or-DELETE", "mergedContent": "combined-content-if-UPDATE", "reason": "brief explanation"}
+            {"action": "UPDATE|NOOP|DELETE|ADD", "memoryId": "id-if-UPDATE-DELETE-or-NOOP", "mergedContent": "combined-content-if-UPDATE", "reason": "brief explanation"}
             """;
 
         var userPrompt = string.Create(CultureInfo.InvariantCulture, $"""
@@ -269,7 +270,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
             this.LogLlmCallFailed("consolidation", result.ErrorMessage ?? "empty response");
             // Fallback: just ADD to avoid losing the fact (this is a connectivity issue, not a duplicate risk)
             var fallbackResult = await this.memoryService.IngestAsync(
-                fact.Content, fact.Title, fact.Tags, force: true, cancellationToken).ConfigureAwait(false);
+                fact.Content, fact.Title, fact.Tags, force: true, fact.Sources, cancellationToken).ConfigureAwait(false);
             this.LogMemoryAdded(conversationId, fallbackResult.MemoryId!, fact.Content.Length);
             batchMemories?.Add(new BatchMemoryEntry(fallbackResult.MemoryId!, fact.Title, fact.Content));
             return new ConsolidationResult
@@ -285,6 +286,42 @@ public sealed partial class MemoryConsolidationService : IDisposable
     }
 
     // ── Decision execution ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Adds <paramref name="added"/> to memory <paramref name="memoryId"/>'s sources (union, at most
+    /// <see cref="MemorySources.MaxSources"/>, oldest dropped). Does not touch content or <c>UpdatedAt</c>.
+    /// Returns true when the list changed.
+    /// </summary>
+    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyList<string> added, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(added);
+        var merged = await this.UnionSourcesAsync(memoryId, added, cancellationToken).ConfigureAwait(false);
+        if (merged is null)
+        {
+            return false;
+        }
+
+        await this.memoryService.UpdateAsync(memoryId, null, null, null, merged, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>The union of the memory's sources and <paramref name="added"/>, or null when it would not change.</summary>
+    private async Task<IReadOnlyList<string>?> UnionSourcesAsync(string memoryId, IReadOnlyList<string> added, CancellationToken cancellationToken)
+    {
+        if (added.Count == 0)
+        {
+            return null;
+        }
+
+        var existing = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var merged = MemorySources.Merge(existing.Sources, added);
+        return merged.SequenceEqual(existing.Sources, StringComparer.Ordinal) ? null : merged;
+    }
 
     /// <summary>
     /// Parses and executes the LLM's consolidation decision.
@@ -331,7 +368,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
                 case "ADD":
                 {
                     var addResult = await this.memoryService.IngestAsync(
-                        fact.Content, fact.Title, fact.Tags, force: true, cancellationToken).ConfigureAwait(false);
+                        fact.Content, fact.Title, fact.Tags, force: true, fact.Sources, cancellationToken).ConfigureAwait(false);
                     this.LogMemoryAdded(conversationId, addResult.MemoryId!, fact.Content.Length);
                     batchMemories?.Add(new BatchMemoryEntry(addResult.MemoryId!, fact.Title, fact.Content));
                     return new ConsolidationResult
@@ -348,8 +385,9 @@ public sealed partial class MemoryConsolidationService : IDisposable
                     var content = !string.IsNullOrWhiteSpace(decision.MergedContent)
                         ? decision.MergedContent
                         : fact.Content;
+                    var mergedSources = await this.UnionSourcesAsync(decision.MemoryId, fact.Sources, cancellationToken).ConfigureAwait(false);
                     await this.memoryService.UpdateAsync(
-                        decision.MemoryId, content, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        decision.MemoryId, content, null, null, mergedSources, cancellationToken).ConfigureAwait(false);
                     this.LogMemoryUpdated(conversationId, decision.MemoryId, content.Length);
 
                     // Update the batch entry if it exists, so subsequent facts see the merged content
@@ -385,7 +423,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
 
                     // After deleting the contradicted memory, ADD the new fact
                     var replaceResult = await this.memoryService.IngestAsync(
-                        fact.Content, fact.Title, fact.Tags, force: true, cancellationToken).ConfigureAwait(false);
+                        fact.Content, fact.Title, fact.Tags, force: true, fact.Sources, cancellationToken).ConfigureAwait(false);
                     this.LogMemoryAdded(conversationId, replaceResult.MemoryId!, fact.Content.Length);
                     batchMemories?.Add(new BatchMemoryEntry(replaceResult.MemoryId!, fact.Title, fact.Content));
                     return new ConsolidationResult
@@ -399,6 +437,12 @@ public sealed partial class MemoryConsolidationService : IDisposable
 
                 case "NOOP":
                 {
+                    // The existing memory was confirmed again: it gains the new fact's sources.
+                    if (!string.IsNullOrEmpty(decision.MemoryId))
+                    {
+                        await this.AddSourcesAsync(decision.MemoryId, fact.Sources, cancellationToken).ConfigureAwait(false);
+                    }
+
                     this.LogMemoryNoop(conversationId, "already exists");
                     return new ConsolidationResult
                     {

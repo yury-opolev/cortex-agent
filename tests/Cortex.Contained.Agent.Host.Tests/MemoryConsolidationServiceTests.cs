@@ -34,7 +34,7 @@ public class MemoryConsolidationServiceTests : IDisposable
     {
         _memoryService.IngestAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(),
-            Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
             .Returns(new IngestResult { Success = true, MemoryId = returnId });
     }
 
@@ -97,7 +97,7 @@ public class MemoryConsolidationServiceTests : IDisposable
 
         await _memoryService.Received(1).IngestAsync(
             "User likes cats", "Pets", Arg.Any<List<string>?>(),
-            true, Arg.Any<CancellationToken>());
+            true, Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public class MemoryConsolidationServiceTests : IDisposable
         SetupLlmResponse("""{"action":"UPDATE","memoryId":"existing-1","mergedContent":"User likes blue and green","reason":"merged preferences"}""");
         _memoryService.UpdateAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(),
-            Arg.Any<List<string>?>(), Arg.Any<CancellationToken>())
+            Arg.Any<List<string>?>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
             .Returns(new MemoryResult { MemoryId = "existing-1", Content = "User likes blue and green" });
 
         var result = await _sut.ConsolidateAsync(
@@ -154,7 +154,7 @@ public class MemoryConsolidationServiceTests : IDisposable
 
         await _memoryService.Received(1).UpdateAsync(
             "existing-1", "User likes blue and green",
-            Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public class MemoryConsolidationServiceTests : IDisposable
         SetupLlmResponse("""{"action":"UPDATE","memoryId":"batch-1","mergedContent":"Merged content","reason":"merged"}""");
         _memoryService.UpdateAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(),
-            Arg.Any<List<string>?>(), Arg.Any<CancellationToken>())
+            Arg.Any<List<string>?>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
             .Returns(new MemoryResult { MemoryId = "batch-1", Content = "Merged content" });
 
         await _sut.ConsolidateAsync(
@@ -199,7 +199,7 @@ public class MemoryConsolidationServiceTests : IDisposable
 
         await _memoryService.DidNotReceive().IngestAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(),
-            Arg.Any<bool>(), Arg.Any<CancellationToken>());
+            Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>());
     }
 
     // ── LLM decides DELETE ─────────────────────────────────────────────
@@ -222,7 +222,7 @@ public class MemoryConsolidationServiceTests : IDisposable
         await _memoryService.Received(1).DeleteAsync("old-1", Arg.Any<CancellationToken>());
         await _memoryService.Received(1).IngestAsync(
             "User moved to Lisbon", Arg.Any<string?>(), Arg.Any<List<string>?>(),
-            true, Arg.Any<CancellationToken>());
+            true, Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>());
     }
 
     // ── LLM failure / malformed response ───────────────────────────────
@@ -357,6 +357,7 @@ public class MemoryConsolidationServiceTests : IDisposable
         await _memoryService.Received(1).IngestAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(),
             true, // force must be true
+            Arg.Any<IReadOnlyList<string>?>(),
             Arg.Any<CancellationToken>());
     }
 
