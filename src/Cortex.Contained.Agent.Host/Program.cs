@@ -946,6 +946,27 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         "maintenance_runs_purged",
         (_, _) => Task.FromResult(maintenance.PurgeOldRuns()));
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IReviewSource>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(_ => new Cortex.Contained.Agent.Host.Consolidation.RuleTargetFiles(
+    selfNotesStore,
+    new Cortex.Contained.Agent.Host.Consolidation.SkillFileWriter(Path.Combine(sandboxRoot, "skills")),
+    skillRegistry));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRefTrust>(sp => new Cortex.Contained.Agent.Host.Consolidation.RefTrustResolver(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp => new Cortex.Contained.Agent.Host.Consolidation.ProposalExpiryHook(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.HooksStep(
     sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.HooksStep>>()));
@@ -991,6 +1012,26 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.DigestRefreshStep>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleReviewStep(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IReviewSource>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventQuery>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleReviewStep>>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleCurateStep(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRefTrust>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleCurateStep>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner(
     sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
