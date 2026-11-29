@@ -1,0 +1,96 @@
+using Cortex.Contained.Agent.Host.Outbound;
+
+namespace Cortex.Contained.Agent.Host.Agent;
+
+/// <summary>
+/// Reply bookkeeping of one turn (spec Part B): whether the owner is owed an outcome, and what the turn has done
+/// about it. Shared through <see cref="Tools.ToolExecutionContext.Reply"/>; mutated only on the turn's lane (tool calls
+/// run sequentially).
+/// </summary>
+public sealed class ReplyObligation
+{
+    private readonly List<string> merged = [];
+    private int outcomeClaimed;
+
+    /// <summary>Creates the obligation of one turn.</summary>
+    /// <param name="directed">The turn answers a directed owner message.</param>
+    /// <param name="enforced">The reply rule is enabled.</param>
+    /// <param name="userMessageRowId">Stored row of the directed message (causation of <c>reply_outcome</c>); 0 when none.</param>
+    public ReplyObligation(bool directed, bool enforced, long userMessageRowId = 0)
+    {
+        this.Directed = directed;
+        this.Required = directed && enforced;
+        this.UserMessageRowId = userMessageRowId;
+    }
+
+    /// <summary>The turn answers a directed owner message.</summary>
+    public bool Directed { get; }
+
+    /// <summary>Directed and the reply rule is on: nudge, fallback and outcome recording apply.</summary>
+    public bool Required { get; }
+
+    /// <summary>Stored row of the directed message; 0 when none.</summary>
+    public long UserMessageRowId { get; }
+
+    /// <summary><c>no_reply</c> was called.</summary>
+    public bool NoReplyRequested { get; private set; }
+
+    /// <summary>The <c>no_reply</c> reason (enum value only, never the note).</summary>
+    public string? NoReplyReason { get; private set; }
+
+    /// <summary>Text accompanied <c>no_reply</c> and was delivered instead.</summary>
+    public bool NoReplyOverridden { get; private set; }
+
+    /// <summary>A pre-tool segment reached (or may have reached) the owner.</summary>
+    public bool SegmentDelivered { get; private set; }
+
+    /// <summary>The nudge was used.</summary>
+    public bool Nudged { get; private set; }
+
+    /// <summary>Assistant text that was never delivered (nudge-round text that came with skipped tool calls).</summary>
+    public string? UndeliveredText { get; private set; }
+
+    /// <summary>The turn's reply send, once made.</summary>
+    public OutboxResult? Reply { get; private set; }
+
+    /// <summary>LLM calls made by the turn.</summary>
+    public int Rounds { get; private set; }
+
+    /// <summary>Correlation ids of directed messages merged into this turn mid-flight.</summary>
+    public IReadOnlyList<string> MergedCorrelationIds => this.merged;
+
+    /// <summary>Records a <c>no_reply</c> call.</summary>
+    /// <param name="reason">The enum reason.</param>
+    public void RequestNoReply(string reason)
+    {
+        this.NoReplyRequested = true;
+        this.NoReplyReason = reason;
+    }
+
+    /// <summary>Text won over <c>no_reply</c>.</summary>
+    public void MarkNoReplyOverridden() => this.NoReplyOverridden = true;
+
+    /// <summary>A segment reached the owner.</summary>
+    public void MarkSegmentDelivered() => this.SegmentDelivered = true;
+
+    /// <summary>The nudge was spent.</summary>
+    public void MarkNudged() => this.Nudged = true;
+
+    /// <summary>Keeps undelivered assistant text for the fallback.</summary>
+    /// <param name="text">The text.</param>
+    public void RecordUndeliveredText(string text) => this.UndeliveredText = text;
+
+    /// <summary>Records the reply send.</summary>
+    /// <param name="result">The send result.</param>
+    public void MarkReplied(OutboxResult result) => this.Reply = result;
+
+    /// <summary>Counts one LLM call.</summary>
+    public void CountRound() => this.Rounds++;
+
+    /// <summary>A directed message was merged into this turn.</summary>
+    /// <param name="correlationId">The merged message's correlation id.</param>
+    public void AddMerged(string correlationId) => this.merged.Add(correlationId);
+
+    /// <summary>True exactly once: the caller records the turn's outcome.</summary>
+    public bool TryClaimOutcome() => Interlocked.Exchange(ref this.outcomeClaimed, 1) == 0;
+}

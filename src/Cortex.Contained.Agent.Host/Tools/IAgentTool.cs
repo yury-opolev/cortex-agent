@@ -63,6 +63,9 @@ public sealed record ToolExecutionContext
     /// <c>AppendOrGlueAssistantMessage</c>.
     /// </summary>
     public IProactiveMessageCollector ProactiveMessages { get; init; } = new ProactiveMessageCollector();
+
+    /// <summary>The turn's reply obligation; shared by every call of the turn (a fresh, non-directed one by default).</summary>
+    public Agent.ReplyObligation Reply { get; init; } = new(directed: false, enforced: false);
 }
 
 /// <summary>
