@@ -14,6 +14,9 @@ Every stored message, tool call, tool result and send gets a content-free event 
 | `tool_call` / `tool_result` | every tool execution | metadata always; args ≤ 500 / digest ≤ 1,000 chars only for allowlisted tools in a conversation |
 | `delivery_attempted` / `_acknowledged` / `_unknown` | `send_message`, transfer greeting, direct replies | channel, via, evidence IDs, state |
 | `history_purged` | every purge (tombstone, kept) | scope, counts, purge generation |
+| `digest_updated` | every conversation-digest write (same transaction) | conversation, version, chars, SHA-256, coverage, message count, gap count, source — never the text |
+
+A purge also deletes every conversation digest of the scope whose coverage overlaps the purged range.
 
 Every event carries its run (`RunId`, author kind and ID): main turn, scheduled task, timer or
 subagent. A delivery links to the run's tool results (delivery → run → call → result).

@@ -194,7 +194,7 @@ Set `Agent:CurrentTimeStamp:Enabled: false` to turn off both the stamps and the 
 
 ## Context compiler
 
-Every main-agent call is assembled in cache-friendly order: a byte-stable system prompt, the verbatim history, then a per-call user-role `<state_snapshot>` as the last item (deliveries with provenance, scheduled tasks, subagents, plans, clock). The tail is never stored in history, and on Anthropic a third cache breakpoint closes the history before it. `{{active_tasks}}`/`{{active_plans}}` no longer render in the system prompt. See [context-compiler.md](context-compiler.md).
+Every main-agent call is assembled in cache-friendly order: a byte-stable system prompt, the conversation digest of the evicted past (`ConversationDigests` in `messages.db`, rendered as message `[1]`, changed only by a compaction), the verbatim recent window, then a per-call user-role `<state_snapshot>` as the last item (deliveries with provenance, scheduled tasks, subagents, plans, clock). The tail is never stored in history, and on Anthropic a third cache breakpoint closes the history before it. `{{active_tasks}}`/`{{active_plans}}` no longer render in the system prompt. At 65% of the context window, compaction no longer replaces the whole history with a fresh summary: it evicts the oldest turns into the digest with one incremental LLM merge, keeps the recent turns verbatim, and writes the digest before it rewrites history. See [context-compiler.md](context-compiler.md).
 
 ## Memory system
 

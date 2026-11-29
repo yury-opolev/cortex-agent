@@ -11,7 +11,7 @@ Every main-agent LLM call (`PromptAssembler.BuildPromptAsync`, once per tool rou
 [n+1] user  : per-turn state tail (MessageType.StateTail), never stored in history                                   changes every call
 ```
 
-Slot `[1]` is part of the rolling digest, which is not implemented yet; until then the history is summarised by the existing compaction.
+Slot `[1]` is the rolling digest (see below); it exists once the first compaction has evicted turns.
 
 ## State tail
 
@@ -69,3 +69,29 @@ Built once per tool round by `StateSnapshotBuilder` from `IStateProjection`s (de
 ## Observability
 
 Counts only, never text (source-generated `[LoggerMessage]`): `StateSnapshotBuilt` (sections, chars, omitted sections, failed projections, ms) and `StateProjectionFailed` (projection, error type). The acceptance metric is a non-zero `cacheRead` on the second consecutive turn of an unchanged conversation on Anthropic, visible in the `[tokens]` log line.
+
+## Rolling digest
+
+The 65% compaction no longer replaces the whole history with a freshly written summary. Each conversation has one `ConversationDigest` that is merged incrementally from the turns that leave the recent window.
+
+- **Model:** `Version` (+1 per write), `Content` (markdown), coverage (`CoversFromTs`, `CoversThroughTs`, `FirstEvidenceId`, `LastEvidenceId`, cumulative `MessageCount`), `Gaps` (`{from,to,count,reason}`), `Source` (`merge`, `migration`, `fallback`). Fixed headings, in order: **Instructions and preferences**, **Decisions and discoveries**, **Completed actions** (past tense, owner-local date, `ev_…` where present), **Open items**, **References**. There is no "Goal / Most recent exchange / Next step": the recent window stays verbatim, so they were redundant and caused the completed-action replay bugs.
+- **Storage:** table `ConversationDigests` in `messages.db` (`MessageStore.Digests.cs`), so it inherits SQLCipher encryption at rest, the single writer, key-wait semantics and backups. Writes are optimistic (`UPDATE … WHERE Version = expected`); a conflict aborts that compaction and the next trigger retries. Every write also appends a content-free `digest_updated` event (version, chars, SHA-256, coverage, source). `ChannelId` is stored so a purge can match by channel.
+- **Rendering (`DigestRenderer`, pure):** a user-role `CompactionSummary` message at index 1, inserted after `PrepareMessagesAsync` (never trimmed; its tokens are reserved):
+  ```
+  [Conversation digest — maintained by the system; covers <from> → <through> (owner time), <N> earlier messages.
+   Detail is retrievable with history_search/history_read (since/until) and event_get(ev_…).<gaps line if any>]
+  <digest> …sections… </digest>
+  Items under "Completed actions" are done — never redo them.
+  ```
+  The bytes change only when the digest version changes. The digest is read by primary key on every build (no cache), so a purge or reset is seen at once.
+- **Compaction flow** (`CompactionOrchestrator`, unchanged trigger sites and 0.65 threshold; the extraction buffer is flushed first):
+  1. **Split** (`EvictionSplitter`): keep the last `PreserveRecentTurns` turns, dropping the oldest while over `PreserveBudgetRatio × window`; the latest turn (including an in-flight tool round) is always kept. Fewer than 4 evictable messages: nothing happens.
+  2. **Merge** (`DigestMerger`): one LLM call with the default model (`<previous_digest>` + `<segment>` transcript, tool results cut at 500 chars and prefixed with their `ev_…`). A segment over `window × 1.5` chars drops whole oldest messages and records a `segment_truncated` gap.
+  3. **Validate:** non-empty, all five headings, at most `1.5 × MaxDigestChars`.
+  4. **Commit:** store the digest first, then rewrite history to the recent window, so a crash in between duplicates context and never loses it. Messages appended while the merge ran are kept.
+  5. **Fallback** (LLM error, timeout of 2 min, invalid output): keep the previous digest text, add a `merge_failed` gap, store with source `fallback` and still evict.
+  - Emergency compaction strips media first and only runs this flow when stripping is not enough; it always shrinks the prompt (the fallback evicts). Caller cancellation changes nothing.
+- **Lifecycle:** idle compaction is unchanged. `SeedHistoryAsync` drops seeded messages at or before `CoversThroughTs`, then compacts if the filtered seed has at least 20 messages. Transfer and revert leave the target digest alone (the seeded handoff is a normal history message that is merged when evicted). `/reset`, reset-all and the recall reset delete the affected digests. A history purge deletes, in its transaction, every digest of the scope whose coverage overlaps the purged range (privacy over continuity; the next compaction rebuilds from the recent window).
+- **Migration:** `DigestMigration` runs once (`Meta.DigestMigrationV1`) in the background after each session restore, waits for the storage key, and imports a legacy leading `CompactionSummary` as version 1 (source `migration`, unwrapped from the old continuation envelope) and removes it from history. The next merge rewrites it into the five-section shape.
+- **Configuration:** `Agent:ConversationCompaction:MaxDigestChars` (default 8000; a merge result above 1.5× is rejected), next to the existing `PreserveRecentTurns` and `PreserveBudgetRatio`. There is no kill switch: rollback is Self-Update auto-rollback.
+- **Logs (counts only):** `DigestMerged`, `DigestFallback`, `DigestMigrated`, `DigestDeleted` (`reset`, `recall_reset`, `reset_all`, `purge`).

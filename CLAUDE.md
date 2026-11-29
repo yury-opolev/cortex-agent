@@ -82,12 +82,12 @@ Two-process system communicating over SignalR:
 
 1. After each response: user+assistant messages appended to extraction buffer on `AgentSession`
 2. Buffer accumulates throughout the conversation — no extraction while context is active
-3. On compaction (65% context window, idle, manual, emergency): buffer flushed → `MemoryExtractionService` → LLM extracts facts → `MemoryConsolidationService` decides ADD/UPDATE/DELETE/NOOP
+3. On compaction (65% context window, idle, manual, emergency, seeded): buffer flushed → `MemoryExtractionService` → LLM extracts facts → `MemoryConsolidationService` decides ADD/UPDATE/DELETE/NOOP
 4. All memory writes serialized through consolidation lock (shared by extraction, ingest tool, compaction)
 
 ### Conversation compaction
 
-`AgentRuntime.CompactConversationAsync` replaces history with an LLM summary when context reaches 65% of window. Triggered at 5 sites: idle compaction, regular (tool loop), emergency (context overflow), manual `/compact`, seeded history. Extraction buffer is always flushed before compaction so pending messages are extracted to long-term memory before the history is summarized.
+`CompactionOrchestrator.CompactConversationAsync` evicts the turns older than the recent window (`PreserveRecentTurns`, budget `PreserveBudgetRatio`) into the conversation's rolling digest (`ConversationDigests` in `messages.db`, one LLM merge per compaction, store-then-mutate, fallback keeps the old text and records a gap) when context reaches 65% of the window. The digest is rendered as prompt message [1]; the per-call state tail is the last message. Triggered at 5 sites: idle, regular (tool loop), emergency (context overflow), manual `/compact`, seeded history. The extraction buffer is always flushed first. See docs/context-compiler.md.
 
 ### Cross-channel session transfer
 
