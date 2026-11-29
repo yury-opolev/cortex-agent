@@ -100,6 +100,29 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task SendAsync_Concurrent_NeverExceedsTheHourlyBudget()
+    {
+        // A slow inner outbox widens the count-then-insert window the decorator must close.
+        var slow = Substitute.For<IOutbox>();
+        slow.SendAsync(Arg.Any<OutboundRequest>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            await Task.Delay(30);
+            return await this.h.Outbox.SendAsync(call.Arg<OutboundRequest>(), call.Arg<CancellationToken>());
+        });
+        var governed = new GovernedOutbox(slow, this.h.Store, this.h.Store, () => this.settings, () => true, this.h.Time, NotifyTestKit.Paris, this.urgentTasks.Contains, NullLogger<GovernedOutbox>.Instance);
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(async i =>
+        {
+            using var run = TaskRun();
+            return await governed.SendAsync(OutboxHarness.Proactive($"c{i}", $"update {i}"), CancellationToken.None);
+        }));
+
+        Assert.Equal(4, results.Count(r => r.Governance is null));
+        Assert.Equal(8, results.Count(r => r.Governance == "queued"));
+        Assert.Equal(4, this.h.Transport.Sent.Count);
+    }
+
+    [Fact]
     public async Task SendAsync_FailedRows_DoNotCountTowardTheBudget()
     {
         this.h.Transport.Default = new TransportOutcome(TransportResult.Rejected) { ErrorClass = "rejected" };

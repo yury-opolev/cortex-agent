@@ -10,7 +10,7 @@ namespace Cortex.Contained.Agent.Host.Outbound.Governance;
 /// unchanged (plus the urgent flag); a queued send writes a <c>NotifyQueue</c> row and a <c>Deferred</c> message and
 /// never an <c>Outbox</c> row; a suppressed send writes nothing but an event. Budgets are counted from outbox rows.
 /// </summary>
-public sealed partial class GovernedOutbox : IOutbox
+public sealed partial class GovernedOutbox : IOutbox, IDisposable
 {
     /// <summary><see cref="OutboxResult.Governance"/> of a queued send.</summary>
     internal const string QueuedOutcome = "queued";
@@ -26,6 +26,7 @@ public sealed partial class GovernedOutbox : IOutbox
     private readonly ILogger<GovernedOutbox> logger;
     private readonly NotifyEventRecorder? events;
     private readonly IMuteRuleStore? mutes;
+    private readonly SemaphoreSlim gate = new(1, 1);
     private readonly NotifyMetrics? metrics;
 
     /// <summary>Creates the decorator over <paramref name="inner"/> (the durable outbox).</summary>
@@ -69,6 +70,24 @@ public sealed partial class GovernedOutbox : IOutbox
             return await this.inner.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
+        // One decision at a time: the budget is counted from outbox rows, so the count, the decision and the insert
+        // (or queue record) must not interleave with another send's.
+        await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await this.GovernAsync(request, current, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            this.gate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => this.gate.Dispose();
+
+    private async Task<OutboxResult> GovernAsync(OutboundRequest request, NotifySettings current, CancellationToken cancellationToken)
+    {
         var now = this.time.GetUtcNow();
         if (await this.queue.GetNotificationByKeyAsync(request.IdempotencyKey, cancellationToken).ConfigureAwait(false) is { } existing)
         {
