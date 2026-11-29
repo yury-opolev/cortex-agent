@@ -108,4 +108,42 @@ public sealed partial class ConsolidationEventRecorder
 
     private static JsonArray RefArray(IEnumerable<string> references) =>
         new([.. references.Take(MemorySources.MaxSources).Select(r => (JsonNode?)JsonValue.Create(r))]);
+
+    /// <summary><c>rule_proposed{proposalId, target, opCount, risk, flags}</c> (never the ops or rationale).</summary>
+    public Task ProposedAsync(RuleProposal proposal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        var payload = new JsonObject
+        {
+            ["proposalId"] = proposal.Id,
+            ["target"] = proposal.Target,
+            ["opCount"] = proposal.Ops.Count,
+            ["risk"] = proposal.Risk,
+            ["flags"] = new JsonObject
+            {
+                ["skill"] = proposal.Factors.Skill,
+                ["edit"] = proposal.Factors.Edit,
+                ["modal"] = proposal.Factors.Modal,
+                ["fundamental"] = proposal.Factors.Fundamental,
+                ["external"] = proposal.Factors.External,
+            },
+        };
+        return this.AppendAsync(EventTypes.RuleProposed, proposal.RunId, payload, cancellationToken);
+    }
+
+    /// <summary><c>rule_proposal_decided{proposalId, decision, by}</c>; by = owner, auto, expiry or stale.</summary>
+    public Task DecidedAsync(string proposalId, string decision, string decidedBy, CancellationToken cancellationToken) =>
+        this.AppendAsync(
+            EventTypes.RuleProposalDecided,
+            null,
+            new JsonObject { ["proposalId"] = proposalId, ["decision"] = decision, ["by"] = decidedBy },
+            cancellationToken);
+
+    /// <summary><c>rule_applied{proposalId, target, auto}</c>.</summary>
+    public Task AppliedAsync(string proposalId, string target, bool auto, CancellationToken cancellationToken) =>
+        this.AppendAsync(
+            EventTypes.RuleApplied,
+            null,
+            new JsonObject { ["proposalId"] = proposalId, ["target"] = target, ["auto"] = auto },
+            cancellationToken);
 }
