@@ -18,4 +18,7 @@ internal static class GroundingTestKit
         var values = ValueExtractor.Extract(text, Context).Values;
         return Assert.Single(values);
     }
+
+    public static IReadOnlyList<EvidenceValue> Evidence(string body) =>
+        JsonEvidenceExtractor.Extract(body, Context, maxValues: 500, maxChars: 1_048_576);
 }
