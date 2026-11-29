@@ -155,3 +155,29 @@ internal sealed class ScriptedLlm : ILlmClient
         yield break;
     }
 }
+
+/// <summary>Self-notes and skills in memory; writes only to existing targets (like the real files).</summary>
+internal sealed class InMemoryRuleTargetFiles : IRuleTargetFiles
+{
+    public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+
+    public List<string> Writes { get; } = [];
+
+    public string? Read(string target) => this.Files.GetValueOrDefault(target);
+
+    public bool Write(string target, string content)
+    {
+        if (!this.Files.ContainsKey(target))
+        {
+            return false;
+        }
+
+        this.Files[target] = content;
+        this.Writes.Add(target);
+        return true;
+    }
+
+    public IReadOnlyList<string> ListSkills() =>
+        [.. this.Files.Keys.Where(k => k.StartsWith(RuleTargets.SkillPrefix, StringComparison.Ordinal)).Select(k => k[RuleTargets.SkillPrefix.Length..])];
+}
+
