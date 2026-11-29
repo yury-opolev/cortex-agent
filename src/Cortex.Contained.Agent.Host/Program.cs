@@ -1,6 +1,7 @@
 using System.Globalization;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Autonomy;
+using Cortex.Contained.Agent.Host.Agent.Context;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Hubs;
 using Cortex.Contained.Agent.Host.Llm;
@@ -929,6 +930,28 @@ builder.Services.AddSingleton<IPostConfigureOptions<ConversationCompactionConfig
 builder.Services.AddSingleton<IOptionsChangeTokenSource<ConversationCompactionConfig>,
     Cortex.Contained.Agent.Host.Memory.MemorySettingsChangeTokenSource<ConversationCompactionConfig>>();
 
+// --- Context compiler part A: per-call state tail (docs/context-compiler.md) ---
+builder.Services.Configure<StateSnapshotConfig>(builder.Configuration.GetSection("Agent:StateSnapshot"));
+builder.Services.AddSingleton<IStateProjection>(_ => new ClockProjection());
+builder.Services.AddSingleton<IStateProjection>(sp => new DeliveriesProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new ScheduledTasksProjection(
+    sp.GetRequiredService<SchedulerService>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new SubagentsProjection(
+    sp.GetRequiredService<SubagentSessionStore>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new PlansProjection(
+    sp.GetRequiredService<TodoStoreResolver>().PersistentStore,
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton(sp => new StateSnapshotBuilder(
+    sp.GetServices<IStateProjection>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<StateSnapshotBuilder>>()));
+
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(
         sp.GetRequiredService<AgentSessionStore>(),
@@ -966,7 +989,8 @@ builder.Services.AddSingleton(sp =>
         deliveries: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>(),
         deliveryReports: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryReportBuilder>(),
         historyTools: sp.GetRequiredService<Cortex.Contained.Agent.Host.History.HistoryToolsSwitch>(),
-        ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>()));
+        ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+        stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes

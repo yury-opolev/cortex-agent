@@ -198,7 +198,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.DeliveryRecorder? deliveries = null,
         Events.DeliveryReportBuilder? deliveryReports = null,
         History.HistoryToolsSwitch? historyTools = null,
-        OwnerClock? ownerClock = null)
+        OwnerClock? ownerClock = null,
+        Context.StateSnapshotBuilder? stateSnapshots = null)
     {
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
@@ -262,7 +263,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             imageDescriber,
             systemPromptStore,
             historyTools,
-            ownerClock);
+            ownerClock,
+            stateSnapshots);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
