@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Hubs;
@@ -150,5 +151,36 @@ public sealed class DeliveryRecorderTests : IAsyncDisposable
         var suppressed = Assert.Single(await this.store.ListOperationAsync("op_3", CancellationToken.None));
         Assert.Equal(EventTypes.DeliverySuppressed, suppressed.Type);
         Assert.Equal(["kind", "outboxId", "reason"], suppressed.Payload.Select(p => p.Key).Order());
+    }
+
+    [Fact]
+    public async Task OutboxAttempt_WithGrounding_StoresSpansAndTheMessageRow()
+    {
+        var grounding = GroundingSpanCodec.Encode(new GroundingResult
+        {
+            Spans = [new GroundingSpan(10, 5, GroundingValueKind.Duration, GroundingStatus.Grounded, "ev_1")],
+            TextSha = "0123456789abcdef",
+            Grounded = 1,
+        });
+        var info = new OutboxEventInfo("ob_g", "op_g", "proactive", 1);
+
+        await this.recorder.AttemptAsync(info, "discord-dm", "proactive", grounding, messageRowId: 42, CancellationToken.None);
+
+        var attempted = Assert.Single(await this.store.ListOperationAsync("op_g", CancellationToken.None));
+        Assert.Equal(42, (long?)attempted.Payload["messageRowId"]);
+        var stored = GroundingSpanCodec.Decode(attempted.Payload["grounding"]);
+        Assert.Equal(new GroundingSpan(10, 5, GroundingValueKind.Duration, GroundingStatus.Grounded, "ev_1"), Assert.Single(stored!.Spans));
+    }
+
+    [Fact]
+    public async Task OutboxAttempt_WithoutGrounding_StoresNeitherGroundingNorRow()
+    {
+        var info = new OutboxEventInfo("ob_n", "op_n", "proactive", 1);
+
+        await this.recorder.AttemptAsync(info, "discord-dm", "proactive", grounding: null, messageRowId: 42, CancellationToken.None);
+
+        var attempted = Assert.Single(await this.store.ListOperationAsync("op_n", CancellationToken.None));
+        Assert.Null(attempted.Payload["grounding"]);
+        Assert.Null(attempted.Payload["messageRowId"]);
     }
 }

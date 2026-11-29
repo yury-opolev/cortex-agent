@@ -45,13 +45,24 @@ public sealed partial class DeliveryRecorder
     /// <param name="via"><c>proactive</c> (send_message, transfer greeting) or <c>reply</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     public Task<DeliveryAttempt> AttemptAsync(string channelId, string via, CancellationToken cancellationToken)
-        => this.AttemptCoreAsync(EventIds.NewOperationId(), channelId, via, outbox: null, cancellationToken);
+        => this.AttemptCoreAsync(EventIds.NewOperationId(), channelId, via, outbox: null, grounding: null, messageRowId: null, cancellationToken);
+
+    /// <summary>Records <c>delivery_attempted</c> with the send's grounding labels (passthrough mode; no message row yet).</summary>
+    public Task<DeliveryAttempt> AttemptAsync(string channelId, string via, JsonObject? grounding, CancellationToken cancellationToken)
+        => this.AttemptCoreAsync(EventIds.NewOperationId(), channelId, via, outbox: null, grounding, messageRowId: null, cancellationToken);
 
     /// <summary>Records <c>delivery_attempted</c> for outbox attempt <paramref name="outbox"/> (reuses the row's operation id).</summary>
     public Task<DeliveryAttempt> AttemptAsync(OutboxEventInfo outbox, string channelId, string via, CancellationToken cancellationToken)
+        => this.AttemptAsync(outbox, channelId, via, grounding: null, messageRowId: null, cancellationToken);
+
+    /// <summary>
+    /// Records <c>delivery_attempted</c> for outbox attempt <paramref name="outbox"/> with the send's grounding labels
+    /// (<see cref="Grounding.GroundingSpanCodec"/> payload) and, with them, the payload row they resolve against.
+    /// </summary>
+    public Task<DeliveryAttempt> AttemptAsync(OutboxEventInfo outbox, string channelId, string via, JsonObject? grounding, long? messageRowId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(outbox);
-        return this.AttemptCoreAsync(outbox.OperationId, channelId, via, outbox, cancellationToken);
+        return this.AttemptCoreAsync(outbox.OperationId, channelId, via, outbox, grounding, messageRowId, cancellationToken);
     }
 
     /// <summary>Records <c>delivery_acknowledged</c> for an outbox attempt.</summary>
@@ -93,7 +104,7 @@ public sealed partial class DeliveryRecorder
     private static string Key(OutboxEventInfo outbox, string type) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{outbox.OutboxId}:{type}:{outbox.Attempt}");
 
-    private async Task<DeliveryAttempt> AttemptCoreAsync(string operationId, string channelId, string via, OutboxEventInfo? outbox, CancellationToken cancellationToken)
+    private async Task<DeliveryAttempt> AttemptCoreAsync(string operationId, string channelId, string via, OutboxEventInfo? outbox, JsonObject? grounding, long? messageRowId, CancellationToken cancellationToken)
     {
         var attempt = new DeliveryAttempt(operationId, this.time.GetUtcNow());
         if (this.StorageNotReady(EventTypes.DeliveryAttempted, attempt.OperationId))
@@ -127,6 +138,16 @@ public sealed partial class DeliveryRecorder
                 payload["outboxId"] = outbox.OutboxId;
                 payload["kind"] = outbox.Kind;
                 payload["attempt"] = outbox.Attempt;
+            }
+
+            // Content-free labels (offsets, kinds, statuses, evidence ids); the row id lets event_get resolve them.
+            if (grounding is not null)
+            {
+                payload["grounding"] = grounding.DeepClone();
+                if (messageRowId is { } rowId)
+                {
+                    payload["messageRowId"] = rowId;
+                }
             }
 
             await this.log.AppendAsync(
