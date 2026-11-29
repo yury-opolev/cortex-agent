@@ -1113,6 +1113,9 @@ builder.Services.AddSingleton<IStateProjection>(sp => new DeliveriesProjection(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
     sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new NotificationsProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader>(),
+    sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton<IStateProjection>(sp => new ScheduledTasksProjection(
     sp.GetRequiredService<SchedulerService>(),
     sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
