@@ -190,7 +190,8 @@ public static class FrozenCorpusPackage
 
             if (Directory.Exists(Path.Combine(staging, "memory")))
             {
-                new MemoryEvalWorkspace(Path.Combine(staging, "memory"), protection).Register();
+                // As at freeze: the size minimum applied to the raw dataset; the frozen copy may have dropped queries.
+                new MemoryEvalWorkspace(Path.Combine(staging, "memory"), protection).Register(requireMinimumSize: false);
             }
 
             var imported = manifest with { Imported = true, Encrypted = protection.IsEncrypted, ExportedAt = null, PackageSha256 = null, Offsite = null };

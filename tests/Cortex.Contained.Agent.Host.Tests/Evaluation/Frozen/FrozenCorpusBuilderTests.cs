@@ -125,4 +125,59 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => FrozenCorpusBuilder.FreezeAsync(sources, this.Store, this.protection, TimeProvider.System, CancellationToken.None));
     }
+
+    private static MemoryEvalQuery Query(string id, string category, params (string Memory, int Grade)[] judgments) => new()
+    {
+        Id = id, Text = "zq", Category = category, ExpectAbstain = category == "abstention",
+        Judgments = [.. judgments.Select(j => new MemoryJudgment(j.Memory, j.Grade))],
+    };
+
+    [Fact]
+    public void PruneMissingMemories_DropsMissingJudgmentsAndQueriesTheValidatorWouldReject()
+    {
+        var live = new HashSet<string>(StringComparer.Ordinal) { "a", "b" };
+        var queries = Enumerable.Range(0, 60).Select(i => Query($"m{i:D2}", "lookup", ("a", 2), ("b", 0)))
+            .Append(Query("lost-relevant", "lookup", ("gone", 2), ("a", 0)))
+            .Append(Query("kept", "lookup", ("a", 2), ("gone", 1)))
+            .Append(Query("abstain-empty", "abstention", ("gone", 0)))
+            .Append(Query("multi-short", "multi", ("a", 2), ("gone", 2)))
+            .Append(Query("multi-ok", "multi", ("a", 2), ("b", 1), ("gone", 1)))
+            .ToList();
+
+        var pruning = FrozenCorpusBuilder.PruneMissingMemories(queries, live);
+
+        Assert.Equal((5, 3), (pruning.DroppedJudgments, pruning.DroppedQueries));
+        Assert.DoesNotContain(pruning.Queries, q => q.Id is "lost-relevant" or "abstain-empty" or "multi-short");
+        Assert.Equal([new MemoryJudgment("a", 2)], pruning.Queries.Single(q => q.Id == "kept").Judgments);
+        Assert.Equal(2, pruning.Queries.Single(q => q.Id == "multi-ok").Judgments.Count);
+        Assert.Same(queries[0], pruning.Queries[0]);
+        Assert.Empty(MemoryEvalDataset.Validate(pruning.Queries));
+        Assert.DoesNotContain(pruning.Queries.SelectMany(q => q.Judgments), j => !live.Contains(j.MemoryId));
+    }
+
+    [Fact]
+    public void PruneMissingMemories_MoreThanFivePercentMissing_FailsWithTheCounts()
+    {
+        var live = new HashSet<string>(StringComparer.Ordinal) { "a" };
+        var queries = Enumerable.Range(0, 18).Select(i => Query($"m{i:D2}", "lookup", ("a", 2)))
+            .Append(Query("x1", "lookup", ("gone", 2)))
+            .Append(Query("x2", "lookup", ("gone", 2)))
+            .ToList();
+
+        var error = Assert.Throws<InvalidOperationException>(() => FrozenCorpusBuilder.PruneMissingMemories(queries, live));
+
+        Assert.Contains("2 of 20 memory judgments", error.Message, StringComparison.Ordinal);
+        Assert.Contains("5%", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PruneMissingMemories_NothingMissing_ReturnsTheDatasetUnchanged()
+    {
+        var queries = new[] { Query("m1", "lookup", ("a", 2)) };
+
+        var pruning = FrozenCorpusBuilder.PruneMissingMemories(queries, new HashSet<string>(StringComparer.Ordinal) { "a" });
+
+        Assert.Same(queries, pruning.Queries);
+        Assert.Equal((0, 0), (pruning.DroppedJudgments, pruning.DroppedQueries));
+    }
 }

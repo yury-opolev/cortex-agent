@@ -105,9 +105,10 @@ public sealed class MemoryEvalWorkspace
 
     /// <summary>
     /// Records SHA-256 of the dataset, the analysis plan and the ablation plan. Requires a holdout choice and
-    /// a dataset of at least <see cref="MemoryEvalDataset.MinimumQueries"/> valid queries. Never overwrites.
+    /// a dataset of valid queries, at least <see cref="MemoryEvalDataset.MinimumQueries"/> of them unless
+    /// <paramref name="requireMinimumSize"/> is false (a frozen copy whose raw dataset met it when registered). Never overwrites.
     /// </summary>
-    public void Register()
+    public void Register(bool requireMinimumSize = true)
     {
         var registration = this.Registration();
         if (!registration.IsRegistered)
@@ -117,7 +118,8 @@ public sealed class MemoryEvalWorkspace
                 throw new InvalidOperationException("ablation.json has no holdout section: choose the configuration on the dev split before registering.");
             }
 
-            var errors = MemoryEvalDataset.ValidateForRegistration(this.ReadDataset());
+            var dataset = this.ReadDataset();
+            var errors = requireMinimumSize ? MemoryEvalDataset.ValidateForRegistration(dataset) : MemoryEvalDataset.Validate(dataset);
             if (errors.Count > 0)
             {
                 throw new InvalidOperationException($"dataset.jsonl is not ready for registration ({errors.Count} problems); run 'validate'.");

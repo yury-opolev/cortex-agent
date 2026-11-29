@@ -60,6 +60,15 @@ public sealed record FrozenCorpusManifest
 
     public int MemoryQueries { get; init; }
 
+    /// <summary>
+    /// Memory judgments dropped at freeze because their memories no longer existed in the live store (merged or deleted
+    /// by consolidation since labelling). 0 in manifests written before the field existed.
+    /// </summary>
+    public int DroppedMemoryJudgments { get; init; }
+
+    /// <summary>Memory queries dropped at freeze (no judgment left, or no longer valid without the dropped judgments).</summary>
+    public int DroppedMemoryQueries { get; init; }
+
     public int SanitiserVersion { get; init; } = CurrentSanitiserVersion;
 
     /// <summary>Entries in the owner dictionary when the version was frozen.</summary>
@@ -95,6 +104,10 @@ public sealed record FrozenCorpusManifest
 
     /// <summary><c>cortex-eval-corpus-&lt;version&gt;.cxpkg</c>.</summary>
     public static string PackageFileNameOf(string version) => $"cortex-eval-corpus-{version}.cxpkg";
+
+    /// <summary>The line reporting the memory judgments the freeze dropped (counts only).</summary>
+    public string DroppedMemoryLine() => string.Create(CultureInfo.InvariantCulture,
+        $"{this.DroppedMemoryJudgments} memory judgments ({this.DroppedMemoryQueries} queries) dropped: their memories no longer exist in the live store (merged or deleted since labelling).");
 
     /// <summary>The number of a version name (<c>v7</c> → 7), or null.</summary>
     public static int? NumberOf(string version) =>

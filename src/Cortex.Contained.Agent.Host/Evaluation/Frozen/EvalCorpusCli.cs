@@ -204,6 +204,11 @@ public static class EvalCorpusCli
 
         await run.Output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture,
             $"Frozen {manifest.Version}: {manifest.Messages} messages, {manifest.Memories} memories, {manifest.HistoryQueries} history and {manifest.MemoryQueries} memory queries; leakage check passed on {manifest.LeakageTextsScanned} texts. Next: eval-corpus export --version {manifest.Version}.")).ConfigureAwait(false);
+        if (manifest.DroppedMemoryJudgments > 0)
+        {
+            await run.Output.WriteLineAsync(manifest.DroppedMemoryLine()).ConfigureAwait(false);
+        }
+
         return 0;
     }
 
@@ -259,7 +264,7 @@ public static class EvalCorpusCli
     private static async Task<int> CompareAsync(EvaluationRun run, FrozenCorpusStore store, EvalCorpusContext context)
     {
         var version = Required(run.Args, "--version");
-        _ = store.Read(version) ?? throw new InvalidOperationException($"No frozen corpus {version}.");
+        var manifest = store.Read(version) ?? throw new InvalidOperationException($"No frozen corpus {version}.");
         var tool = Option(run.Args, "--tool") ?? "history-eval";
         var (rawWorkspace, sanitisedWorkspace) = tool switch
         {
@@ -271,13 +276,35 @@ public static class EvalCorpusCli
         var sanitisedRun = RunDirectory(Path.Combine(sanitisedWorkspace, "runs"), Option(run.Args, "--sanitised"));
         var raw = ReadReport(rawRun);
         var sanitised = ReadReport(sanitisedRun);
+        object? scope = null;
+        string? scopeNote = null;
+        if (tool == "memory-eval")
+        {
+            // The freeze may have dropped judgments of memories merged or deleted since labelling: compare only the
+            // queries labelled identically in both datasets, on both sides.
+            var rawQueries = new MemoryEvalWorkspace(rawWorkspace, run.Protection).ReadDataset();
+            var frozenWorkspace = new MemoryEvalWorkspace(sanitisedWorkspace, run.Protection.ForFrozenSource());
+            var frozenQueries = frozenWorkspace.ReadDataset();
+            var same = SanitisedComparison.SameJudgments(rawQueries, frozenQueries);
+            if (same.Count < rawQueries.Count || same.Count < frozenQueries.Count)
+            {
+                var baseline = frozenWorkspace.ReadPlan().Baseline;
+                raw = SanitisedComparison.Restrict(raw, same, baseline);
+                sanitised = SanitisedComparison.Restrict(sanitised, same, baseline);
+                var excluded = rawQueries.Count - same.Count;
+                scope = new { manifest.DroppedMemoryJudgments, manifest.DroppedMemoryQueries, ExcludedQueries = excluded, SameQueries = same.Count };
+                scopeNote = string.Create(CultureInfo.InvariantCulture,
+                    $"Like for like: {manifest.DroppedMemoryLine()} Both runs are restricted to the {same.Count} queries labelled identically in the raw and the frozen dataset ({excluded} left out of both sides).");
+            }
+        }
+
         var configs = SanitisedComparison.Configs(raw, sanitised);
         var comparisons = SanitisedComparison.Comparisons(raw, sanitised);
         var directory = Path.Combine(context.EvaluationDirectory, "compare");
         Directory.CreateDirectory(directory);
         var name = string.Create(CultureInfo.InvariantCulture, $"{tool}-{version}-{context.Time.GetUtcNow():yyyyMMdd-HHmmss}");
-        await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new { tool, version, raw = Path.GetFileName(rawRun), sanitised = Path.GetFileName(sanitisedRun), configs, comparisons }, Json)).ConfigureAwait(false);
-        var report = SanitisedComparison.Markdown($"{tool} {Path.GetFileName(rawRun)} vs {version}/{Path.GetFileName(sanitisedRun)}", configs, comparisons);
+        await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new { tool, version, raw = Path.GetFileName(rawRun), sanitised = Path.GetFileName(sanitisedRun), scope, configs, comparisons }, Json)).ConfigureAwait(false);
+        var report = SanitisedComparison.Markdown($"{tool} {Path.GetFileName(rawRun)} vs {version}/{Path.GetFileName(sanitisedRun)}", configs, comparisons, scopeNote);
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".md"), report).ConfigureAwait(false);
         await run.Output.WriteLineAsync(report).ConfigureAwait(false);
         await run.Output.WriteLineAsync($"Report: {Path.Combine(directory, name + ".md")}").ConfigureAwait(false);

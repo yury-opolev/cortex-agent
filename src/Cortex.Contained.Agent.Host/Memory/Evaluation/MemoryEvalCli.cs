@@ -392,9 +392,19 @@ public static class MemoryEvalCli
         var (runDir, report) = await RunAsync(context, configs, plan.Baseline, EvalSplits.Test, "holdout", cancellationToken).ConfigureAwait(false);
         var overall = report.Comparisons.Single(c => c.Config == holdout.Config && c.Slice == "all");
         var nonInferior = EvalStatistics.NonInferior(overall.Low, holdout.Margin);
-        MemoryEvalWorkspace.WriteJson(Path.Combine(runDir, "verdict.json"), new { holdout.Config, plan.Baseline, holdout.Margin, overall.Mean, overall.Low, overall.High, overall.PValue, NonInferior = nonInferior });
+        // On a frozen copy the verdict records what the freeze dropped (memories merged or deleted since labelling).
+        var frozen = context.Workspace.Snapshot is null
+            ? null
+            : FrozenCorpusManifest.Read(Path.Combine(Path.GetDirectoryName(context.Workspace.Directory)!, FrozenCorpusManifest.FileName));
+        object? corpus = frozen is null ? null : new { frozen.Version, frozen.DroppedMemoryJudgments, frozen.DroppedMemoryQueries };
+        MemoryEvalWorkspace.WriteJson(Path.Combine(runDir, "verdict.json"), new { holdout.Config, plan.Baseline, holdout.Margin, overall.Mean, overall.Low, overall.High, overall.PValue, NonInferior = nonInferior, Frozen = corpus });
         await context.Output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture,
             $"Holdout {holdout.Config} vs {plan.Baseline}: Δ nDCG@10 {overall.Mean:+0.000;-0.000} [{overall.Low:+0.000;-0.000}, {overall.High:+0.000;-0.000}], non-inferior (margin {holdout.Margin}): {(nonInferior ? "yes" : "no")}. Gate H for memory is the owner's decision.")).ConfigureAwait(false);
+        if (frozen is { DroppedMemoryJudgments: > 0 })
+        {
+            await context.Output.WriteLineAsync(frozen.DroppedMemoryLine()).ConfigureAwait(false);
+        }
+
         return 0;
     }
 

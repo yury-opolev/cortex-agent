@@ -19,6 +19,16 @@ public sealed record FreezeSources(string MessagesDb, MemoryMcpOptions Memory, E
 /// <summary>Outcome of a freeze: the new version, or the leakage findings that stopped it.</summary>
 public sealed record FreezeResult(FrozenCorpusManifest? Manifest, IReadOnlyList<LeakageFinding> Findings);
 
+/// <summary>The memory dataset after dropping judgments of memories missing from the frozen snapshot (counts only).</summary>
+/// <param name="Queries">The queries kept (judgments of missing memories removed).</param>
+/// <param name="DroppedJudgments">Judgments whose memory no longer exists.</param>
+/// <param name="DroppedQueries">Queries removed because no judgment remained or the pruned query was no longer valid.</param>
+public sealed record MemoryPruning(IReadOnlyList<MemoryEvalQuery> Queries, int DroppedJudgments, int DroppedQueries)
+{
+    /// <summary>Nothing dropped (no memory dataset).</summary>
+    public static MemoryPruning None { get; } = new([], 0, 0);
+}
+
 /// <summary>
 /// Freezes a version (D6, §4.2): a sanitised copy of the message history (only the <c>Messages</c> rows, ids and
 /// timestamps unchanged, text, channel and user ids pseudonymised, tool-call arguments sanitised, external message
@@ -37,6 +47,9 @@ public static class FrozenCorpusBuilder
 
     /// <summary>Key of the messages digest in <see cref="FrozenCorpusManifest.Files"/>.</summary>
     public const string MessagesDigestKey = "messages.db#rows";
+
+    /// <summary>Largest share of memory judgments a freeze may drop because their memories no longer exist.</summary>
+    public const double MaxDroppedMemoryJudgmentShare = 0.05;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -70,6 +83,7 @@ public static class FrozenCorpusBuilder
             var sanitiser = new TextSanitiser(lexicon, new PseudonymMap(secret));
             CryptographicOperations.ZeroMemory(secret);
             var files = new Dictionary<string, string>(StringComparer.Ordinal);
+            var pruning = MemoryPruning.None;
 
             var dbPath = Path.Combine(partial, "messages.db");
             var copyPassword = protection.CopyPassword(MessageStore.PasswordPurpose);
@@ -95,13 +109,9 @@ public static class FrozenCorpusBuilder
 
             if (memoryQueries is not null)
             {
-                var memoryIds = memories.Select(m => m.MemoryId).ToHashSet(StringComparer.Ordinal);
-                var missing = memoryQueries.SelectMany(q => q.Judgments).Count(j => !memoryIds.Contains(j.MemoryId));
-                if (missing > 0)
-                {
-                    throw new InvalidOperationException($"{missing} memory judgments refer to memories that no longer exist: update the memory dataset.jsonl and register again.");
-                }
-
+                // The memory store is live: consolidation may have merged or deleted judged memories since labelling.
+                pruning = PruneMissingMemories(memoryQueries, memories.Select(m => m.MemoryId).ToHashSet(StringComparer.Ordinal));
+                memoryQueries = pruning.Queries;
                 var sanitised = memoryQueries.Select(q => Sanitise(q, sanitiser)).ToList();
                 WriteWorkspace(protection, sources.MemoryWorkspace.Directory, Path.Combine(partial, "memory"), sanitised.Select(MemoryEvalDataset.ToLine), files, "memory");
             }
@@ -121,7 +131,8 @@ public static class FrozenCorpusBuilder
 
             if (memoryQueries is not null)
             {
-                new MemoryEvalWorkspace(Path.Combine(partial, "memory"), protection).Register();
+                // The raw dataset met the size minimum when it was registered; dropped queries may leave the copy below it.
+                new MemoryEvalWorkspace(Path.Combine(partial, "memory"), protection).Register(requireMinimumSize: false);
             }
 
             var manifest = new FrozenCorpusManifest
@@ -134,6 +145,8 @@ public static class FrozenCorpusBuilder
                 Memories = memories.Count,
                 HistoryQueries = history?.Count ?? 0,
                 MemoryQueries = memoryQueries?.Count ?? 0,
+                DroppedMemoryJudgments = pruning.DroppedJudgments,
+                DroppedMemoryQueries = pruning.DroppedQueries,
                 LexiconEntries = lexicon.Entries.Count,
                 LeakageTextsScanned = scanner.Scanned,
                 Encrypted = protection.IsEncrypted,
@@ -177,6 +190,49 @@ public static class FrozenCorpusBuilder
 
     /// <summary>SHA-256 (hex) of a text's UTF-8 bytes.</summary>
     public static string TextDigest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>
+    /// Drops judgments of memories that are not in <paramref name="memoryIds"/> (merged or deleted by consolidation since
+    /// labelling). A query that lost judgments is dropped when none remain or when <see cref="MemoryEvalDataset.Validate"/>
+    /// rejects it (e.g. no relevant memory left, a <c>multi</c> query with fewer than two). Throws when more than
+    /// <see cref="MaxDroppedMemoryJudgmentShare"/> of the judgments would be dropped: that points at something else.
+    /// </summary>
+    public static MemoryPruning PruneMissingMemories(IReadOnlyList<MemoryEvalQuery> queries, IReadOnlySet<string> memoryIds)
+    {
+        ArgumentNullException.ThrowIfNull(queries);
+        ArgumentNullException.ThrowIfNull(memoryIds);
+        var total = queries.Sum(q => q.Judgments.Count);
+        var missing = queries.Sum(q => q.Judgments.Count(j => !memoryIds.Contains(j.MemoryId)));
+        if (missing == 0)
+        {
+            return new MemoryPruning(queries, 0, 0);
+        }
+
+        if (missing > total * MaxDroppedMemoryJudgmentShare)
+        {
+            throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                $"{missing} of {total} memory judgments refer to memories that no longer exist, more than the {MaxDroppedMemoryJudgmentShare * 100:0}% a freeze may drop: check the memory store, then update the memory dataset.jsonl and register again."));
+        }
+
+        var kept = new List<MemoryEvalQuery>(queries.Count);
+        foreach (var query in queries)
+        {
+            var judgments = query.Judgments.Where(j => memoryIds.Contains(j.MemoryId)).ToList();
+            if (judgments.Count == query.Judgments.Count)
+            {
+                kept.Add(query);
+                continue;
+            }
+
+            var pruned = query with { Judgments = judgments };
+            if (judgments.Count > 0 && MemoryEvalDataset.Validate([pruned]).Count == 0)
+            {
+                kept.Add(pruned);
+            }
+        }
+
+        return new MemoryPruning(kept, missing, queries.Count - kept.Count);
+    }
 
     private static IReadOnlyList<T>? ReadRegistered<T>(string datasetPath, Action verifyRegistration, Func<IReadOnlyList<T>> read)
     {

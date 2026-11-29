@@ -1,6 +1,8 @@
 using Cortex.Contained.Agent.Host.Evaluation;
 using Cortex.Contained.Agent.Host.Evaluation.Frozen;
+using Cortex.Contained.Agent.Host.Memory.Evaluation;
 using MemoryMcp.Core.Configuration;
+using MemoryMcp.Core.Evaluation;
 using Microsoft.Data.Sqlite;
 
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Frozen;
@@ -23,8 +25,14 @@ public sealed class EvalCorpusCliTests : IAsyncDisposable
     private string State => Path.Combine(this.root, "state");
 
     private EvalCorpusContext Context(FreezeSources sources) => new(
-        Path.Combine(this.State, "eval"), sources.MessagesDb, new MemoryMcpOptions { DataDirectory = Path.Combine(this.State, "memory") },
+        Path.Combine(this.State, "eval"), sources.MessagesDb, this.Live,
         sources.History.Directory, sources.MemoryWorkspace.Directory, TimeProvider.System);
+
+    private MemoryMcpOptions Live => new()
+    {
+        DataDirectory = Path.Combine(this.State, "memory"),
+        Ollama = new OllamaOptions { Dimensions = Cortex.Contained.Agent.Host.Tests.Memory.Evaluation.FakeMemoryEmbedder.Dimensions },
+    };
 
     private async Task<(int Code, string Output)> RunAsync(FreezeSources sources, string? passphrase, params string[] args)
     {
@@ -64,6 +72,78 @@ public sealed class EvalCorpusCliTests : IAsyncDisposable
         var list = await this.RunAsync(sources, null, "list");
         Assert.Contains("PENDING off-machine deletion: v1", list.Output, StringComparison.Ordinal);
         Assert.Contains("contentId c1", list.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Freeze_MemoriesMergedSinceLabelling_DropsTheirJudgmentsAndHoldoutCompareAndPackageUseThePrunedDataset()
+    {
+        var sources = await FrozenCorpusBuilderTests.SeedAsync(this.State, EvalTestKeys.Ring(), this.protection);
+        await Cortex.Contained.Agent.Host.Tests.Memory.Evaluation.MemoryEvalCorpusTests.SeedEncryptedAsync(
+            this.Live, EvalTestKeys.Ring(), ("mem-invoice", null, "Invoice was paid in March", ["finance"]), ("mem-train", "Trip", "Train trip on Friday", ["travel"]));
+        static MemoryEvalQuery Query(string id, string category, params (string Memory, int Grade)[] judgments) => new()
+        {
+            Id = id, Text = "invoice paid", Category = category, ExpectAbstain = category == "abstention",
+            Judgments = [.. judgments.Select(j => new MemoryJudgment(j.Memory, j.Grade))],
+        };
+        var pruned = Enumerable.Range(0, 20).Select(i => $"k{i:D3}").ToList();
+        var dataset = Enumerable.Range(0, 280).Select(i => Query($"m{i:D3}", "lookup", ("mem-invoice", 2), ("mem-train", 0)))
+            .Concat(Enumerable.Range(0, 5).Select(i => Query($"g{i:D3}", "lookup", ("mem-gone", 2), ("mem-invoice", 0))))
+            .Concat(pruned.Select(id => Query(id, "lookup", ("mem-invoice", 2), ("mem-gone", 0))))
+            .Append(Query("a001", "abstention", ("mem-gone", 0)))
+            .Append(Query("u001", "multi", ("mem-invoice", 2), ("mem-train", 2)))
+            .Append(Query("u002", "multi", ("mem-invoice", 2), ("mem-gone", 2)))
+            .ToList();
+        var memory = sources.MemoryWorkspace;
+        Directory.CreateDirectory(memory.Directory);
+        this.protection.WriteLines(memory.DatasetPath, dataset.Select(MemoryEvalDataset.ToLine));
+        File.WriteAllText(memory.AnalysisPlanPath, "# plan");
+        memory.WritePlan(new MemoryAblationPlan
+        {
+            Configs = [.. MemoryAblationGrid.Default().Where(c => c.Name is "dense" or "hybrid-rrf60")],
+            Holdout = new MemoryHoldoutPlan { Config = "hybrid-rrf60" },
+        });
+        memory.Register();
+
+        var freeze = await this.RunAsync(sources, null, "freeze");
+
+        Assert.Equal(0, freeze.Code);
+        Assert.Contains("27 memory judgments (7 queries) dropped: their memories no longer exist in the live store (merged or deleted since labelling).", freeze.Output, StringComparison.Ordinal);
+        var store = new FrozenCorpusStore(Path.Combine(this.State, "eval"));
+        var manifest = store.Read("v1")!;
+        Assert.Equal((27, 7, 301), (manifest.DroppedMemoryJudgments, manifest.DroppedMemoryQueries, manifest.MemoryQueries));
+        var frozen = new MemoryEvalWorkspace(Path.Combine(store.DirectoryOf("v1"), "memory"), this.protection.ForFrozenSource());
+        frozen.VerifyRegistration();
+        Assert.Empty(MemoryEvalDataset.Validate(frozen.ReadDataset()));
+
+        async Task<(int Code, string Output)> Holdout(params string[] extra)
+        {
+            using var output = new StringWriter();
+            var code = await MemoryEvalCli.RunAsync(
+                ["holdout", "--dir", memory.Directory, .. extra], output, this.Live, _ => new Cortex.Contained.Agent.Host.Tests.Memory.Evaluation.FakeMemoryEmbedder(), CancellationToken.None, protection: this.protection);
+            return (code, output.ToString());
+        }
+
+        Assert.Equal(0, (await Holdout()).Code);
+        var frozenHoldout = await Holdout("--corpus", "frozen:v1");
+        Assert.Equal(0, frozenHoldout.Code);
+        Assert.Contains("27 memory judgments (7 queries) dropped", frozenHoldout.Output, StringComparison.Ordinal);
+        var verdict = File.ReadAllText(Directory.GetFiles(frozen.RunsDirectory, "verdict.json", SearchOption.AllDirectories).Single());
+        Assert.Contains("\"droppedMemoryJudgments\": 27", verdict, StringComparison.Ordinal);
+
+        var compare = await this.RunAsync(sources, null, "compare", "--version", "v1", "--tool", "memory-eval");
+
+        Assert.Equal(0, compare.Code);
+        Assert.Contains("Like for like: 27 memory judgments (7 queries) dropped", compare.Output, StringComparison.Ordinal);
+        Assert.Contains("restricted to the 281 queries labelled identically", compare.Output, StringComparison.Ordinal);
+        Assert.Contains(pruned, id => EvalSplits.Assign(id) == EvalSplits.Test);
+        var sameTest = dataset.Select(q => q.Id).Where(id => id[0] is 'm' or 'u' && id != "u002" && EvalSplits.Assign(id) == EvalSplits.Test).Count();
+        Assert.Contains($"| hybrid-rrf60 | {sameTest} |", compare.Output, StringComparison.Ordinal);
+
+        var package = FrozenCorpusPackage.Export(store, "v1", this.protection, Passphrase, TimeProvider.System);
+        var elsewhere = new FrozenCorpusStore(Path.Combine(this.root, "elsewhere", "eval"));
+        var imported = FrozenCorpusPackage.Import(elsewhere, package.Path, EvalProtection.Plaintext, Passphrase);
+        Assert.Equal((27, 7), (imported.DroppedMemoryJudgments, imported.DroppedMemoryQueries));
+        new MemoryEvalWorkspace(Path.Combine(elsewhere.DirectoryOf("v1"), "memory")).VerifyRegistration();
     }
 
     [Fact]
