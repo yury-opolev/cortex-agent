@@ -66,6 +66,8 @@
                                    @click.prevent="nav(`/tenants/${encodeURIComponent(t.tenantId)}/settings`)">
                                     <span class="sidebar-item-icon"><i class="bi bi-gear"></i></span>
                                     <span class="sidebar-item-label">Settings</span>
+                                    <span class="badge rounded-pill text-bg-warning ms-auto" x-show="($store.proposals.counts[t.tenantId] || 0) > 0"
+                                          x-text="$store.proposals.counts[t.tenantId]" title="Rule changes waiting for approval"></span>
                                 </a>
                                 <a :href="`/tenants/${encodeURIComponent(t.tenantId)}/history`"
                                    class="sidebar-item sidebar-sub-item"
@@ -788,6 +790,97 @@
 
                             <label class="form-label small fw-semibold mb-1">Live preview (web channel)</label>
                             <pre class="bg-body-tertiary border rounded p-2 small" style="white-space: pre-wrap; max-height: 300px; overflow-y: auto;" x-text="systemPromptPreview"></pre>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Proposed Rule Changes Card -->
+                <div class="col-12">
+                    <div class="card">
+                        <div class="card-header d-flex align-items-center">
+                            <i class="bi bi-moon-stars me-2"></i>Proposed rule changes
+                            <span class="badge text-bg-warning ms-2" x-show="proposals.length > 0" x-text="proposals.length"></span>
+                        </div>
+                        <div class="card-body">
+                            <p class="text-secondary small mb-2">
+                                Each night the agent reviews the previous day and may propose small edits to its self-notes or skills.
+                                Nothing changes until you approve it here (unless low-risk auto-apply is on).
+                            </p>
+                            <div class="alert alert-warning small py-1 px-2" x-show="proposalsError" x-text="proposalsError"></div>
+                            <div class="text-secondary small mb-2" x-show="!proposalsError && proposals.length === 0">No proposals waiting.</div>
+
+                            <template x-for="p in proposals" :key="p.id">
+                                <div class="border rounded p-2 mb-2">
+                                    <div class="d-flex align-items-center gap-2 mb-1">
+                                        <code class="small" x-text="p.target"></code>
+                                        <span class="badge" :class="p.risk === 'high' ? 'text-bg-danger' : 'text-bg-secondary'" x-text="p.risk + ' risk'"></span>
+                                        <span class="badge text-bg-warning" x-show="p.stale">stale — the file changed</span>
+                                        <span class="text-secondary small ms-auto" x-text="formatProposalTime(p.createdAt)"></span>
+                                    </div>
+                                    <div class="small mb-1" x-text="p.rationale"></div>
+                                    <pre class="small border rounded p-1 mb-1" style="white-space: pre-wrap;" x-show="p.diff.length > 0"><template x-for="(line, lineIndex) in p.diff" :key="lineIndex"><div :class="diffClass(line)" x-text="diffText(line)"></div></template></pre>
+                                    <div class="small text-secondary mb-1" x-show="p.evidence.length > 0">
+                                        Evidence:
+                                        <template x-for="(ev, evIndex) in p.evidence" :key="evIndex">
+                                            <a href="#" class="me-2" :class="{ 'text-decoration-line-through': ev.deleted }"
+                                               @click.prevent="openEvidence(ev)" x-text="evidenceLabel(ev)"></a>
+                                        </template>
+                                    </div>
+                                    <div class="d-flex gap-2">
+                                        <button class="btn btn-sm btn-primary" @click="approveProposal(p)" :disabled="decidingProposal || p.stale">
+                                            <i class="bi bi-check-lg me-1"></i>Approve
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-danger" @click="rejectProposal(p)" :disabled="decidingProposal">
+                                            <i class="bi bi-x-lg me-1"></i>Reject
+                                        </button>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <details class="small mb-2" @toggle="$event.target.open && loadRecentProposals()">
+                                <summary>Recent decisions</summary>
+                                <template x-for="r in recentProposals" :key="r.id">
+                                    <div class="d-flex gap-2">
+                                        <code x-text="r.target"></code>
+                                        <span x-text="r.state"></span>
+                                        <span class="text-secondary" x-text="formatProposalTime(r.decidedAt)"></span>
+                                        <span class="text-secondary text-truncate" x-text="r.rationale"></span>
+                                    </div>
+                                </template>
+                            </details>
+
+                            <hr class="my-2">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-auto form-check form-switch ms-2">
+                                    <input class="form-check-input" type="checkbox" id="consolidation-enabled" x-model="consolidation.enabled">
+                                    <label class="form-check-label small" for="consolidation-enabled">Nightly review</label>
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-start">From</label>
+                                    <input type="time" class="form-control form-control-sm" id="consolidation-start" x-model="consolidation.startTime">
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-end">Until</label>
+                                    <input type="time" class="form-control form-control-sm" id="consolidation-end" x-model="consolidation.windowEnd">
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-calls">LLM calls/night</label>
+                                    <input type="number" min="0" max="500" class="form-control form-control-sm" style="width: 90px;" id="consolidation-calls" x-model="consolidation.maxLlmCalls">
+                                </div>
+                                <div class="col-auto form-check form-switch ms-2">
+                                    <input class="form-check-input" type="checkbox" id="consolidation-auto" x-model="consolidation.autoApplyLowRisk">
+                                    <label class="form-check-label small" for="consolidation-auto">Auto-apply low-risk</label>
+                                </div>
+                            </div>
+                            <div class="d-flex align-items-center gap-2 mt-2">
+                                <button class="btn btn-sm btn-primary" @click="saveConsolidationSettings()" :disabled="savingConsolidation">
+                                    <i class="bi bi-check-lg me-1"></i>Save
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary" @click="runConsolidationNow()" :disabled="savingConsolidation || !consolidation.enabled">
+                                    <i class="bi bi-play me-1"></i>Run now
+                                </button>
+                                <span class="text-secondary small" x-text="consolidationStatusText"></span>
+                            </div>
                         </div>
                     </div>
                 </div>

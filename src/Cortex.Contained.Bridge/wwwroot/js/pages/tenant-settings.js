@@ -48,6 +48,12 @@ function tenantSettingsPage() {
         notifyMutes: [],
         notifyError: "",
         savingNotify: false,
+        proposals: [],
+        recentProposals: [],
+        proposalsError: "",
+        decidingProposal: false,
+        consolidation: { enabled: true, startTime: "03:30", windowEnd: "06:00", autoApplyLowRisk: false, maxLlmCalls: 60, timeZone: "", pendingProposals: 0, lastRun: null },
+        savingConsolidation: false,
         newMuteKeywords: "",
         notifyChannelOptions: [
             { id: "", label: "Most recent conversation" },
@@ -92,11 +98,18 @@ function tenantSettingsPage() {
         apiKey: null,
         apiKeyRevealed: false,
 
+        get consolidationStatusText() {
+            const c = this.consolidation;
+            const zone = c.timeZone ? ` (${c.timeZone})` : "";
+            if (!c.lastRun) return `No nightly run yet${zone}`;
+            return `Last run: ${c.lastRun.targetDate} — ${c.lastRun.status}${zone}`;
+        },
+
         get tenantId() { return Alpine.store("router").tenantId; },
 
         async init() {
             await Promise.all([this.load(), this.loadBotInfo()]);
-            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId(), this.loadNotify()]);
+            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId(), this.loadNotify(), this.loadProposals(), this.loadConsolidation()]);
         },
 
         async load() {
@@ -340,6 +353,132 @@ function tenantSettingsPage() {
                 Alpine.store("toast").error(e.message);
             }
             this.savingSelfNotes = false;
+        },
+
+        // ── Proposed rule changes / nightly consolidation ──
+
+        consolidationBase() {
+            return `/api/tenants/${encodeURIComponent(this.tenantId)}`;
+        },
+
+        async loadProposals() {
+            this.proposalsError = "";
+            try {
+                this.proposals = await api.get(`${this.consolidationBase()}/proposals`) || [];
+                Alpine.store("proposals").set(this.tenantId, this.proposals.length);
+            } catch (e) {
+                this.proposalsError = "Proposals unavailable: " + e.message;
+            }
+        },
+
+        async loadRecentProposals() {
+            try {
+                this.recentProposals = await api.get(`${this.consolidationBase()}/proposals?state=recent`) || [];
+            } catch (e) {
+                Alpine.store("toast").error(e.message);
+            }
+        },
+
+        async approveProposal(p) {
+            const message = `Apply ${p.opCount} line change(s) to ${p.target}?` + (p.risk === "high" ? "\nThis is a high-risk change." : "");
+            if (!(await Alpine.store("confirm").ask({ title: "Approve rule change", message, confirmText: "Apply", danger: p.risk === "high" }))) {
+                return;
+            }
+            await this.decideProposal(p, "approve");
+        },
+
+        async rejectProposal(p) {
+            if (!(await Alpine.store("confirm").ask({ title: "Reject rule change", message: `Discard this proposal for ${p.target}?`, confirmText: "Reject", danger: true }))) {
+                return;
+            }
+            await this.decideProposal(p, "reject");
+        },
+
+        async decideProposal(p, decision) {
+            this.decidingProposal = true;
+            try {
+                const result = await api.post(`${this.consolidationBase()}/proposals/${encodeURIComponent(p.id)}/${decision}`);
+                Alpine.store("toast").success(result.outcome === "applied" ? "Change applied" : "Proposal rejected");
+                if (result.outcome === "applied" && p.target === "self-notes") await this.loadSelfNotes();
+            } catch (e) {
+                const outcome = e.body && e.body.outcome;
+                Alpine.store("toast").error(outcome === "stale" ? "The file changed since this was proposed; it can no longer be applied." : e.message);
+            }
+            this.decidingProposal = false;
+            await Promise.all([this.loadProposals(), this.loadConsolidation()]);
+        },
+
+        diffClass(line) {
+            if (line.kind === "added") return "text-success";
+            if (line.kind === "removed") return "text-danger";
+            if (line.kind === "gap") return "text-secondary";
+            return "";
+        },
+
+        diffText(line) {
+            if (line.kind === "added") return "+ " + line.text;
+            if (line.kind === "removed") return "- " + line.text;
+            if (line.kind === "gap") return line.text;
+            return "  " + line.text;
+        },
+
+        evidenceLabel(ev) {
+            if (ev.kind === "message") return ev.deleted ? `message ${ev.messageId} (deleted)` : `${ev.role} message in ${ev.channelId}`;
+            return ev.ref;
+        },
+
+        openEvidence(ev) {
+            if (ev.kind !== "message" || ev.deleted || !ev.channelId) return;
+            Alpine.store("router").navigate(`/tenants/${encodeURIComponent(this.tenantId)}/history/${encodeURIComponent(ev.channelId)}` +
+                `?highlight=${encodeURIComponent(ev.messageId)}`);
+        },
+
+        formatProposalTime(value) {
+            return value ? new Date(value).toLocaleString() : "";
+        },
+
+        async loadConsolidation() {
+            try {
+                const settings = await api.get(`${this.consolidationBase()}/consolidation/settings`);
+                if (settings) {
+                    this.consolidation = settings;
+                    Alpine.store("proposals").set(this.tenantId, settings.pendingProposals);
+                }
+            } catch (e) {
+                this.proposalsError = "Nightly settings unavailable: " + e.message;
+            }
+        },
+
+        async saveConsolidationSettings() {
+            this.savingConsolidation = true;
+            try {
+                const result = await api.put(`${this.consolidationBase()}/consolidation/settings`, {
+                    enabled: this.consolidation.enabled,
+                    startTime: this.consolidation.startTime,
+                    windowEnd: this.consolidation.windowEnd,
+                    autoApplyLowRisk: this.consolidation.autoApplyLowRisk,
+                    maxLlmCalls: Number(this.consolidation.maxLlmCalls),
+                });
+                this.consolidation = result.settings;
+                Alpine.store("toast").success("Nightly settings saved");
+            } catch (e) {
+                Alpine.store("toast").error(e.body && Array.isArray(e.body.errors) && e.body.errors.length > 0 ? e.body.errors.join(" ") : e.message);
+            }
+            this.savingConsolidation = false;
+        },
+
+        async runConsolidationNow() {
+            if (!(await Alpine.store("confirm").ask({ title: "Run nightly review now", message: "Start the nightly review now? It stops by itself when you send a message.", confirmText: "Run" }))) {
+                return;
+            }
+            this.savingConsolidation = true;
+            try {
+                await api.post(`${this.consolidationBase()}/consolidation/run`);
+                Alpine.store("toast").success("Nightly review started");
+            } catch (e) {
+                Alpine.store("toast").error(e.body && e.body.reason === "already_running" ? "A run is already in progress" : e.message);
+            }
+            this.savingConsolidation = false;
         },
 
         // ── Notifications ──────────────────────────────────
