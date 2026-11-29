@@ -95,6 +95,11 @@ internal sealed partial class TurnResponseDelivery
         // The raw message may carry a full HTML error page (e.g. GitHub's "Unicorn!" 502). The channel gets a
         // clean line; the raw text rides along in memory only (OnError.Detail). History keeps the clean line only.
         var userMessage = Llm.LlmErrorPresenter.ToUserMessage(errorMessage);
+        if (this.target.BufferStream)
+        {
+            return await this.BufferNoticeAsync("LLM Error: " + userMessage, cancellationToken).ConfigureAwait(false);
+        }
+
         this.LastNotice = await this.outbox.SendAsync(
             this.Notice(userMessage, "LLM Error: " + userMessage, MessageCategory.System) with
             {
@@ -125,17 +130,9 @@ internal sealed partial class TurnResponseDelivery
             return null;
         }
 
-        if (this.target.UseProactiveDelivery)
+        if (this.target.UseProactiveDelivery || this.target.BufferStream)
         {
-            return await this.messageStore.SaveMessageAsync(
-                userId: "assistant",
-                channelId: this.target.ChannelId,
-                role: "assistant",
-                content: assistantContent,
-                timestamp: DateTimeOffset.UtcNow,
-                messageId: Guid.NewGuid().ToString("N"),
-                category: MessageCategory.Internal,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await this.StoreInternalAsync(assistantContent, cancellationToken).ConfigureAwait(false);
         }
 
         var index = this.segmentCount++;
@@ -200,6 +197,11 @@ internal sealed partial class TurnResponseDelivery
     /// <summary>Sends <paramref name="text"/> as the turn's <c>notice:{corr}</c> (stored Normal).</summary>
     public async Task<OutboxResult> DeliverNoticeAsync(string text, CancellationToken cancellationToken)
     {
+        if (this.target.BufferStream)
+        {
+            return await this.BufferNoticeAsync(text, cancellationToken).ConfigureAwait(false);
+        }
+
         this.LastNotice = await this.outbox.SendAsync(this.Notice(text, persistText: null, MessageCategory.Normal), cancellationToken).ConfigureAwait(false);
         return this.LastNotice;
     }
@@ -271,6 +273,24 @@ internal sealed partial class TurnResponseDelivery
     /// </summary>
     private static string ChooseAssistantContent(AgentSession session, string responseText)
         => session.InterruptedPlayedText ?? responseText;
+
+    private Task<long> StoreInternalAsync(string text, CancellationToken cancellationToken) => this.messageStore.SaveMessageAsync(
+        userId: "assistant",
+        channelId: this.target.ChannelId,
+        role: "assistant",
+        content: text,
+        timestamp: DateTimeOffset.UtcNow,
+        messageId: Guid.NewGuid().ToString("N"),
+        category: MessageCategory.Internal,
+        cancellationToken: cancellationToken);
+
+    // A governed follow-up may be queued or muted; its notices must not reach the owner ahead of (or instead of) its final text.
+    private async Task<OutboxResult> BufferNoticeAsync(string text, CancellationToken cancellationToken)
+    {
+        var rowId = await this.StoreInternalAsync(text, cancellationToken).ConfigureAwait(false);
+        this.LastNotice = new OutboxResult(null, OutboxState.Suppressed, rowId);
+        return this.LastNotice;
+    }
 
     private OutboundRequest TaskRecord(string responseText, string? instructionText, string messageId) => new()
     {
