@@ -125,6 +125,9 @@ internal static partial class ResidualRules
         }
     }
 
+    /// <summary><paramref name="text"/> with its JSON string escapes decoded, as the leakage check reads it.</summary>
+    public static string Decode(string text) => DecodeJsonEscapes(text).Decoded;
+
     // A pattern can match inside a pseudonym (e.g. the e-mail pattern inside mail…@example.invalid is the pseudonym itself).
     private static bool InsidePseudonym(string text, int index, int length, Func<string, bool> isPseudonym)
     {

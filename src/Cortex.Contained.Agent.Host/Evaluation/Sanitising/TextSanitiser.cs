@@ -154,7 +154,9 @@ public sealed partial class TextSanitiser
             foreach (var (index, length) in pieces)
             {
                 var end = index + length;
-                Edit(index, length, (index > 0 && Produced(index - 1) ? " " : string.Empty) + this.Pseudonym(residual.Kind, text.Substring(index, length)) + (end < text.Length && Produced(end) ? " " : string.Empty));
+                // The decoded value, so an escaped spelling gets the pseudonym of the plain one.
+                var value = index == residual.Index && length == residual.Length ? residual.Value : ResidualRules.Decode(text.Substring(index, length));
+                Edit(index, length, (index > 0 && Produced(index - 1) ? " " : string.Empty) + this.Pseudonym(residual.Kind, value) + (end < text.Length && Produced(end) ? " " : string.Empty));
             }
 
             if (pieces.Count > 0)
@@ -172,7 +174,7 @@ public sealed partial class TextSanitiser
             }
             else
             {
-                Edit(residual.Index, residual.Length, this.Pseudonym(residual.Kind, text.Substring(residual.Index, residual.Length)));
+                Edit(residual.Index, residual.Length, this.Pseudonym(residual.Kind, residual.Value));
             }
         }
 

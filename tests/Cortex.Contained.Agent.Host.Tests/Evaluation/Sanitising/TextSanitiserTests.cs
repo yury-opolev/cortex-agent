@@ -236,6 +236,18 @@ public sealed class TextSanitiserTests
     }
 
     [Fact]
+    public void Sanitise_EscapedNumberOrPhone_SamePseudonymAsThePlainValue()
+    {
+        var sanitiser = Sanitiser(ScanLexicon);
+
+        var number = sanitiser.Sanitise(@"id \u0031\u0032\u0033\u0034\u0035\u0036\u0037\u0038\u0039");
+        var phone = sanitiser.Sanitise(@"ring +\u0034\u0035\u0031\u0032\u0033\u0034\u0035\u0036\u0037\u0038");
+
+        Assert.Equal("id " + sanitiser.Sanitise("123456789"), number);
+        Assert.Equal("ring +" + sanitiser.Sanitise("12345678"), phone);
+    }
+
+    [Fact]
     public void Sanitise_CleanText_Unchanged()
     {
         var sanitiser = Sanitiser();
