@@ -119,6 +119,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly string? reasoningEffort;
     private readonly Events.DeliveryRecorder? deliveries;
     private readonly Outbound.IOutbox outbox;
+    private readonly IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions;
+    private readonly Events.ReplyOutcomeRecorder? replyOutcomes;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
@@ -203,8 +205,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         OwnerClock? ownerClock = null,
         Context.StateSnapshotBuilder? stateSnapshots = null,
         Context.Digest.IConversationDigestStore? digests = null,
-        Outbound.IOutbox? outbox = null)
+        Outbound.IOutbox? outbox = null,
+        IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions = null,
+        Events.ReplyOutcomeRecorder? replyOutcomes = null)
     {
+        this.replyRuleOptions = replyRuleOptions;
+        this.replyOutcomes = replyOutcomes;
         this.digests = digests ?? new Context.Digest.InMemoryConversationDigestStore();
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
@@ -279,7 +285,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             historyTools,
             ownerClock,
             stateSnapshots,
-            this.digests);
+            this.digests,
+            replyRuleNote: () => this.replyRuleOptions?.CurrentValue.Enabled == true);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -697,6 +704,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             ? Events.RunScope.Begin(turnRun with { UserMessageRowId = userMessageSource })
             : null;
 
+        // A directed owner message must end with exactly one recorded outcome (spec Part B).
+        var replyObligation = new ReplyObligation(
+            directed: behavior.RequiresReplyOutcome,
+            enforced: this.replyRuleOptions?.CurrentValue.Enabled == true,
+            userMessageRowId: userMessageSource);
+
         // Reset compaction flag so it can trigger again in this new turn
         session.LastCompactionRound = -1;
 
@@ -733,7 +746,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ? message.SubagentTaskId ?? message.CorrelationId
                 : null;
 
-            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken, followupSourceId)
+            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken, followupSourceId, replyObligation)
                 .ConfigureAwait(false);
 
             // The composer session is discarded. Anything it produced but did NOT send is recorded
@@ -772,6 +785,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         catch (OperationCanceledException)
         {
             this.LogGenerationCancelled(session.ConversationId);
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled).Outcome, sent: null).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
@@ -803,6 +818,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             {
                 this.LogGenerationError(session.ConversationId, $"Failed to report error to Bridge: {callbackEx.Message}");
             }
+
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Errored).Outcome, sent: null).ConfigureAwait(false);
         }
         finally
         {
@@ -833,6 +851,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// proactive send. Recording <paramref name="FinalText"/> as well would duplicate it.
     /// </param>
     private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation);
+
+    /// <summary>How <see cref="ExecuteToolRoundAsync"/> treats the round's text and calls.</summary>
+    /// <param name="TextAlreadyDelivered">The round's text was already sent as the reply (it won over <c>no_reply</c>).</param>
+    /// <param name="TextRecordId">Its payload row, for tool attribution.</param>
+    /// <param name="NudgeRound">The round answered the nudge: only <c>no_reply</c> runs; the turn ends after it.</param>
+    private readonly record struct ToolRoundMode(bool TextAlreadyDelivered, long? TextRecordId, bool NudgeRound);
 
     /// <summary>
     /// Records what a composer run (a fired timer) did, in the live conversation.
@@ -895,7 +919,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         long queueWaitMs,
         HashSet<string> consumedSubagentTaskIds,
         CancellationToken cancellationToken,
-        string? followupSourceId = null)
+        string? followupSourceId = null,
+        ReplyObligation? obligation = null)
     {
         var client = this.bridgeClientAccessor.Client;
         if (client is null)
@@ -920,6 +945,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         var doomLoopDetector = new DoomLoopDetector();
         string? finalText = null;
+        var reply = obligation ?? new ReplyObligation(directed: false, enforced: false);
+        var replyOptions = this.replyRuleOptions?.CurrentValue ?? new ReplyRuleOptions { Enabled = false };
+        var turnEnd = ReplyTurnEnd.Completed;
+        var nudgeRound = false;
 
         var delivery = new TurnResponseDelivery(
             client, this.messageStore, this.outbox,
@@ -937,6 +966,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             ConversationId = session.ConversationId,
             ChannelId = channelId,
             CorrelationId = correlationId,
+            Reply = reply,
         };
 
         for (var round = 0; round < MaxToolRounds; round++)
@@ -944,6 +974,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // Build the LLM request with tool definitions
             var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
             var requestId = Guid.NewGuid().ToString("N");
+
+            // The nudge applies to this one request only.
+            var inNudgeRound = nudgeRound;
+            nudgeRound = false;
+            if (inNudgeRound)
+            {
+                // Ephemeral: only this request carries it — never the session history or the snapshot.
+                ReplyRule.InsertNudge(messages);
+            }
+
+            reply.CountRound();
 
             var request = new LlmCompletionRequest
             {
@@ -960,6 +1001,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
             if (streamed.Outcome == StreamOutcome.RetryAfterCompaction)
             {
+                nudgeRound = inNudgeRound;
                 continue;
             }
 
@@ -968,6 +1010,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 // Break, not return: the epilogue below still has to glue any send_message the
                 // turn already performed into history and report the conversation idle. finalText
                 // stays null, so nothing is recorded as the outcome.
+                turnEnd = ReplyTurnEnd.Errored;
                 break;
             }
 
@@ -982,9 +1025,30 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             if (streamed.ToolCalls.Count > 0)
             {
                 var assistantContent = streamed.Text.Length > 0 ? streamed.Text : null;
-                if (await this.ExecuteToolRoundAsync(session, delivery, turnContext, streamed.ToolCalls, assistantContent, doomLoopDetector, round, replyConversationId, latency, consumedSubagentTaskIds, cancellationToken).ConfigureAwait(false) == ToolRoundOutcome.DoomHalted)
+                var mode = new ToolRoundMode(TextAlreadyDelivered: false, TextRecordId: null, NudgeRound: inNudgeRound);
+                if (assistantContent is not null && reply.Required && streamed.ToolCalls.Any(c => ReplyRule.IsNoReply(c.Name)))
+                {
+                    // Text wins over no_reply: it is the reply (spec B2).
+                    var textResult = await delivery.DeliverFinalResponseAsync(
+                        session, assistantContent, instructionText, streamed.Usage, streamed.SequenceNumber, Guid.NewGuid().ToString("N"), cancellationToken).ConfigureAwait(false);
+                    reply.MarkReplied(textResult);
+                    reply.MarkNoReplyOverridden();
+                    this.LogNoReplyOverridden(session.ConversationId);
+                    mode = mode with { TextAlreadyDelivered = true, TextRecordId = textResult.MessageRowId };
+                }
+
+                var roundOutcome = await this.ExecuteToolRoundAsync(
+                    session, delivery, turnContext, streamed.ToolCalls, assistantContent, doomLoopDetector, round, replyConversationId,
+                    latency, consumedSubagentTaskIds, mode, cancellationToken).ConfigureAwait(false);
+                if (roundOutcome == ToolRoundOutcome.DoomHalted)
                 {
                     // As above: leave finalText null but still run the epilogue.
+                    turnEnd = ReplyTurnEnd.Errored;
+                    break;
+                }
+
+                if (roundOutcome == ToolRoundOutcome.EndTurn)
+                {
                     break;
                 }
 
@@ -1000,6 +1064,20 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.AddMessage(new LlmMessage { Role = "assistant", Content = responseText });
             }
 
+            if (responseText.Length == 0 && ReplyRule.ShouldNudge(reply, replyOptions))
+            {
+                reply.MarkNudged();
+                nudgeRound = true;
+                this.LogReplyNudged(session.ConversationId);
+                continue;
+            }
+
+            if (responseText.Length == 0 && reply.Required)
+            {
+                // Nothing to send; the turn-end decision below settles what the owner gets.
+                break;
+            }
+
             if (followupSourceId is not null && responseText.Length == 0)
             {
                 // The agent chose silence on a follow-up: nothing to send and nothing to redeliver.
@@ -1010,6 +1088,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var messageId = Guid.NewGuid().ToString("N");
             var finalResult = await delivery.DeliverFinalResponseAsync(
                 session, responseText, instructionText, streamed.Usage, streamed.SequenceNumber, messageId, cancellationToken).ConfigureAwait(false);
+            reply.MarkReplied(finalResult);
 
             // A written follow-up row owns delivery (retries, expiry), so it is confirmed in any state — releasing
             // it would redeliver into the same idempotency key forever. Without a row (passthrough) and for
@@ -1026,6 +1105,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             // Done -- exit the tool loop
             break;
+        }
+
+        if (reply.Required)
+        {
+            await this.SettleReplyAsync(reply, delivery, session, instructionText, isVoice, channelId, correlationId, turnEnd, replyOptions).ConfigureAwait(false);
         }
 
         // Inject proactive messages sent during this turn into target sessions.
@@ -1092,6 +1176,80 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         return new TurnOutcome(finalText, deliveredToConversation);
     }
+
+    /// <summary>Applies the turn-end decision (spec B3): sends the fallback when one is due, then records the outcome.</summary>
+    private async Task SettleReplyAsync(
+        ReplyObligation reply,
+        TurnResponseDelivery delivery,
+        AgentSession session,
+        string? instructionText,
+        bool isVoice,
+        string channelId,
+        string correlationId,
+        ReplyTurnEnd turnEnd,
+        ReplyRuleOptions options)
+    {
+        var decision = ReplyRule.Decide(reply, turnEnd);
+        var sent = turnEnd == ReplyTurnEnd.Errored ? delivery.LastNotice : null;
+        switch (decision.Action)
+        {
+            case ReplyFallbackAction.SendUndeliveredText:
+                // Already in history (the nudge round's assistant message); only delivery was missing.
+                sent = await delivery.DeliverFinalResponseAsync(
+                    session, reply.UndeliveredText!, instructionText, usage: null, sequenceNumber: 0, Guid.NewGuid().ToString("N"), CancellationToken.None).ConfigureAwait(false);
+                break;
+            case ReplyFallbackAction.SendNotice:
+                var notice = ReplyRule.FallbackNoticeFor(options, isVoice);
+                session.AddMessage(new LlmMessage { Role = "assistant", Content = notice });
+                sent = await delivery.DeliverNoticeAsync(notice, CancellationToken.None).ConfigureAwait(false);
+                break;
+        }
+
+        if (decision.Action != ReplyFallbackAction.None)
+        {
+            this.LogReplyFallback(session.ConversationId, decision.Outcome);
+        }
+
+        await this.RecordReplyOutcomeAsync(reply, channelId, correlationId, decision.Outcome, sent).ConfigureAwait(false);
+    }
+
+    /// <summary>Records the turn's single <c>reply_outcome</c> and one <c>merged</c> per merged directed message.</summary>
+    private async Task RecordReplyOutcomeAsync(ReplyObligation reply, string channelId, string correlationId, string outcome, Outbound.OutboxResult? sent)
+    {
+        if (!reply.Required || this.replyOutcomes is null || !reply.TryClaimOutcome())
+        {
+            return;
+        }
+
+        var result = sent ?? reply.Reply;
+        await this.replyOutcomes.RecordAsync(
+            new Events.ReplyOutcomeEvent(correlationId, channelId, outcome)
+            {
+                Reason = string.Equals(outcome, ReplyOutcomes.NoReply, StringComparison.Ordinal) ? reply.NoReplyReason : null,
+                Nudged = reply.Nudged,
+                Rounds = reply.Rounds,
+                OutboxId = result?.OutboxId,
+                Delivery = result is null ? null : Outbound.OutboxStates.ToWire(result.State),
+                UserMessageRowId = reply.UserMessageRowId,
+            },
+            CancellationToken.None).ConfigureAwait(false);
+
+        foreach (var merged in reply.MergedCorrelationIds)
+        {
+            await this.replyOutcomes.RecordAsync(
+                new Events.ReplyOutcomeEvent(merged, channelId, ReplyOutcomes.Merged) { Into = correlationId, Nudged = reply.Nudged, Rounds = reply.Rounds },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "reply rule: nudging {ConversationId} after an empty ending")]
+    private partial void LogReplyNudged(string conversationId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "reply rule: text overrode no_reply on {ConversationId}")]
+    private partial void LogNoReplyOverridden(string conversationId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "reply rule: {ConversationId} ended without a reply; fallback {Outcome}")]
+    private partial void LogReplyFallback(string conversationId, string outcome);
 
     private async Task<StreamedTurn> StreamLlmTurnAsync(
         LlmCompletionRequest request,
@@ -1203,6 +1361,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string replyConversationId,
         TurnLatencyTracker latency,
         HashSet<string> consumedSubagentTaskIds,
+        ToolRoundMode mode,
         CancellationToken cancellationToken)
     {
         // Add the assistant message with tool calls to history
@@ -1223,7 +1382,28 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // channels (e.g. Discord DM) actually post the narration instead of silently
         // dropping it. Without this, only the final post-tool text reached Discord and
         // users saw "only the last half" of multi-segment responses.
-        long? roundRecordId = await delivery.DeliverPreToolTextAsync(assistantContent, cancellationToken).ConfigureAwait(false);
+        long? roundRecordId;
+        if (mode.TextAlreadyDelivered)
+        {
+            roundRecordId = mode.TextRecordId;
+        }
+        else if (mode.NudgeRound)
+        {
+            // Not narration: tools will not run. Keep the text for the fallback (spec B3 3b).
+            roundRecordId = null;
+            if (assistantContent is not null)
+            {
+                turnContext.Reply.RecordUndeliveredText(assistantContent);
+            }
+        }
+        else
+        {
+            roundRecordId = await delivery.DeliverPreToolTextAsync(assistantContent, cancellationToken).ConfigureAwait(false);
+            if (assistantContent is not null && delivery.LastSegment is { ReachedOrUnconfirmed: true })
+            {
+                turnContext.Reply.MarkSegmentDelivered();
+            }
+        }
 
         this.LogToolCallsRequested(session.ConversationId, toolCalls.Count, round + 1);
 
@@ -1245,6 +1425,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // Execute each tool call and add results to history
         foreach (var toolCall in toolCalls)
         {
+            if (mode.NudgeRound && !ReplyRule.IsNoReply(toolCall.Name))
+            {
+                // Reply required: answer the call without running it (keeps tool_call/tool pairing valid).
+                session.AddMessage(new LlmMessage { Role = "tool", Content = ReplyRule.SkippedToolResult, ToolCallId = toolCall.Id });
+                continue;
+            }
+
             // TELEMETRY-ONLY redaction: an mcp__* tool's args/output are sensitive by default
             // (incident content, PII, telemetry). Sanitized values are used ONLY for the
             // Bridge-facing ToolExecutionMessage, the log line below, and the persisted tool-call
@@ -1302,6 +1489,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         await delivery.FlushAttributionPatchesAsync(cancellationToken).ConfigureAwait(false);
 
         // Drain any user messages that arrived during tool execution
+        var mergedDirected = false;
         var pendingMessages = session.DrainPendingMessages();
         if (pendingMessages.Count > 0)
         {
@@ -1324,6 +1512,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                     session.EnqueuePending(pending);
                     this.LogComposerMessageDeferred(session.ConversationId, pending.Source);
                     continue;
+                }
+
+                if (pendingBehavior.RequiresReplyOutcome)
+                {
+                    // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
+                    turnContext.Reply.AddMerged(pending.CorrelationId);
+                    mergedDirected = true;
                 }
 
                 var userText = pendingBehavior.PendingInjectionLabelPrefix is { } prefix
@@ -1357,6 +1552,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             await this.compaction.CompactConversationAsync(session, cancellationToken).ConfigureAwait(false);
             session.LastCompactionRound = round;
+        }
+
+        var noReplyThisRound = turnContext.Reply.NoReplyRequested && toolCalls.Any(c => ReplyRule.IsNoReply(c.Name));
+        if ((mode.NudgeRound || noReplyThisRound) && !mergedDirected)
+        {
+            return ToolRoundOutcome.EndTurn;
         }
 
         // Loop back for next LLM call with tool results

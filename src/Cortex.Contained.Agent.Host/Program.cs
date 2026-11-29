@@ -1061,7 +1061,9 @@ builder.Services.AddSingleton(sp =>
         ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
         stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>(),
         digests: sp.GetRequiredService<IConversationDigestStore>(),
-        outbox: sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>()));
+        outbox: sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>(),
+        replyRuleOptions: sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>>(),
+        replyOutcomes: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes

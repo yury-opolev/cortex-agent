@@ -34,6 +34,7 @@ internal sealed partial class PromptAssembler
     private readonly OwnerClock? ownerClock;
     private readonly StateSnapshotBuilder? stateSnapshots;
     private readonly IConversationDigestStore? digests;
+    private readonly Func<bool>? replyRuleNote;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -56,9 +57,11 @@ internal sealed partial class PromptAssembler
         History.HistoryToolsSwitch? historyTools = null,
         OwnerClock? ownerClock = null,
         StateSnapshotBuilder? stateSnapshots = null,
-        IConversationDigestStore? digests = null)
+        IConversationDigestStore? digests = null,
+        Func<bool>? replyRuleNote = null)
     {
         this.digests = digests;
+        this.replyRuleNote = replyRuleNote;
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
         this.stateSnapshots = stateSnapshots;
@@ -122,6 +125,10 @@ internal sealed partial class PromptAssembler
 
         var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values)
             + Memory.MemorySources.TruthfulnessRule;
+        if (this.replyRuleNote?.Invoke() == true)
+        {
+            systemPrompt += ReplyRule.SystemPromptNote;
+        }
 
         if (this.ownerClock is not null)
         {
