@@ -20,12 +20,16 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 /// NFKC-normalised and stripped of zero-width characters first, so obfuscated spellings cannot slip through.
 /// The output is then checked with the leakage check's own rules (<see cref="ResidualRules"/>): what it would still flag
 /// (a value created by a replacement, e.g. a pseudonym ending in digits glued to digits, or left by a skipped overlap) is
-/// replaced too, never a produced pseudonym itself, until nothing is flagged (at most <see cref="MaxPasses"/> passes).
+/// replaced too, never a produced pseudonym itself, until nothing is flagged (at most <see cref="MaxPasses"/> passes);
+/// whatever is still flagged then (values glued beyond what the passes untangle) becomes <see cref="Redacted"/>.
 /// </summary>
 public sealed partial class TextSanitiser
 {
     /// <summary>Passes over a text at most: the sanitising pass plus re-checks of its own output.</summary>
     public const int MaxPasses = 3;
+
+    /// <summary>Stands in for anything the leakage check would still flag after <see cref="MaxPasses"/> passes.</summary>
+    public const string Redacted = "[redacted]";
 
     private readonly SanitiserLexicon dictionary;
     private readonly PseudonymMap map;
@@ -69,7 +73,61 @@ public sealed partial class TextSanitiser
             (output, owners) = Apply(output, owners, edits);
         }
 
-        return output;
+        return this.RedactRemaining(output);
+    }
+
+    // The last resort, for values glued together beyond what the passes untangle: what the leakage check would still flag is
+    // replaced by an inert marker no rule matches (GUID characters stay). Each round removes flagged text, so it ends.
+    private string RedactRemaining(string text)
+    {
+        for (var round = 0; round < 8; round++)
+        {
+            var guids = ResidualRules.GuidSpans(text);
+            var flagged = new bool[text.Length];
+            void Mark(int index, int length)
+            {
+                for (var i = index; i < index + length; i++)
+                {
+                    flagged[i] = !ResidualRules.OverlapsGuid(guids, i, 1);
+                }
+            }
+
+            foreach (var residual in ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts)
+                .Concat(ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts, decodeEscapes: false)))
+            {
+                Mark(residual.Index, residual.Length);
+            }
+
+            var (decoded, starts, ends) = ResidualRules.DecodeJsonEscapes(text);
+            foreach (var term in this.dictionary.FindTerms(decoded))
+            {
+                var start = starts is null ? term.Index : starts[term.Index];
+                var end = ends is null ? term.Index + term.Length : ends[term.Index + term.Length - 1];
+                Mark(start, end - start);
+            }
+
+            if (!flagged.Contains(true))
+            {
+                return text;
+            }
+
+            var output = new StringBuilder(text.Length);
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (!flagged[i])
+                {
+                    output.Append(text[i]);
+                }
+                else if (i == 0 || !flagged[i - 1])
+                {
+                    output.Append(Redacted);
+                }
+            }
+
+            text = output.ToString();
+        }
+
+        return text;
     }
 
     // The output and, per character, the replacement that produced it (0: kept from the input; null: nothing was replaced).
@@ -156,11 +214,18 @@ public sealed partial class TextSanitiser
                 var end = index + length;
                 // The decoded value, so an escaped spelling gets the pseudonym of the plain one.
                 var value = index == residual.Index && length == residual.Length ? residual.Value : ResidualRules.Decode(text.Substring(index, length));
-                Edit(index, length, (index > 0 && Produced(index - 1) ? " " : string.Empty) + this.Pseudonym(residual.Kind, value) + (end < text.Length && Produced(end) ? " " : string.Empty));
+                Edit(index, length, (index > 0 && Kept(index - 1) ? " " : string.Empty) + this.Pseudonym(residual.Kind, value) + (end < text.Length && Kept(end) ? " " : string.Empty));
             }
 
             if (pieces.Count > 0)
             {
+                continue;
+            }
+
+            // A replacement made a URL of a pseudonym (Bjørnebozih://Bjørnebo.test → Org…zih://Org…): a space after :// ends it.
+            if (residual.Kind == ResidualRules.UrlHost)
+            {
+                Edit(text.LastIndexOf("://", residual.Index, StringComparison.Ordinal) + 3, 0, " ");
                 continue;
             }
 
@@ -182,12 +247,20 @@ public sealed partial class TextSanitiser
         var (decoded, starts, ends) = ResidualRules.DecodeJsonEscapes(text);
         foreach (var term in this.dictionary.FindTerms(decoded))
         {
-            var start = starts is null ? term.Index : starts[term.Index];
-            var end = ends is null ? term.Index + term.Length : ends[term.Index + term.Length - 1];
-            if (!Enumerable.Range(start, end - start).Any(Produced) && this.dictionary.Lookup(term.Term) is { } entry)
+            int Raw(int i) => starts is null ? i : starts[i];
+            int RawEnd(int i) => ends is null ? i + 1 : ends[i];
+            var start = Raw(term.Index);
+            var baseEnd = RawEnd(term.Index + term.Length - term.Suffix.Length - 1);
+            var end = RawEnd(term.Index + term.Length - 1);
+            if (Enumerable.Range(start, baseEnd - start).Any(Produced) || this.dictionary.Lookup(term.Term) is not { } entry)
             {
-                Edit(start, end - start, (start > 0 && Produced(start - 1) ? " " : string.Empty) + this.TermPseudonym(entry) + term.Suffix + (end < text.Length && Produced(end) ? " " : string.Empty));
+                continue;
             }
+
+            // The inflection may run into a pseudonym (Bjørnebo + gps…): only the letters before it go with the term.
+            var cut = Enumerable.Range(baseEnd, end - baseEnd).FirstOrDefault(Produced, end);
+            var suffix = text[baseEnd..cut];
+            Edit(start, cut - start, (start > 0 && Kept(start - 1) ? " " : string.Empty) + this.TermPseudonym(entry) + suffix + (cut < text.Length && Kept(cut) ? " " : string.Empty));
         }
 
         edits.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Length.CompareTo(b.Length));
@@ -309,12 +382,32 @@ public sealed partial class TextSanitiser
     {
         var host = url.Groups["host"].Value.ToLowerInvariant();
         var rest = url.Groups["rest"].Value;
-        var keptHost = this.dictionary.PublicHosts.Contains(host) ? host : this.map.For("host", host);
-        return url.Groups["scheme"].Value + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
+        // A public host stays as written unless it holds a dictionary term (mette2024.dk): then it is a host like any other.
+        var keptHost = this.dictionary.PublicHosts.Contains(host) && !this.HasTerm(host) ? host : this.map.For("host", host);
+        return this.ReplaceTerms(url.Groups["scheme"].Value) + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
     }
 
-    // Any scheme (http, https, wss, ftp, sftp, ssh, …) and internationalised host names.
-    [GeneratedRegex(@"(?<scheme>[A-Za-z]{2,10})://(?<host>[\p{L}\p{N}.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private bool HasTerm(string text) => this.dictionary.FindTerms(text).Any(t => this.dictionary.Lookup(t.Term) is not null);
+
+    private string ReplaceTerms(string text)
+    {
+        var output = new StringBuilder(text.Length);
+        var position = 0;
+        foreach (var term in this.dictionary.FindTerms(text))
+        {
+            if (term.Index >= position && this.dictionary.Lookup(term.Term) is { } entry)
+            {
+                output.Append(text, position, term.Index - position).Append(this.TermPseudonym(entry)).Append(term.Suffix);
+                position = term.Index + term.Length;
+            }
+        }
+
+        return output.Append(text, position, text.Length - position).ToString();
+    }
+
+    // Any scheme (http, https, wss, ftp, sftp, ssh, …) starting a word (a letter after an escape such as \n counts as a
+    // start), optional userinfo (dropped), internationalised host names.
+    [GeneratedRegex(@"(?<!(?<!\\)\p{L})(?<scheme>[A-Za-z]{2,10})://(?:[^\s/@<>""'\\]+@)?(?<host>[\p{L}\p{N}.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlPattern();
 
     // A handle has at least one letter; an all-digit mention (<@123…>) is a chat id and goes to the number rule.

@@ -60,7 +60,13 @@ public sealed class LeakageScanner
         this.findings.Select(f => new LeakageFinding(f.Key.Location, f.Key.Kind, f.Value.Count) { Shapes = f.Value.Shapes.ToList() }).OrderBy(f => f.Location, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
 
     /// <summary>Scans one sanitised text found at <paramref name="location"/> (e.g. <c>messages.Content</c>).</summary>
-    public void Scan(string location, string? text)
+    /// <param name="location">Where the text is (reported, never the text).</param>
+    /// <param name="text">The text.</param>
+    /// <param name="termsOnly">
+    /// Only dictionary terms: a program-written file copied as is (analysis plan, ablation grid) holds seeds and counts,
+    /// not personal identifiers, but owner-edited text in it may name someone.
+    /// </param>
+    public void Scan(string location, string? text, bool termsOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(location);
         this.Scanned++;
@@ -79,7 +85,7 @@ public sealed class LeakageScanner
             }
         }
 
-        if (this.termsOnly)
+        if (this.termsOnly || termsOnly)
         {
             return;
         }

@@ -134,6 +134,17 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task FreezeAsync_ProgramWrittenPlanWithAPhoneShapedSeed_Passes()
+    {
+        // The plan writer puts the bootstrap seed in the plan ("seed 20261121"): eight digits, but no personal data.
+        var sources = await SeedAsync(this.State, this.keys, this.protection, plan: "# plan\nsplit seed 20261121, 30 % dev\n(10,000 resamples, seed 20261121) and 123456789012");
+
+        var result = await FrozenCorpusBuilder.FreezeAsync(sources, this.Store, this.protection, TimeProvider.System, CancellationToken.None);
+
+        Assert.True(result.Manifest is not null, string.Join("; ", result.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
     public async Task FreezeAsync_DatasetChangedSinceRegistration_Refused()
     {
         var sources = await SeedAsync(this.State, this.keys, this.protection);
