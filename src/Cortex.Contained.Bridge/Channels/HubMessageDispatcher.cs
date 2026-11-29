@@ -269,7 +269,20 @@ public sealed partial class HubMessageDispatcher
             return;
         }
 
+        if (client.TakeWaiterDelivery(response.OutboxId))
+        {
+            // The API caller waiting on this conversation already received it; the API channel is not a registered channel.
+            await this.RememberAndReportAsync(client, response.OutboxId, ok: true, errorKind: null).ConfigureAwait(false);
+            return;
+        }
+
         var (ok, errorKind) = await this.DeliverResponseAsync(response, tenantId).ConfigureAwait(false);
+        if (!ok && errorKind == DeliveryErrorKind.NotFound && IsApiConversation(response.ConversationId))
+        {
+            // The API caller stopped waiting (timeout): there is no channel to fail, so there is nothing to report.
+            return;
+        }
+
         await this.RememberAndReportAsync(client, response.OutboxId, ok, errorKind).ConfigureAwait(false);
     }
 
@@ -340,7 +353,18 @@ public sealed partial class HubMessageDispatcher
             return;
         }
 
+        if (client.TakeWaiterDelivery(agentError.OutboxId))
+        {
+            await this.RememberAndReportAsync(client, agentError.OutboxId, ok: true, errorKind: null).ConfigureAwait(false);
+            return;
+        }
+
         var (ok, errorKind) = await this.DeliverErrorAsync(agentError, tenantId).ConfigureAwait(false);
+        if (!ok && errorKind == DeliveryErrorKind.NotFound && IsApiConversation(agentError.ConversationId))
+        {
+            return;
+        }
+
         await this.RememberAndReportAsync(client, agentError.OutboxId, ok, errorKind).ConfigureAwait(false);
     }
 
@@ -389,6 +413,8 @@ public sealed partial class HubMessageDispatcher
             return (false, DeliveryErrorKind.Rejected);
         }
     }
+
+    private static bool IsApiConversation(string conversationId) => conversationId.StartsWith("api-", StringComparison.Ordinal);
 
     private async Task RememberAndReportAsync(HubClient client, string? outboxId, bool ok, DeliveryErrorKind? errorKind)
     {

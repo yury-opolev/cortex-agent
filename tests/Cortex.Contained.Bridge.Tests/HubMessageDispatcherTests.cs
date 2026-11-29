@@ -535,6 +535,42 @@ public class HubMessageDispatcherTests : IAsyncDisposable
         Assert.Equal(DeliveryErrorKind.NotFound, result.ErrorKind);
     }
 
+    [Fact]
+    public async Task OnResponseComplete_ApiWaiterSatisfied_ReportsOkWithoutChannel()
+    {
+        var waiter = _hubClient.WaitForResponseAsync("api-default", TimeSpan.FromSeconds(30), CancellationToken.None);
+        var response = new ResponseCompleteMessage { ConversationId = "api-default", MessageId = "m1", FullText = "hi", OutboxId = "ob_api" };
+
+        Assert.True(_hubClient.CompleteResponse(response));
+        await RaiseResponseCompleteOn(_hubClient, response);
+
+        Assert.Equal("hi", (await waiter).FullText);
+        var report = Assert.Single(_reports);
+        Assert.Equal("ob_api", report.OutboxId);
+        Assert.True(report.Ok);
+    }
+
+    [Fact]
+    public async Task OnResponseComplete_ApiConversationWithoutWaiter_NoReport()
+    {
+        await RaiseResponseCompleteOn(_hubClient, new ResponseCompleteMessage { ConversationId = "api-default", MessageId = "m1", FullText = "late", OutboxId = "ob_late" });
+
+        Assert.Empty(_reports);
+    }
+
+    [Fact]
+    public async Task OnError_ApiWaiterFailed_ReportsOk()
+    {
+        var waiter = _hubClient.WaitForResponseAsync("api-default", TimeSpan.FromSeconds(30), CancellationToken.None);
+        var error = new AgentErrorMessage { ConversationId = "api-default", ErrorCode = "LLM_ERROR", Message = "boom", OutboxId = "ob_err" };
+
+        _hubClient.FailPendingResponse(error);
+        await RaiseErrorEventOn(_hubClient, error);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => waiter);
+        Assert.True(Assert.Single(_reports).Ok);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static IChannel CreateMockChannel(
