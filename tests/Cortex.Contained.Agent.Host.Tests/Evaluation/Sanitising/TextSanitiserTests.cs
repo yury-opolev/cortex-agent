@@ -349,6 +349,59 @@ public sealed class TextSanitiserTests
         Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(15)));
     }
 
+    private static readonly string[] UrlLexicon =
+    [
+        """{"term":"Alvenia","kind":"person"}""",
+        """{"term":"Mette","kind":"person"}""",
+        """{"term":"Krøllvik","kind":"place"}""",
+        """{"term":"Bjørnebo","kind":"org"}""",
+        """{"term":"mette2024.dk","kind":"public-host"}""",
+        """{"term":"krøllvik.dk","kind":"public-host"}""",
+        """{"term":"blog.alvenia.org","kind":"public-host"}""",
+        """{"term":"bjørnebo.example.org","kind":"public-host"}""",
+        """{"term":"example.org","kind":"public-host"}""",
+    ];
+
+    // Terms in every part of a URL: public and private hosts (glued to digits, before the TLD, in subdomains), any
+    // scheme of 2-10 letters, userinfo, port, path, query, trailing punctuation; plain, quoted and inside JSON.
+    private static IEnumerable<string> UrlTexts(Random random)
+    {
+        string[] hosts = ["mette2024.dk", "krøllvik.dk", "blog.alvenia.org", "bjørnebo.example.org", "example.org", "Mette2024.dk", "KRØLLVIK.DK", "alvenia.test", "mette.example.org", "files.krollvik.net", "bjørnebo2.dk"];
+        string[] users = ["", "alvenia@", "mette:pw@", "x@"];
+        string[] ports = ["", ":8080", ":21"];
+        string[] paths = ["", "/", "/Alvenia/x", "/a?q=Mette&b=1", "/#krøllvik", "/files/Bjørnebo2024.pdf"];
+        string[] tails = ["", ".", ",", ")", "\"", " ok"];
+        for (var i = 0; i < 600; i++)
+        {
+            var scheme = new string(Enumerable.Range(0, random.Next(2, 11)).Select(_ => (char)('a' + random.Next(26))).ToArray());
+            var url = scheme + "://" + users[random.Next(users.Length)] + hosts[random.Next(hosts.Length)] + ports[random.Next(ports.Length)] + paths[random.Next(paths.Length)];
+            var text = "see " + url + tails[random.Next(tails.Length)];
+            yield return text;
+            yield return "(" + url + ")";
+            yield return System.Text.Json.JsonSerializer.Serialize(new { q = text }, System.Text.Json.JsonSerializerOptions.Web);
+        }
+    }
+
+    [Fact]
+    public void Sanitise_TermsAnywhereInUrls_LeakageCheckFindsNoTerm()
+    {
+        var lexicon = Dictionary(UrlLexicon);
+        var sanitiser = Sanitiser(lexicon);
+        var failures = new List<string>();
+        foreach (var text in UrlTexts(new Random(9001)))
+        {
+            var output = sanitiser.Sanitise(text);
+            var scanner = new LeakageScanner(lexicon, sanitiser.Pseudonyms);
+            scanner.Scan("messages.Content", output);
+            if (scanner.Findings.Any(f => f.Kind == "dictionary-term"))
+            {
+                failures.Add(text + " => " + output);
+            }
+        }
+
+        Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(15)));
+    }
+
     [Fact]
     public void Sanitise_CleanText_Unchanged()
     {

@@ -309,8 +309,27 @@ public sealed partial class TextSanitiser
     {
         var host = url.Groups["host"].Value.ToLowerInvariant();
         var rest = url.Groups["rest"].Value;
-        var keptHost = this.dictionary.PublicHosts.Contains(host) ? host : this.map.For("host", host);
-        return url.Groups["scheme"].Value + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
+        // A public host stays as written unless it holds a dictionary term (mette2024.dk): then it is a host like any other.
+        var keptHost = this.dictionary.PublicHosts.Contains(host) && !this.HasTerm(host) ? host : this.map.For("host", host);
+        return this.ReplaceTerms(url.Groups["scheme"].Value) + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
+    }
+
+    private bool HasTerm(string text) => this.dictionary.FindTerms(text).Any(t => this.dictionary.Lookup(t.Term) is not null);
+
+    private string ReplaceTerms(string text)
+    {
+        var output = new StringBuilder(text.Length);
+        var position = 0;
+        foreach (var term in this.dictionary.FindTerms(text))
+        {
+            if (term.Index >= position && this.dictionary.Lookup(term.Term) is { } entry)
+            {
+                output.Append(text, position, term.Index - position).Append(this.TermPseudonym(entry)).Append(term.Suffix);
+                position = term.Index + term.Length;
+            }
+        }
+
+        return output.Append(text, position, text.Length - position).ToString();
     }
 
     // Any scheme (http, https, wss, ftp, sftp, ssh, …) and internationalised host names.
