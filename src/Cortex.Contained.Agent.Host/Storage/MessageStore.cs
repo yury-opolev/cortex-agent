@@ -666,6 +666,7 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
         this.InitializeEventsSchema();
         this.InitializeDigestSchema();
         this.InitializeOutboxSchema();
+        this.InitializeNotifyQueueSchema();
     }
 
     private bool ColumnExists(string table, string column)

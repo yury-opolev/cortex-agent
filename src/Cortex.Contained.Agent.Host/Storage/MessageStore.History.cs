@@ -267,6 +267,7 @@ public sealed partial class MessageStore
                 var (deletedEvents, spillFiles) = await this.DeleteEventsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
                 await this.DeleteOverlappingDigestsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
                 await this.DeleteOutboxRowsForPurgeAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+                await this.DeleteNotifyRowsForPurgeAsync(transaction, cancellationToken).ConfigureAwait(false);
                 var purgeGeneration = await this.BumpPurgeGenerationAsync(transaction, cancellationToken).ConfigureAwait(false);
                 await this.AppendPurgeAsync(transaction, request.Scope, purgeGeneration, cancellationToken).ConfigureAwait(false);
                 await this.InsertEventAsync(

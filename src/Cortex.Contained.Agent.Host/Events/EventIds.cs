@@ -21,6 +21,12 @@ public static class EventIds
     /// <summary>Prefix of an outbox row ID.</summary>
     public const string OutboxPrefix = "ob_";
 
+    /// <summary>Prefix of a notification queue item ID.</summary>
+    public const string QueuePrefix = "nq_";
+
+    /// <summary>Prefix of a mute rule ID.</summary>
+    public const string MuteRulePrefix = "mr_";
+
     private static readonly SearchValues<char> hex = SearchValues.Create("0123456789abcdef");
 
     /// <summary>A new event (evidence) ID.</summary>
@@ -34,6 +40,12 @@ public static class EventIds
 
     /// <summary>A new outbox row ID.</summary>
     public static string NewOutboxId() => OutboxPrefix + Next();
+
+    /// <summary>A new notification queue item ID.</summary>
+    public static string NewQueueId() => QueuePrefix + Next();
+
+    /// <summary>A new mute rule ID.</summary>
+    public static string NewMuteRuleId() => MuteRulePrefix + Next();
 
     /// <summary>True when <paramref name="value"/> has the exact shape of an event ID.</summary>
     public static bool IsEventId(string? value) =>
