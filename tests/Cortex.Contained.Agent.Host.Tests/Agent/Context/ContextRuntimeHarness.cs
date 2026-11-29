@@ -1,5 +1,6 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Context;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Hubs;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Agent.Host.Storage;
@@ -25,7 +26,8 @@ internal static class ContextRuntimeHarness
         AgentMessageChannel channel,
         IReadOnlyList<IAgentTool>? tools = null,
         OwnerClock? clock = null,
-        StateSnapshotBuilder? stateSnapshots = null)
+        StateSnapshotBuilder? stateSnapshots = null,
+        IConversationDigestStore? digests = null)
     {
         var activeChannelStore = new ActiveChannelStore();
         var toolRegistry = new ToolRegistry(tools ?? [], activeChannelStore, NullLogger<ToolRegistry>.Instance);
@@ -45,7 +47,8 @@ internal static class ContextRuntimeHarness
             new ModelProvider(), imageAging,
             messageStore: Substitute.For<IMessageStore>(),
             ownerClock: clock,
-            stateSnapshots: stateSnapshots);
+            stateSnapshots: stateSnapshots,
+            digests: digests);
     }
 
     public static AgentMessage UserMessage(string conversationId, string text, DateTimeOffset? at = null) => new()

@@ -121,6 +121,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly Events.DeliveryReportBuilder? deliveryReports;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
+    private readonly Context.Digest.IConversationDigestStore digests;
 
     /// <summary>
     /// Safety-net round limit. The real termination signals are: model stops calling tools,
@@ -199,8 +200,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.DeliveryReportBuilder? deliveryReports = null,
         History.HistoryToolsSwitch? historyTools = null,
         OwnerClock? ownerClock = null,
-        Context.StateSnapshotBuilder? stateSnapshots = null)
+        Context.StateSnapshotBuilder? stateSnapshots = null,
+        Context.Digest.IConversationDigestStore? digests = null)
     {
+        this.digests = digests ?? new Context.Digest.InMemoryConversationDigestStore();
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
         this.deliveries = deliveries;
@@ -252,7 +255,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             compactionOptions,
             imageDescriber,
             memorySettingsStore,
-            ownerClock: ownerClock);
+            ownerClock: ownerClock,
+            digests: this.digests);
         this.promptAssembler = new PromptAssembler(
             this.LoadPersonality,
             modelProvider,
@@ -265,7 +269,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             systemPromptStore,
             historyTools,
             ownerClock,
-            stateSnapshots);
+            stateSnapshots,
+            this.digests);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -1979,13 +1984,21 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             Timestamp = m.Timestamp,
         }).ToList();
 
-        this.sessions.Seed(channelId, llmMessages, this.sessionConfig.MaxHistory);
-        this.LogHistorySeeded(channelId, messages.Length);
+        // The digest already covers everything up to CoversThroughTs (the snapshot was lost but
+        // messages.db survived): re-feeding it would duplicate context.
+        var digest = await this.digests.GetDigestAsync(channelId, cancellationToken).ConfigureAwait(false);
+        if (digest is not null)
+        {
+            llmMessages = llmMessages.Where(m => m.Timestamp > digest.CoversThroughTs).ToList();
+        }
 
-        // Compact seeded history if it's large enough. This replaces older messages
-        // with a summary, keeping the most recent exchanges for immediate context.
+        this.sessions.Seed(channelId, llmMessages, this.sessionConfig.MaxHistory);
+        this.LogHistorySeeded(channelId, llmMessages.Count);
+
+        // Compact seeded history if it's large enough. This evicts older messages into the
+        // conversation digest, keeping the most recent exchanges for immediate context.
         // Important details are already preserved in long-term memory.
-        if (messages.Length >= SeedCompactionThreshold)
+        if (llmMessages.Count >= SeedCompactionThreshold)
         {
             if (this.sessions.TryGet(channelId, out var session) && session is not null)
             {
@@ -2000,35 +2013,50 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     }
 
     /// <inheritdoc />
-    public Task ResetSessionAsync(string channelId, CancellationToken cancellationToken)
+    public async Task ResetSessionAsync(string channelId, CancellationToken cancellationToken)
     {
         this.sessions.Reset(channelId);
         // Also drop any transfer snapshot for this channel — if the user is clearing
         // the channel they explicitly don't want the pre-transfer history coming back
         // via a later revert_transfer call.
         this.transferSnapshots.TryRemove(channelId, out _);
+
+        // The owner asked for a clean slate: the digest of the evicted past goes too.
+        if (await this.digests.DeleteDigestAsync(channelId, cancellationToken).ConfigureAwait(false))
+        {
+            this.LogDigestDeleted(channelId, "reset");
+        }
+
         this.LogSessionReset(channelId);
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
-    public Task ResetRecallExposedSessionsAsync(CancellationToken cancellationToken)
+    public async Task ResetRecallExposedSessionsAsync(CancellationToken cancellationToken)
     {
         foreach (var channelId in this.sessions.ResetRecallExposed())
         {
             this.transferSnapshots.TryRemove(channelId, out _);
-        }
 
-        return Task.CompletedTask;
+            // A digest may quote recalled, now-purged text.
+            if (await this.digests.DeleteDigestAsync(channelId, cancellationToken).ConfigureAwait(false))
+            {
+                this.LogDigestDeleted(channelId, "recall_reset");
+            }
+        }
     }
 
     /// <inheritdoc />
-    public Task ResetAllSessionsAsync(CancellationToken cancellationToken)
+    public async Task ResetAllSessionsAsync(CancellationToken cancellationToken)
     {
         this.sessions.ResetAll();
         this.transferSnapshots.Clear();
+        var deletedDigests = await this.digests.DeleteAllDigestsAsync(cancellationToken).ConfigureAwait(false);
+        if (deletedDigests > 0)
+        {
+            this.LogDigestDeleted("*", "reset_all");
+        }
+
         this.LogAllSessionsReset();
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -2412,6 +2440,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Session reset for channel {ChannelId}")]
     private partial void LogSessionReset(string channelId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[digest] {ConversationId} deleted ({Reason})")]
+    private partial void LogDigestDeleted(string conversationId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "All sessions reset")]
     private partial void LogAllSessionsReset();
