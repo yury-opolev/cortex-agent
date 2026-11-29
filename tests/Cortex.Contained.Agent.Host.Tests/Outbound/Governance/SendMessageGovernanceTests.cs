@@ -120,4 +120,16 @@ public sealed class SendMessageGovernanceTests : IDisposable
             Arg.Is<OutboundRequest>(r => r.Urgent && r.UrgentReason == UrgentReasons.Safety && r.NotifyExpiresAfter == TimeSpan.FromMinutes(15)),
             Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task Execute_Delivered_AppendsTheGroundingNote()
+    {
+        this.dispatcher
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>(), Arg.Any<NotifyHints?>())
+            .Returns(new ProactiveDispatchResult { Success = true, GroundingNote = "Grounding: 1 found in this run's data." });
+
+        var result = await this.tool.ExecuteAsync("""{"channel":"discord","text":"You slept 7h47m"}""", Context, CancellationToken.None);
+
+        Assert.Equal("Message sent successfully Grounding: 1 found in this run's data.", result.Content);
+    }
 }

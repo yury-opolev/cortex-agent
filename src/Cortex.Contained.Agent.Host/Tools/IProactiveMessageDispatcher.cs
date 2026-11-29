@@ -79,4 +79,7 @@ internal sealed record ProactiveDispatchResult
     /// governed as normal). A queued/muted/expired send is still <see cref="Success"/>: the producer must not retry.
     /// </summary>
     public string? Note { get; init; }
+
+    /// <summary>Grounding labels of the sent text for the sender's tool result (<c>Grounding: 3 found …</c>), or null.</summary>
+    public string? GroundingNote { get; init; }
 }

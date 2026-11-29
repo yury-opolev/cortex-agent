@@ -110,7 +110,13 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
         {
             case OutboxState.Sent or OutboxState.Delivered:
                 this.LogDispatchSucceeded(channelId, result.ConversationId);
-                return new ProactiveDispatchResult { Success = true, ConversationId = result.ConversationId, Note = result.GovernanceNote };
+                return new ProactiveDispatchResult
+                {
+                    Success = true,
+                    ConversationId = result.ConversationId,
+                    Note = result.GovernanceNote,
+                    GroundingNote = Events.Grounding.GroundingRenderer.ToolResultNote(result.Grounding, historyText),
+                };
             case OutboxState.Ambiguous:
                 this.LogDispatchFailed(channelId, "unconfirmed");
                 return new ProactiveDispatchResult

@@ -256,8 +256,9 @@ internal sealed class SendMessageTool : IAgentTool
 
             if (dispatchResult.Success)
             {
-                return AgentToolResult.Ok(dispatchResult.Note ?? ("Message sent successfully" +
-                              (dispatchResult.ConversationId is not null ? $" (conversation: {dispatchResult.ConversationId})" : string.Empty)));
+                var sent = dispatchResult.Note ?? ("Message sent successfully" +
+                              (dispatchResult.ConversationId is not null ? $" (conversation: {dispatchResult.ConversationId})" : string.Empty));
+                return AgentToolResult.Ok(dispatchResult.GroundingNote is { } grounding ? sent + " " + grounding : sent);
             }
 
             return AgentToolResult.Fail(dispatchResult.Error ?? "Failed to send message.");
