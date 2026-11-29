@@ -171,7 +171,7 @@ public static class EvalCorpusCli
 
         foreach (var finding in scanner.Findings)
         {
-            await run.Output.WriteLineAsync($"finding: {finding.Location} {finding.Kind} ×{finding.Count}").ConfigureAwait(false);
+            await run.Output.WriteLineAsync("finding: " + finding.Describe()).ConfigureAwait(false);
         }
 
         await run.Output.WriteLineAsync(scanner.Passed
@@ -193,7 +193,7 @@ public static class EvalCorpusCli
         {
             foreach (var finding in result.Findings)
             {
-                await run.Output.WriteLineAsync($"leak: {finding.Location} {finding.Kind} ×{finding.Count}").ConfigureAwait(false);
+                await run.Output.WriteLineAsync("leak: " + finding.Describe()).ConfigureAwait(false);
             }
 
             await run.Output.WriteLineAsync(
