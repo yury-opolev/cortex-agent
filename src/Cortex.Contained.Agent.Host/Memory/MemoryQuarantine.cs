@@ -60,12 +60,14 @@ public sealed class MemoryQuarantine : IDisposable
     private readonly IMemoryCreationTimes memories;
     private readonly TimeProvider time;
     private readonly SemaphoreSlim decisionLock = new(1, 1);
+    private readonly MemoryMcp.Core.Services.IMemoryService? memoryService;
 
-    public MemoryQuarantine(IMemoryQuarantineSource source, IMemoryCreationTimes memories, TimeProvider time)
+    public MemoryQuarantine(IMemoryQuarantineSource source, IMemoryCreationTimes memories, TimeProvider time, MemoryMcp.Core.Services.IMemoryService? memoryService = null)
     {
         this.source = source;
         this.memories = memories;
         this.time = time;
+        this.memoryService = memoryService;
     }
 
     /// <inheritdoc />
@@ -155,13 +157,58 @@ public sealed class MemoryQuarantine : IDisposable
     public Task KeepAsync(string memoryId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryId);
-        return this.WithDecisionLockAsync(
+        return this.KeepAndStripAsync(memoryId, cancellationToken);
+    }
+
+    private async Task KeepAndStripAsync(string memoryId, CancellationToken cancellationToken)
+    {
+        await this.WithDecisionLockAsync(
             async ct =>
             {
                 await this.source.RecordKeptMemoryAsync(memoryId, this.time.GetUtcNow(), ct).ConfigureAwait(false);
                 return true;
             },
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+        await this.StripGoneSourcesAsync([memoryId], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A kept memory stays visible for good, so its references to deleted messages are dropped (one atomic removal per
+    /// memory). Best effort: the next purge's <c>memory-sources</c> step strips whatever is left.
+    /// </summary>
+    private async Task StripGoneSourcesAsync(IReadOnlyCollection<string> memoryIds, CancellationToken cancellationToken)
+    {
+        if (this.memoryService is null || memoryIds.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var ids = memoryIds.ToHashSet(StringComparer.Ordinal);
+            var kept = (await this.memories.ListCreationTimesAsync(cancellationToken).ConfigureAwait(false))
+                .Where(m => ids.Contains(m.MemoryId) && m.ReferencedMessageIds.Count > 0)
+                .ToList();
+            var referenced = kept.SelectMany(m => m.ReferencedMessageIds).Distinct().ToList();
+            if (referenced.Count == 0)
+            {
+                return;
+            }
+
+            var existing = await this.source.ReadExistingMessageIdsAsync(referenced, cancellationToken).ConfigureAwait(false);
+            foreach (var memory in kept)
+            {
+                var gone = memory.ReferencedMessageIds.Where(id => !existing.Contains(id)).ToList();
+                if (gone.Count > 0)
+                {
+                    await this.memoryService.RemoveSourcesAsync(memory.MemoryId, MemorySources.ReferencesTo(gone), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The keep decision is recorded; the memory-sources step retries the cleanup.
+        }
     }
 
     /// <summary>Quarantined memories with the latest purge whose window contains each one (the Recall review list).</summary>
@@ -227,7 +274,7 @@ public sealed class MemoryQuarantine : IDisposable
     public async Task<(IReadOnlyList<string> Kept, IReadOnlyList<string> Skipped)> KeepManyAsync(IReadOnlyCollection<string> memoryIds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(memoryIds);
-        return await this.WithDecisionLockAsync(
+        var decision = await this.WithDecisionLockAsync(
             async ct =>
             {
                 var quarantined = await this.GetQuarantinedIdsAsync(ct).ConfigureAwait(false);
@@ -242,6 +289,8 @@ public sealed class MemoryQuarantine : IDisposable
                 return ((IReadOnlyList<string>)keep, (IReadOnlyList<string>)skipped);
             },
             cancellationToken).ConfigureAwait(false);
+        await this.StripGoneSourcesAsync(decision.Item1, cancellationToken).ConfigureAwait(false);
+        return decision;
     }
 
     private async Task<IReadOnlySet<string>> InWindowsAsync(IReadOnlyList<QuarantineWindow> windows, bool includeSourceDependents, CancellationToken cancellationToken)

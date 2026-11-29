@@ -33,7 +33,7 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
         this.memoryService.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => new MemoryResult { MemoryId = call.Arg<string>(), Content = "invented", Sources = this.sources[call.Arg<string>()] });
         var clock = new FakeTimeProvider(T0.AddDays(30));
-        this.quarantine = new MemoryQuarantine(this.h.Store, this.times, clock);
+        this.quarantine = new MemoryQuarantine(this.h.Store, this.times, clock, this.memoryService);
         this.consolidation = new MemoryConsolidationService(Substitute.For<Contracts.Llm.ILlmClient>(), this.memoryService, NullLogger<MemoryConsolidationService>.Instance);
         this.purge = new HistoryPurgeService(
             this.h.Store, this.h.Gate, this.h.Projector,
@@ -82,7 +82,9 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
         Assert.Equal(0, result.QuarantinedMemories);
         Assert.DoesNotContain("mixed", await this.quarantine.GetQuarantinedIdsAsync(CancellationToken.None));
         await this.memoryService.Received(1).RemoveSourcesAsync(
-            "mixed", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == MemorySources.Message(inside)), Arg.Any<CancellationToken>());
+            "mixed",
+            Arg.Is<IReadOnlyCollection<string>>(s => s.Contains(MemorySources.Message(inside)) && s.Contains("inferred:msg:777") && !s.Contains(MemorySources.Message(outside))),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -134,6 +136,45 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
         {
             this.consolidation.ReleaseConsolidationLock();
         }
+    }
+
+    [Fact]
+    public async Task Purge_MissingInferredReference_IsStripped()
+    {
+        var inside = await this.h.SayAsync("invented a", 0, channel: "x");
+        this.Memory("inferred-only", T0.AddDays(5), MemorySources.Inferred(inside), "owner-edit:2026-05-09");
+
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None);
+
+        await this.memoryService.Received(1).RemoveSourcesAsync(
+            "inferred-only", Arg.Is<IReadOnlyCollection<string>>(s => s.Contains(MemorySources.Inferred(inside))), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Purge_DependentKeptEarlier_ReferencesToDeletedRowsStripped()
+    {
+        var inside = await this.h.SayAsync("invented a", 0, channel: "x");
+        this.Memory("kept-all-in", T0.AddDays(5), MemorySources.Message(inside));
+        await this.h.Store.RecordKeptMemoryAsync("kept-all-in", T0, CancellationToken.None);
+
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None);
+
+        await this.memoryService.Received(1).RemoveSourcesAsync(
+            "kept-all-in", Arg.Is<IReadOnlyCollection<string>>(s => s.Contains(MemorySources.Message(inside))), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Keep_FullyDependentMemory_StripsItsReferencesToDeletedRows()
+    {
+        var inside = await this.h.SayAsync("invented a", 0, channel: "x");
+        this.Memory("all-in", T0.AddDays(5), MemorySources.Message(inside));
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None);
+        await this.memoryService.DidNotReceiveWithAnyArgs().RemoveSourcesAsync(default!, default!, default);
+
+        await this.quarantine.KeepAsync("all-in", CancellationToken.None);
+
+        await this.memoryService.Received(1).RemoveSourcesAsync(
+            "all-in", Arg.Is<IReadOnlyCollection<string>>(s => s.Contains(MemorySources.Message(inside))), Arg.Any<CancellationToken>());
     }
 
     [Fact]
