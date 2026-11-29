@@ -303,6 +303,30 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Gov
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>()));
+builder.Services.AddSingleton(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone);
+});
+builder.Services.AddSingleton(sp =>
+{
+    var notifyOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>>();
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyControlService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>(),
+        () => notifyOptions.CurrentValue,
+        () => notifySettings.Current,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>(),
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().ZoneLabel);
+});
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore(
     Path.Combine(stateRoot, "notify-settings.json"),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>>()));
