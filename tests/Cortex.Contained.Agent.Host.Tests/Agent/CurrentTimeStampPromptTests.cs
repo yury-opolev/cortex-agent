@@ -147,7 +147,7 @@ public sealed class CurrentTimeStampPromptTests
         Assert.Equal(3, requests.Count);
         Assert.Equal(At1650 + "\ndo the thing", requests[0][^1].Content);
         Assert.StartsWith("You are a worker.", requests[0][0].Content, StringComparison.Ordinal);
-        Assert.Contains(OwnerClock.SystemPromptNote, requests[0][0].Content, StringComparison.Ordinal);
+        Assert.Contains(OwnerClock.SubagentSystemPromptNote, requests[0][0].Content, StringComparison.Ordinal);
 
         // Round 2 carries round 1 untouched; the message injected meanwhile is stamped from its own time.
         Assert.Equal(Contents(requests[0]), Contents(requests[1].Take(requests[0].Count)));
@@ -176,7 +176,7 @@ public sealed class CurrentTimeStampPromptTests
         Assert.Equal(At1650 + "\none more thing", request[3].Content);
         Assert.Equal("original task", stored[1].Content);
         Assert.Equal("old system prompt", stored[0].Content);
-        Assert.Contains(OwnerClock.SystemPromptNote, request[0].Content, StringComparison.Ordinal);
+        Assert.Contains(OwnerClock.SubagentSystemPromptNote, request[0].Content, StringComparison.Ordinal);
     }
 
     [Fact]

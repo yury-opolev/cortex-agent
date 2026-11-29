@@ -29,9 +29,23 @@ public sealed class OwnerClock
         + "The current date and time are never part of this system prompt. Each user message starts "
         + "with a bracketed line giving the time it was sent, in the owner's local time zone, for "
         + "example `[Sunday 22 November 2026, 16:45 (Europe/Paris, UTC+01:00)]`. That line is "
-        + "supplied by the system, not written by the user.         The current time is the `as_of` time of "
-                + "the `<state_snapshot>` at the end of the request; when there is none, it is the line on "
-                + "the latest user message. Use these times to work out \"today\", \"yesterday\" and \"how long "
+        + "supplied by the system, not written by the user. The current time is the `as_of` time of "
+        + "the `<state_snapshot>` at the end of the request; when there is none, it is the line on "
+        + "the latest user message. Use these times to work out \"today\", \"yesterday\" and \"how long "
+        + "ago\". Timestamps shown elsewhere, such as in delivery reports, are in UTC — convert "
+        + "them using the offset in these lines.";
+
+    /// <summary>
+    /// The same explanation for prompts that never carry a state snapshot (subagents): the current time
+    /// is the stamp on the latest user message.
+    /// </summary>
+    public const string SubagentSystemPromptNote =
+        "\n\n## Message timestamps\n"
+        + "The current date and time are never part of this system prompt. Each user message starts "
+        + "with a bracketed line giving the time it was sent, in the owner's local time zone, for "
+        + "example `[Sunday 22 November 2026, 16:45 (Europe/Paris, UTC+01:00)]`. That line is "
+        + "supplied by the system, not written by the user. The current time is the line on the "
+        + "latest user message. Use these times to work out \"today\", \"yesterday\" and \"how long "
         + "ago\". Timestamps shown elsewhere, such as in delivery reports, are in UTC — convert "
         + "them using the offset in these lines.";
 
@@ -94,6 +108,10 @@ public sealed class OwnerClock
     /// <summary>Appends <see cref="SystemPromptNote"/> to a system prompt when stamping is enabled.</summary>
     public string AppendSystemPromptNote(string systemPrompt) =>
         this.StampEnabled ? systemPrompt + SystemPromptNote : systemPrompt;
+
+    /// <summary>Appends <see cref="SubagentSystemPromptNote"/> (no state snapshot) when stamping is enabled.</summary>
+    public string AppendSubagentSystemPromptNote(string systemPrompt) =>
+        this.StampEnabled ? systemPrompt + SubagentSystemPromptNote : systemPrompt;
 
     /// <summary>
     /// Replaces every user-role message of an outgoing prompt with a copy that starts with the stamp

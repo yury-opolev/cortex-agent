@@ -103,7 +103,7 @@ public sealed partial class SubagentCallbacks : IAgentLoopCallbacks
         // Static note first (cache-stable); the todo section below already varies per round.
         if (this.ownerClock is not null && prepared.Count > 0 && prepared[0].Role == "system")
         {
-            prepared[0] = prepared[0] with { Content = this.ownerClock.AppendSystemPromptNote(prepared[0].Content ?? string.Empty) };
+            prepared[0] = prepared[0] with { Content = this.ownerClock.AppendSubagentSystemPromptNote(prepared[0].Content ?? string.Empty) };
         }
 
         // Inject current todo progress into system message
