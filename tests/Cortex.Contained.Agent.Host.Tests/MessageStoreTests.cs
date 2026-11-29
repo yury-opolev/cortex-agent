@@ -135,6 +135,16 @@ public class MessageStoreTests : IAsyncDisposable
         Assert.Equal(3, messages.Count);
     }
 
+    [Fact]
+    public async Task Visibility_Undelivered_ShownInHistoryAndLocatable_NeverSeeded()
+    {
+        var id = await _store.SaveMessageAsync("assistant", "ch", "assistant", "lost", DateTimeOffset.UtcNow, category: MessageCategory.Undelivered);
+
+        Assert.Contains(await _store.GetMessagesAsync("ch", visibility: MessageVisibility.History), m => m.Content == "lost");
+        Assert.DoesNotContain(await _store.GetMessagesAsync("ch", visibility: MessageVisibility.Seeding), m => m.Content == "lost");
+        Assert.Equal(0L, await _store.LocateInHistoryAsync("ch", id, CancellationToken.None));
+    }
+
     // ── Time range queries ─────────────────────────────────────────────
 
     [Fact]

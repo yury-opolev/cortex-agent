@@ -253,9 +253,9 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
         sql += visibility switch
         {
             MessageVisibility.Seeding => " AND Category = 0",              // Normal only
-            MessageVisibility.History => " AND Category IN (0, 2, 3, 4)",  // Normal + System + Proactive + Transfer
+            MessageVisibility.History => " AND Category IN (0, 2, 3, 4, 5)",  // Normal + System + Proactive + Transfer + Undelivered
             MessageVisibility.All => "",                                    // Everything
-            _ => " AND Category IN (0, 2, 3, 4)",
+            _ => " AND Category IN (0, 2, 3, 4, 5)",
         };
 
         // beforeId takes precedence — it's a precise, tie-free cursor

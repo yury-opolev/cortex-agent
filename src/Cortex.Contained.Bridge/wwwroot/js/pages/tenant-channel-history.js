@@ -154,15 +154,16 @@ function tenantChannelHistoryPage() {
         // ── Formatting ───────────────────────────────────────────────
         roleIcon(role) { return role === "user" ? "bi-person-fill" : "bi-robot"; },
         roleBadge(role) { return role === "user" ? "bg-primary" : "bg-success"; },
-        // Categories: 0 Normal, 1 Internal (filtered server-side), 2 System, 3 Proactive, 4 Transfer.
+        // Categories: 0 Normal, 1 Internal (filtered server-side), 2 System, 3 Proactive,         4 Transfer, 5 Undelivered.
         // System and Transfer both render dimmed/italic; Transfer gets its own badge so users can
         // distinguish "the agent moved this conversation here" from a regular system event.
-        isSystemMessage(msg) { return msg.category === 2 || msg.category === 4; },
+                isSystemMessage(msg) { return msg.category === 2 || msg.category === 4 || msg.category === 5; },
         isProactiveMessage(msg) { return msg.category === 3; },
         messageBadge(msg) {
             if (msg.category === 2) return { text: "System", cls: "bg-warning text-dark" };
             if (msg.category === 3) return { text: "Proactive", cls: "bg-info text-dark" };
             if (msg.category === 4) return { text: "Transfer", cls: "bg-secondary text-light" };
+                        if (msg.category === 5) return { text: "Undelivered", cls: "bg-danger text-light" };
             return null;
         },
         formatTime(ts) {

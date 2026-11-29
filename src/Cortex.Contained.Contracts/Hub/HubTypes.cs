@@ -107,6 +107,11 @@ public enum MessageCategory
     /// (no special badge) but excluded from seeding so the marker never feeds back into
     /// the LLM context on a re-seed.</summary>
     Transfer = 4,
+
+    /// <summary>An outbound message that never reached its channel (outbox row failed or expired).
+    /// Visible in the chat UI (greyed, "Undelivered" badge) but excluded from seeding, recall and
+    /// history injection, so the agent never believes the owner received it.</summary>
+    Undelivered = 5,
 }
 
 /// <summary>Information about tool execution.</summary>
