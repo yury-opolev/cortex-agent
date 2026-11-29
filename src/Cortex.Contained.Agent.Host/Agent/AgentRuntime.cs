@@ -259,8 +259,6 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<PromptAssembler>.Instance,
             selfNotesStore,
             skillRegistry,
-            subagentStore,
-            todoResolver,
             imageDescriber,
             systemPromptStore,
             historyTools,
