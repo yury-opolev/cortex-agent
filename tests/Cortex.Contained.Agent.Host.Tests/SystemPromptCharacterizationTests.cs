@@ -64,9 +64,24 @@ public class SystemPromptCharacterizationTests
         //   - isVoice is false -> no voice-mode block
         //   - subagentStore is null -> no "## Active background tasks"
         //   - todoResolver is null -> no "## Active plans"
-        var expected = "You are a test." + "\n\n## Self-notes\n" + SystemPromptDefaults.CodingRelay;
+        // The memory-source truthfulness rule is always appended (static, cache-safe).
+        var expected = "You are a test." + "\n\n## Self-notes\n" + SystemPromptDefaults.CodingRelay
+            + Cortex.Contained.Agent.Host.Memory.MemorySources.TruthfulnessRule;
 
         Assert.Equal(expected, system);
+    }
+
+    [Fact]
+    public async Task MainPrompt_Always_TellsTheAgentToOpenAMemorysSourceBeforeRetracting()
+    {
+        using var session = new AgentSession("conv-1");
+        var messages = await NewAssembler().BuildPromptAsync(session, CancellationToken.None);
+
+        Assert.Contains(
+            "Before you doubt, correct or retract something you remembered, open its source (history_read with the message id, or event_get). "
+            + "Retract only if the source contradicts it; if the source is unknown, say you are not sure instead of apologising.",
+            messages[0].Content,
+            StringComparison.Ordinal);
     }
 
     [Fact]

@@ -124,7 +124,8 @@ internal sealed partial class PromptAssembler
             ["coding_relay"] = config.CodingRelay,
         };
 
-        var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values);
+        var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values)
+            + Memory.MemorySources.TruthfulnessRule;
 
         if (this.ownerClock is not null)
         {
