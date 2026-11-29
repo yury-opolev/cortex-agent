@@ -13,6 +13,7 @@ namespace Cortex.Contained.Agent.Host.Outbound;
 internal sealed partial class Outbox : IOutbox
 {
     private const int SweepBatch = 100;
+    private const int RecoveryBatch = 500;
     private static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
 
     private readonly IOutboxStore store;
@@ -117,6 +118,43 @@ internal sealed partial class Outbox : IOutbox
             this.lastPrune = now;
             await this.store.PruneOutboxAsync(now - TimeSpan.FromDays(opts.RetentionDays), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Startup recovery (spec A3): <c>sending</c> rows and <c>sent</c> rows awaiting a report become
+    /// <c>ambiguous</c> (we cannot know whether they left); then a normal sweep redispatches or expires pending rows.
+    /// </summary>
+    public async Task RecoverAsync(CancellationToken cancellationToken)
+    {
+        var now = this.time.GetUtcNow();
+        foreach (var row in await this.store.ListOutboxByStateAsync(OutboxState.Sending, RecoveryBatch, cancellationToken).ConfigureAwait(false))
+        {
+            await this.MarkAmbiguousAsync(row, now, UnknownReasons.Restart, UnknownReasons.Restart).ConfigureAwait(false);
+        }
+
+        foreach (var row in await this.store.ListOutboxAwaitingReportAsync(DateTimeOffset.MaxValue, RecoveryBatch, cancellationToken).ConfigureAwait(false))
+        {
+            await this.MarkAmbiguousAsync(row, now, UnknownReasons.Restart, UnknownReasons.Restart).ConfigureAwait(false);
+        }
+
+        await this.SweepAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task MarkAmbiguousAsync(OutboxRow row, DateTimeOffset now, string errorClass, string reason)
+    {
+        var transition = new OutboxTransition(row.Id, row.State, OutboxState.Ambiguous, now) { LastErrorClass = errorClass };
+        if (!await this.store.TransitionOutboxAsync(transition, CancellationToken.None).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        if (this.Records(row))
+        {
+            var info = new OutboxEventInfo(row.Id, row.OperationId, row.Kind.ToWire(), row.Attempts);
+            await this.deliveries!.UnknownAsync(new DeliveryAttempt(row.OperationId, now), info, row.ChannelId, errorClass, reason, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        this.LogAmbiguous(row.Id, row.Kind, row.ChannelId, reason);
     }
 
     private async Task<OutboxResult> DispatchAsync(OutboxRow row, string? text, string? errorDetail)
@@ -293,4 +331,7 @@ internal sealed partial class Outbox : IOutbox
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "outbox {OutboxId} ({Kind}) to {ChannelId} expired unsent")]
     private partial void LogExpired(string outboxId, OutboundKind kind, string channelId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "outbox {OutboxId} ({Kind}) to {ChannelId} is ambiguous ({Reason})")]
+    private partial void LogAmbiguous(string outboxId, OutboundKind kind, string channelId, string reason);
 }
