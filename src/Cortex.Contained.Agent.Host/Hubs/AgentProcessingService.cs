@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Storage;
 
 namespace Cortex.Contained.Agent.Host.Hubs;
@@ -20,9 +21,11 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
     private readonly StorageEncryptionContext? encryption;
     private readonly StorageKeyRing? keys;
     private readonly TimeSpan keyWait;
+    private readonly DigestMigration? digestMigration;
     private readonly CancellationTokenSource stopping = new();
     private Task deferredStart = Task.CompletedTask;
     private Task lateRestore = Task.CompletedTask;
+    private Task digestMigrationTask = Task.CompletedTask;
 
     public AgentProcessingService(
         IAgentRuntime runtime,
@@ -31,8 +34,10 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
         ILogger<AgentProcessingService> logger,
         StorageEncryptionContext? encryption = null,
         StorageKeyRing? keys = null,
-        TimeSpan? keyWait = null)
+        TimeSpan? keyWait = null,
+        DigestMigration? digestMigration = null)
     {
+        this.digestMigration = digestMigration;
         this.runtime = runtime;
         this.sessionStore = sessionStore;
         this.stateDir = stateDir;
@@ -47,6 +52,9 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
 
     /// <summary>The restore of a snapshot whose key arrived after the wait (completed when none is pending).</summary>
     internal Task LateRestore => this.lateRestore;
+
+    /// <summary>The background digest migration (completed when none ran).</summary>
+    internal Task DigestMigrationTask => this.digestMigrationTask;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -65,6 +73,8 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
             this.LogSessionsRestored(restored);
         }
 
+        this.StartDigestMigration();
+
         return this.runtime.StartProcessingAsync(cancellationToken);
     }
 
@@ -73,6 +83,7 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
         await this.stopping.CancelAsync().ConfigureAwait(false);
         await this.deferredStart.ConfigureAwait(false);
         await this.lateRestore.ConfigureAwait(false);
+        await this.digestMigrationTask.ConfigureAwait(false);
 
         // Stop processing first — drains in-flight work so sessions are in a clean state.
         await this.runtime.StopProcessingAsync(cancellationToken).ConfigureAwait(false);
@@ -112,6 +123,8 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
             {
                 this.LogSessionsRestored(restored);
             }
+
+            this.StartDigestMigration();
         }
         catch (TimeoutException)
         {
@@ -137,11 +150,42 @@ internal sealed partial class AgentProcessingService : IHostedService, IDisposab
             {
                 this.LogSessionsRestoredLate(restored);
             }
+
+            this.StartDigestMigration();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
     }
+
+    // Runs after a restore that actually happened; never blocks startup (it waits for the storage key itself).
+    private void StartDigestMigration()
+    {
+        if (this.digestMigration is null)
+        {
+            return;
+        }
+
+        this.digestMigrationTask = Task.Run(() => this.RunDigestMigrationAsync(this.stopping.Token), CancellationToken.None);
+    }
+
+    private async Task RunDigestMigrationAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.digestMigration!.RunAsync(this.sessionStore.GetAll(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            this.LogDigestMigrationFailed(ex.GetType().Name);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Digest migration failed: {ErrorType}; legacy summaries stay in history and are evicted normally")]
+    private partial void LogDigestMigrationFailed(string errorType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Restored {Count} sessions from snapshot")]
     private partial void LogSessionsRestored(int count);
