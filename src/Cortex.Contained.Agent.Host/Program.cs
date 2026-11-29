@@ -897,10 +897,21 @@ builder.Services.AddHostedService(sp =>
 // --- Nightly consolidation (docs/consolidation.md): one owner-zone, resumable, budgeted maintenance job ---
 builder.Services.Configure<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>(
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions.SectionName));
-builder.Services.AddSingleton<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(sp =>
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore(
+    Path.Combine(stateRoot, "consolidation-settings.json"),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>>()));
+builder.Services.AddSingleton(sp =>
 {
     var consolidationOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
-    return () => consolidationOptions.CurrentValue;
+    var consolidationSettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsProvider(
+        () => consolidationOptions.CurrentValue,
+        () => consolidationSettings.Current);
+});
+builder.Services.AddSingleton<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(sp =>
+{
+    var provider = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsProvider>();
+    return () => provider.Current;
 });
 builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics());
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventQuery>(sp => sp.GetRequiredService<MessageStore>());
@@ -1049,6 +1060,23 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidatio
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>());
+builder.Services.AddSingleton(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    var maintenance = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>();
+    var nightly = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>();
+    return new Cortex.Contained.Agent.Host.Consolidation.ConsolidationControlService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>(),
+        () => consolidationOptions.CurrentValue,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        () => maintenance.GetLatestRun(Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner.TaskName),
+        nightly.RequestRunNow,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().ZoneLabel);
+});
 
 // --- Scheduler ---
 builder.Services.AddSingleton(sp =>
@@ -1287,6 +1315,9 @@ builder.Services.AddSingleton<IStateProjection>(sp => new SubagentsProjection(
 builder.Services.AddSingleton<IStateProjection>(sp => new PlansProjection(
     sp.GetRequiredService<TodoStoreResolver>().PersistentStore,
     sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new ProposalsProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton(sp => new StateSnapshotBuilder(
     sp.GetServices<IStateProjection>(),
     sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
