@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Llm;
@@ -10,8 +11,11 @@ public interface IToolEventRecorder
     /// <summary>Records the call before the tool runs; returns the event ID, or null when recording failed.</summary>
     Task<string?> RecordCallAsync(LlmToolCall toolCall, CancellationToken cancellationToken);
 
-    /// <summary>Records the result (caused by <paramref name="callEventId"/>); returns the evidence ID, or null when recording failed.</summary>
-    Task<string?> RecordResultAsync(LlmToolCall toolCall, string? callEventId, AgentToolResult result, string? spillFile, CancellationToken cancellationToken);
+    /// <summary>
+    /// Records the result (caused by <paramref name="callEventId"/>); returns the evidence ID, or null when recording failed.
+    /// <paramref name="fullContent"/> is the untruncated body when the model got a preview (evidence grounding reads it; never stored).
+    /// </summary>
+    Task<string?> RecordResultAsync(LlmToolCall toolCall, string? callEventId, AgentToolResult result, string? spillFile, string? fullContent, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -25,13 +29,15 @@ public sealed partial class ToolEventRecorder : IToolEventRecorder
     private readonly ToolEventPayloads payloads;
     private readonly ILogger<ToolEventRecorder> logger;
     private readonly IStorageState? storage;
+    private readonly EvidenceCapture? evidence;
 
-    public ToolEventRecorder(IEventLog log, ToolEventPayloads payloads, ILogger<ToolEventRecorder> logger, IStorageState? storage = null)
+    public ToolEventRecorder(IEventLog log, ToolEventPayloads payloads, ILogger<ToolEventRecorder> logger, IStorageState? storage = null, EvidenceCapture? evidence = null)
     {
         this.log = log;
         this.payloads = payloads;
         this.logger = logger;
         this.storage = storage;
+        this.evidence = evidence;
     }
 
     /// <inheritdoc />
@@ -47,7 +53,7 @@ public sealed partial class ToolEventRecorder : IToolEventRecorder
     }
 
     /// <inheritdoc />
-    public Task<string?> RecordResultAsync(LlmToolCall toolCall, string? callEventId, AgentToolResult result, string? spillFile, CancellationToken cancellationToken)
+    public async Task<string?> RecordResultAsync(LlmToolCall toolCall, string? callEventId, AgentToolResult result, string? spillFile, string? fullContent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(toolCall);
         ArgumentNullException.ThrowIfNull(result);
@@ -57,7 +63,15 @@ public sealed partial class ToolEventRecorder : IToolEventRecorder
             CausationId = callEventId,
             Payload = this.payloads.ForResult(toolCall.Name, toolCall.Id, result, spillFile, run?.ChannelId is not null),
         };
-        return this.AppendAsync(draft, toolCall.Name, cancellationToken);
+        var evidenceId = await this.AppendAsync(draft, toolCall.Name, cancellationToken).ConfigureAwait(false);
+
+        // The values of the full body stay in memory only (grounding spec §2.1); the event is unchanged.
+        if (evidenceId is not null && result.Success)
+        {
+            this.evidence?.CaptureResult(run, evidenceId, toolCall.Name, fullContent ?? result.Content);
+        }
+
+        return evidenceId;
     }
 
     private async Task<string?> AppendAsync(EventDraft draft, string toolName, CancellationToken cancellationToken)
