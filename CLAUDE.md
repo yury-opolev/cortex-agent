@@ -137,6 +137,7 @@ scripts/
 - [Reranker](docs/reranker.md) — the opt-in `cortex-reranker` sidecar after hybrid history/memory fusion: exposure, Bridge key, Self-Update coverage, Gate R workflow
 - [History locator](docs/history-locator.md) — episodic history search (`history_search`/`history_read`), journal + FTS5 index, erasure workflow, D10 memory quarantine, smoke eval and behaviour gate
 - [Event log and provenance](docs/event-log.md) — content-free events for messages, tools and sends; delivery reports; `event_get`; backfill; encryption at rest
+- [Context compiler](docs/context-compiler.md) — per-call state tail (user-role `<state_snapshot>`) and rolling conversation digest; prompt cache layout
 
 ## Build configuration
 

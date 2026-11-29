@@ -188,9 +188,13 @@ The design is shaped by the provider prompt cache (OpenAI/Copilot are stateless 
 - **Each message is stamped from its OWN `LlmMessage.Timestamp`.** A message renders byte-identically on every request it appears in — later tool rounds, a message drained mid-turn, the next turn, a restart — so the whole earlier request stays a valid cached prefix. There is no in-memory state to lose or to keep in sync. Main-agent timestamps are the queued message's own time (also what `messages.db` records); seeded history keeps the Bridge's timestamps; subagent messages use the `OwnerClock` time when created.
 - **Not stamped:** compaction summaries (nobody sent them), messages with no timestamp (`default`, e.g. history seeded without times), and non-user roles. If a request's final message is not a user message it gets no extra stamp.
 - **The stamp exists only in the request being built.** `OwnerClock.StampUserMessages` swaps stamped *copies* into the prepared list (`PromptAssembler.BuildPromptAsync` for the main agent, `SubagentCallbacks.PrepareMessagesAsync` for subagents). Session history, `messages.db`, the extraction buffer, compaction input and events never contain it.
-- **The system prompt holds only static text.** `OwnerClock.SystemPromptNote` (appended to the main and subagent prompts) says each user message starts with the time it was sent, supplied by the system, that the latest one is the current time, and that delivery reports are in UTC and must be converted using the offset.
+- **The system prompt holds only static text.** `OwnerClock.SystemPromptNote` (appended to the main and subagent prompts) says each user message starts with the time it was sent, supplied by the system, that the current time is the `as_of` of the state snapshot (falling back to the latest stamp), and that delivery reports are in UTC and must be converted using the offset.
 
 Set `Agent:CurrentTimeStamp:Enabled: false` to turn off both the stamps and the system-prompt note (read at startup). Timestamps inside other content — notably delivery reports, which are rendered in UTC — are not rewritten. Within one long tool loop the latest stamp is when the user message was sent, not the instant of each model call.
+
+## Context compiler
+
+Every main-agent call is assembled in cache-friendly order: a byte-stable system prompt, the verbatim history, then a per-call user-role `<state_snapshot>` as the last item (deliveries with provenance, scheduled tasks, subagents, plans, clock). The tail is never stored in history, and on Anthropic a third cache breakpoint closes the history before it. `{{active_tasks}}`/`{{active_plans}}` no longer render in the system prompt. See [context-compiler.md](context-compiler.md).
 
 ## Memory system
 
