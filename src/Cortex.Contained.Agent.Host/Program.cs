@@ -615,8 +615,12 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>();
 builder.Services.AddSingleton<IAgentTool>(sp =>
-    new MemoryGetTool(sp.GetRequiredService<IMemoryService>()));
+    new MemoryGetTool(
+        sp.GetRequiredService<IMemoryService>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>()));
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new MemoryUpdateTool(
         sp.GetRequiredService<IMemoryService>(),
@@ -632,7 +636,8 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareHybridSearch>(),
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<IOptionsMonitor<MemoryMcp.Core.Configuration.MemoryMcpOptions>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Reranking.IRerankStage>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Reranking.IRerankStage>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>()));
 
 // --- Memory Management (wraps IMemoryService + raw SQLite listing for web UI) ---
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.MemoryManagementService>();
