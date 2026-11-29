@@ -495,6 +495,7 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesReadTool(selfNotesStore));
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesWriteTool(selfNotesStore));
+builder.Services.AddSingleton<IAgentTool>(new NoReplyTool());
 
 // --- Voice speaker identification (Agent.Host side) ---
 // The voiceprint SQLite store always exists (so the hub can answer GET
