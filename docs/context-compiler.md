@@ -38,6 +38,7 @@ Built once per tool round by `StateSnapshotBuilder` from `IStateProjection`s (de
 |---|---|---|---|---|
 | 10 | `clock` | `OwnerClock`, channel catalog | `channel: <label> (<id>)` / `voice: yes\|no` | 200 |
 | 20 | `deliveries` | `IEventLog.ListRecentDeliveriesAsync` (last `RecentHours`) | `07:01 → discord-dm · by scheduled_task "sleep-chart" (task t_42) · acknowledged · ev_… (3 evidence)`; states `acknowledged`/`rejected`/`unknown`; ordinary main-agent replies excluded; newest first | 700 |
+| 25 | `notifications` | `NotifyStatusReader` (queue, outbox budget rows, mute rules) | `quiet hours now (22:00–08:00) · 3 queued → digest Mon 08:00 · budget 7/12 today · urgent 1/6 · mutes 2`; omitted when governance is off | 250 |
 | 30 | `scheduled` | `IScheduledTaskReader` (`SchedulerService`) | `[id] "desc" next 18:00 (in 3h20m) · cron <expr>\|once · → <channel>` for tasks due within `DueSoonHours`; `[id] "desc" fired 07:00 (7h40m ago) ×12` for tasks fired within `RecentHours` | 500 |
 | 40 | `subagents` | `ISubagentStateReader` (`SubagentSessionStore`) | `[id] "desc" running 42m` plus the goal-state suffix; finished within `RecentHours`: `[id] "desc" completed 1h ago · notified yes\|no` | 500 |
 | 50 | `plans` | `TodoStoreResolver.PersistentStore` | `- "name" (1/3 done)` | 400 |
@@ -45,7 +46,7 @@ Built once per tool round by `StateSnapshotBuilder` from `IStateProjection`s (de
 - Each projection fills its budget with whole lines and ends with `(+N more)` (`MaxItemsPerSection` lines at most).
 - The builder enforces `MaxChars`: whole sections are dropped from the highest order down and `(+K sections omitted)` is appended.
 - A projection that throws is omitted and counted; it never fails the turn.
-- Storage locked (`IStorageState.CanServeWithoutWaiting == false`): `deliveries` renders `unavailable (storage locked)` and never waits.
+- Storage locked (`IStorageState.CanServeWithoutWaiting == false`): `deliveries` and `notifications` render `unavailable (storage locked)` and never wait.
 - The tail always carries `clock`, so `as_of` is always present.
 
 `ListRecentDeliveriesAsync` reads `Events` (`delivery_attempted` joined by `OperationId` to its terminal event) through the `ix_events_type_ts` index. `SqliteTaskStore.GetRecentlyExecuted` reads `last_executed_at_utc`.

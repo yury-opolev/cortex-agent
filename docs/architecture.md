@@ -129,6 +129,16 @@ A directed owner message (`AgentMessageSource.User`) carries a per-turn `ReplyOb
 nudge when the model ends empty, then a fallback text or notice; `ReplyOutcomeRecorder` appends the content-free
 `reply_outcome` event. Pure decisions live in `ReplyRule`. See [event-log.md](event-log.md#reply-rule).
 
+### Proactivity governance
+
+`send_message` sends and subagent/coding follow-ups pass `GovernedOutbox` (an `IOutbox` decorator) before the outbox:
+`NotifyGovernor` decides send / queue / suppress from mute rules, urgency, the owner's active hours (owner zone,
+`History:TimeZone`) and a daily/hourly budget counted from `Outbox` rows. Queued items wait in `NotifyQueue` (text in
+`Messages`, category `Deferred`) and `NotifyReleaseService` sends them as one code-built digest (outbox kind `digest`)
+at the next allowed time; stale ones expire. Owner mutes (`notify_mute`, Bridge Settings → Notifications) are
+enforced deterministically. Replies, greetings, notices and voice are never governed. Config `Agent:Notify`, owner
+overrides in `<state>/notify-settings.json`. See [event-log.md](event-log.md#proactivity-governance).
+
 ### Credential flow
 
 ```

@@ -55,6 +55,13 @@
 | PUT | `/api/recall/reranker` | Yes | Body `{ enabled }`. Persists `reranker: enabled` in `cortex.yml`, then (in the background) starts the sidecar and grants every agent, or withdraws the grant and stops the sidecar |
 | GET | `/api/recall/embeddings-gpu` | Yes | Bridge-wide "run embeddings on the GPU" switch, the sidecar state and where it really runs: `{ enabled, sidecar: { state, problem, at }, mode, processor }` — `mode` is `gpu`/`cpu` (the running container's device request) or null when it is not running; `processor` is the `ollama ps` PROCESSOR (`100% GPU`) or null while no model is loaded. `sidecar.problem` is set when the GPU start failed and the sidecar fell back to the CPU |
 | PUT | `/api/recall/embeddings-gpu` | Yes | Body `{ enabled }`. Persists `embeddings: gpu` in `cortex.yml` (`500` if it cannot be written; the switch is restored), then (in the background) recreates the `embeddings` container with or without `docker-compose.embeddings-gpu.yml`; falls back to the CPU when the GPU start fails |
+| GET | `/api/tenants/{tenantId}/notify/settings` | Yes | Effective notification governance settings `{ enabled, activeStart, activeEnd, dailyBudget, hourlyBudget, urgentPerDay, defaultChannel, timeZone }`. `503` while the agent is disconnected |
+| PUT | `/api/tenants/{tenantId}/notify/settings` | Yes | Patch (null members unchanged; `resetToDefaults: true` drops every override). Persisted in the agent's `notify-settings.json`. Returns `{ applied, errors[], settings }`; `400` with the same body when invalid |
+| GET | `/api/tenants/{tenantId}/notify/status` | Yes | `{ enabled, quietNow, activeStart, activeEnd, queued, nextDigestAt, sentToday, dailyBudget, sentLastHour, hourlyBudget, urgentToday, urgentPerDay, activeMutes, timeZone }` |
+| GET | `/api/tenants/{tenantId}/notify/mutes` | Yes | Mute rules `[{ id, keyType, keyValue, label, createdBy, createdAt, expiresAt, hitCount, lastHitAt, active }]` |
+| POST | `/api/tenants/{tenantId}/notify/mutes` | Yes | `{ keyType: task\|producer\|topic, keyValue, duration?: today\|week\|forever }` → the rule; `400` on invalid input |
+| DELETE | `/api/tenants/{tenantId}/notify/mutes/{ruleId}` | Yes | Removes a rule (`mr_` + 32 hex); `404` when unknown |
+| POST | `/api/tenants/{tenantId}/notify/release` | Yes | Sends every queued notification now as one digest → `{ digested, expired, digestOutboxId }` |
 | GET | `/api/tenants/{tenantId}/storage/status` | Yes | `{ connected, agent: StorageEncryptionStatusDto, bridge: { keyPresent, keyUnavailable, keyFingerprint, recoveryKitExportedAt }, bridgeStores: [{ id, label, state, detail }] }` (`503` with `connected: false` and the Bridge view while disconnected). Never returns key material |
 | POST | `/api/tenants/{tenantId}/storage/encryption/preview` | Yes | Changes nothing. `{ preview: { alreadyEnabled, keyFingerprint, willEncrypt[], willErase[], notCovered[], requiredFreeBytes, availableFreeBytes, requiredTempBytes, availableTempBytes, blockers[], warnings[] }, bridge }` |
 | POST | `/api/tenants/{tenantId}/storage/encryption/enable` | Yes + password | Body `{ password, confirm: "ENCRYPT", eraseEvaluationArtifacts = true, acceptNoRecoveryKit = false }`. `403` wrong password; `400` without the confirmation or without an exported kit (unless accepted); `409` when the agent holds encrypted data the Bridge has no key for, or refuses the key. Pushes the key, then `202` with `{ accepted, alreadyEnabled, restartScheduled, errors[] }` (one-way; the agent restarts) |
@@ -206,6 +213,13 @@ same workflow (always `review`).
 | `ListQuarantineReview(offset, limit)` -> `QuarantineReviewListDto` | One page of quarantined memories with the purge (id, time, channel, window) that quarantined each, plus `Total` |
 | `ListQuarantineReviewIds()` -> `string[]` | Every quarantined memory id (no content) |
 | `KeepQuarantinedMemories(ids)` / `DeleteQuarantinedMemories(ids)` -> `QuarantineDecisionResultDto` | Bulk keep / bulk erase (one `DeleteManyAsync` batch); at most 1000 ids; ids not in quarantine are returned as `skipped` |
+
+#### Notifications (`INotifyHub`)
+
+`GetNotifySettings()` → `NotifySettingsDto`, `SetNotifySettings(NotifySettingsPatchDto)` → `NotifySettingsUpdateResultDto`,
+`GetNotifyStatus()` → `NotifyStatusDto`, `ListMuteRules()` → `MuteRuleDto[]`, `AddMuteRule(MuteRuleCreateDto)` →
+`MuteRuleDto` (invalid input → `HubException`), `RemoveMuteRule(ruleId)` → `bool`, `ReleaseNotifyQueue()` →
+`NotifyReleaseResultDto`. An agent without governance services answers every method with a `HubException`.
 
 #### Storage (`IStorageHub`)
 

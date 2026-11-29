@@ -132,6 +132,68 @@ delivery report uses the newest terminal event. Metrics (meter `Cortex.Outbound`
 `outbox.enqueued`, `outbox.terminal`, `outbox.suppressed`, `outbox.retries`, `outbox.ack_latency_ms`,
 `outbox.breaker_state`.
 
+## Proactivity governance
+
+Governed kinds: `proactive` and `followup` (never voice, greetings, replies, segments, notices, task records). The
+decision (`NotifyGovernor`, pure) runs **before** dedup/caps; first match wins:
+
+1. `notify.enabled=false` (or `Agent:Outbox:Enabled=false`) → send.
+2. An active mute rule matches → suppressed (`muted`), nothing stored but the event; the rule's hit count grows.
+3. Urgent and the urgent quota (`urgentPerDay`, 6) is left → send (counts toward the daily budget). Urgent =
+   `send_message urgent` (+ `urgentReason`), a run of a scheduled task created with `urgent: true`, or a session
+   timer run. Over quota → governed as normal, and the tool result says so. Urgent never bypasses mutes.
+4. Outside active hours (default 08:00–22:00, owner zone) → queued until the next window start.
+5. `hourlyBudget` (4, rolling 60 min) used → queued until the next full hour, moved into active hours.
+6. `dailyBudget` (12, owner-local day) used → queued until tomorrow's window start.
+7. Otherwise → sent.
+
+The budget counts `Outbox` rows of kinds `proactive|followup|digest` in states
+`pending|sending|sent|delivered|ambiguous` (suppressed/failed rows never count), so it survives restarts; urgent rows
+carry `"urgent":true` in `ExtraJson`. When the release time is not before the item's expiry (`queueTtlHours` 18, or
+`send_message expiresInMinutes`) the send is suppressed as `expired` at once.
+
+A queued send writes a `NotifyQueue` row (`nq_…`, keyed by the producer's idempotency key) and its text as a
+`Messages` row of category `Deferred` (6: hidden from the chat UI, seeding, recall and injection; its insert event is
+`internal_note`). No `Outbox` row is written. The producing run gets a **successful** tool result: `Not sent now
+(quiet hours 22:00–08:00). Queued as nq_… for the 08:00 digest. Do not resend.` Governed follow-up turns do not stream
+chunks (a queued follow-up must not already be on screen).
+
+`NotifyReleaseService` (tick `releaseTickSeconds` 60) drops expired items (`notify_suppressed{reason:expired}`,
+payload → `Undelivered`) and sends every due item — every item when forced ("Send digest now") or when governance is
+off — as **one** digest: `While you were away — N updates (queued 22:14–06:50):`, one line per item (≤
+`digestItemChars`), total ≤ `digestMaxChars`, overflow `(+N more — ask me)`, up to 4 images newest first. It goes
+through the outbox as kind `digest` (not policy-gated; idempotency key = hash of the item ids, so a crash between send
+and bookkeeping replays) in a `system` run labelled `notification digest`, to the configured channel, else the channel
+of the most recent owner message (never voice), else the first item's channel. Items become `digested` and their
+payload rows `Proactive` (history-indexed).
+
+Mute rules (`MuteRules`, `mr_…`): `task:{id}`, `producer:{timer|subagent:{id}}`, `topic:{1-3 keywords}` (all
+keywords, whole words, case-insensitive), optional expiry (`today`, `week`). Created only by the owner: `notify_mute`
+in a main-agent run answering a directed owner message (the model names the delivery — `ev_…`/`op_…`/`ob_…`/`nq_…` —
+and the key is derived from recorded provenance), or the Bridge card. One live rule per key (adding again renews).
+Rules survive history erasure; erasure only nulls their `SourceMessageRowId`. Erasure deletes queue rows whose
+payload is gone.
+
+Events (content-free; no text, keywords or labels):
+
+| Event | Payload |
+|---|---|
+| `notify_queued` | `queueId, kind, reason, releaseAt, producerKind` (channel = target channel) |
+| `notify_suppressed` | `kind, reason (muted\|expired), ruleId?, queueId?` |
+| `notify_digested` | `digestOutboxId, items, itemIds[], queuedFrom, queuedTo` |
+| `notify_mute_added` | `ruleId, keyType, createdBy, expiresAt?` (no channel) |
+| `notify_mute_removed` | `ruleId, by` (no channel) |
+
+The digest's own outbox row records the usual `delivery_*` events; queued items record none of their own. Metrics
+(meter `Cortex.Notify`): `notify.decisions{decision,reason}`, `notify.queue_depth`, `notify.digests`,
+`notify.digest_items`, `notify.expired`, `notify.mute_hits{keyType}`, `notify.urgent{reason}`.
+
+Configuration `Agent:Notify` (YAML `agent.notify`): `enabled` (true), `activeHours.start`/`end` ("08:00"/"22:00"),
+`dailyBudget` 12, `hourlyBudget` 4 (≤ daily), `urgentPerDay` 6, `queueTtlHours` 18, `digestItemChars` 400,
+`digestMaxChars` 3000, `defaultChannel` (null = most recent), `releaseTickSeconds` 60, `retentionDays` 30. The
+Bridge card overrides `enabled`, the window, the budgets, the urgent quota and the digest channel
+(`<state>/notify-settings.json`). Rollback: `enabled:false` — the next tick sends everything queued as one digest.
+
 ## Reply rule
 
 Every **directed** owner message (`MessageSourceBehavior.RequiresReplyOutcome`, true only for `AgentMessageSource.User`;
