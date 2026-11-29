@@ -1243,7 +1243,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             this.LogToolExecuting(session.ConversationId, toolCall.Name, sanitizedArguments);
             var stopwatch = Stopwatch.StartNew();
-            var result = await this.toolRegistry.ExecuteAsync(toolCall, turnContext, cancellationToken).ConfigureAwait(false);
+            // A per-call copy: ProactiveMessages (and later Reply) are shared references, so collection still works.
+            var callContext = turnContext with { ToolCallId = toolCall.Id, ToolRound = round };
+            var result = await this.toolRegistry.ExecuteAsync(toolCall, callContext, cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
             latency.AddToolMs(stopwatch.ElapsedMilliseconds);
             this.LogToolExecuted(session.ConversationId, toolCall.Name, result.Success, stopwatch.ElapsedMilliseconds);

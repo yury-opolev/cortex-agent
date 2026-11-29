@@ -47,6 +47,15 @@ public sealed record ToolExecutionContext
     public string? CorrelationId { get; init; }
 
     /// <summary>
+    /// Id of the tool call being executed, stamped per call by the runtime; null outside a tool loop.
+    /// Proactive sends derive their idempotency key from it (with <see cref="ToolRound"/>).
+    /// </summary>
+    public string? ToolCallId { get; init; }
+
+    /// <summary>0-based tool round of <see cref="ToolCallId"/> (fallback ids like <c>call_0</c> repeat across rounds).</summary>
+    public int ToolRound { get; init; }
+
+    /// <summary>
     /// Add-only collector for proactive messages sent during this turn via <c>send_message</c>
     /// or session transfer. Messages cannot be injected into session history mid-tool-loop
     /// (would break tool_call → tool ordering); the runtime drains
