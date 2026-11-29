@@ -8,6 +8,13 @@ namespace Cortex.Contained.Agent.Host.Events;
 /// <param name="AttemptedAt">When the send was attempted.</param>
 public sealed record DeliveryAttempt(string OperationId, DateTimeOffset AttemptedAt);
 
+/// <summary>Outbox identity carried by the delivery events of one dispatch attempt (spec A5).</summary>
+/// <param name="OutboxId">Row id (<c>ob_…</c>).</param>
+/// <param name="OperationId">The row's operation id, shared by all its attempts.</param>
+/// <param name="Kind">Wire kind.</param>
+/// <param name="Attempt">1-based attempt number (0 for events without an attempt, e.g. suppression).</param>
+public sealed record OutboxEventInfo(string OutboxId, string OperationId, string Kind, int Attempt);
+
 /// <summary>
 /// Records sends as attempted → acknowledged | unknown (§4.1). The attempt links the delivery to
 /// its run and to the run's <c>tool_result</c> evidence so far (delivery → run → call → result).
@@ -37,9 +44,58 @@ public sealed partial class DeliveryRecorder
     /// <param name="channelId">The target channel.</param>
     /// <param name="via"><c>proactive</c> (send_message, transfer greeting) or <c>reply</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task<DeliveryAttempt> AttemptAsync(string channelId, string via, CancellationToken cancellationToken)
+    public Task<DeliveryAttempt> AttemptAsync(string channelId, string via, CancellationToken cancellationToken)
+        => this.AttemptCoreAsync(EventIds.NewOperationId(), channelId, via, outbox: null, cancellationToken);
+
+    /// <summary>Records <c>delivery_attempted</c> for outbox attempt <paramref name="outbox"/> (reuses the row's operation id).</summary>
+    public Task<DeliveryAttempt> AttemptAsync(OutboxEventInfo outbox, string channelId, string via, CancellationToken cancellationToken)
     {
-        var attempt = new DeliveryAttempt(EventIds.NewOperationId(), this.time.GetUtcNow());
+        ArgumentNullException.ThrowIfNull(outbox);
+        return this.AttemptCoreAsync(outbox.OperationId, channelId, via, outbox, cancellationToken);
+    }
+
+    /// <summary>Records <c>delivery_acknowledged</c> for an outbox attempt.</summary>
+    public Task AcknowledgedAsync(DeliveryAttempt attempt, OutboxEventInfo outbox, string channelId, bool delivered, long? messageRowId, string ackMode, bool interrupted, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        ArgumentNullException.ThrowIfNull(outbox);
+        var payload = new JsonObject { ["delivered"] = delivered, ["outboxId"] = outbox.OutboxId, ["ackMode"] = ackMode };
+        if (messageRowId is { } rowId)
+        {
+            payload["messageRowId"] = rowId;
+        }
+
+        if (interrupted)
+        {
+            payload["interrupted"] = true;
+        }
+
+        return this.AppendTerminalAsync(attempt, channelId, EventTypes.DeliveryAcknowledged, payload, cancellationToken, Key(outbox, EventTypes.DeliveryAcknowledged));
+    }
+
+    /// <summary>Records <c>delivery_unknown</c> for an outbox attempt; <paramref name="reason"/> is a <see cref="Outbound.UnknownReasons"/> value.</summary>
+    public Task UnknownAsync(DeliveryAttempt attempt, OutboxEventInfo outbox, string channelId, string errorClass, string reason, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        ArgumentNullException.ThrowIfNull(outbox);
+        var payload = new JsonObject { ["errorClass"] = errorClass, ["outboxId"] = outbox.OutboxId, ["reason"] = reason };
+        return this.AppendTerminalAsync(attempt, channelId, EventTypes.DeliveryUnknown, payload, cancellationToken, Key(outbox, EventTypes.DeliveryUnknown));
+    }
+
+    /// <summary>Records <c>delivery_suppressed</c>; <paramref name="reason"/> is a <see cref="Outbound.SuppressReasons"/> value.</summary>
+    public Task SuppressedAsync(OutboxEventInfo outbox, string channelId, string reason, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(outbox);
+        var payload = new JsonObject { ["outboxId"] = outbox.OutboxId, ["kind"] = outbox.Kind, ["reason"] = reason };
+        return this.AppendTerminalAsync(new DeliveryAttempt(outbox.OperationId, this.time.GetUtcNow()), channelId, EventTypes.DeliverySuppressed, payload, cancellationToken, Key(outbox, EventTypes.DeliverySuppressed));
+    }
+
+    private static string Key(OutboxEventInfo outbox, string type) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{outbox.OutboxId}:{type}:{outbox.Attempt}");
+
+    private async Task<DeliveryAttempt> AttemptCoreAsync(string operationId, string channelId, string via, OutboxEventInfo? outbox, CancellationToken cancellationToken)
+    {
+        var attempt = new DeliveryAttempt(operationId, this.time.GetUtcNow());
         if (this.StorageNotReady(EventTypes.DeliveryAttempted, attempt.OperationId))
         {
             return attempt;
@@ -66,12 +122,19 @@ public sealed partial class DeliveryRecorder
                 payload["producer"] = label.Length > MaxProducerChars ? label[..MaxProducerChars] : label;
             }
 
+            if (outbox is not null)
+            {
+                payload["outboxId"] = outbox.OutboxId;
+                payload["kind"] = outbox.Kind;
+                payload["attempt"] = outbox.Attempt;
+            }
+
             await this.log.AppendAsync(
                 EventDraft.ForRun(EventTypes.DeliveryAttempted, run) with
                 {
                     ChannelId = channelId,
                     OperationId = attempt.OperationId,
-                    IdempotencyKey = attempt.OperationId + ":attempted",
+                    IdempotencyKey = outbox is null ? attempt.OperationId + ":attempted" : Key(outbox, EventTypes.DeliveryAttempted),
                     Ts = attempt.AttemptedAt,
                     Payload = payload,
                 },
@@ -105,7 +168,7 @@ public sealed partial class DeliveryRecorder
         return this.AppendTerminalAsync(attempt, channelId, EventTypes.DeliveryUnknown, new JsonObject { ["errorClass"] = errorClass }, cancellationToken);
     }
 
-    private async Task AppendTerminalAsync(DeliveryAttempt attempt, string channelId, string type, JsonObject payload, CancellationToken cancellationToken)
+    private async Task AppendTerminalAsync(DeliveryAttempt attempt, string channelId, string type, JsonObject payload, CancellationToken cancellationToken, string? idempotencyKey = null)
     {
         if (this.StorageNotReady(type, attempt.OperationId))
         {
@@ -119,7 +182,7 @@ public sealed partial class DeliveryRecorder
                 {
                     ChannelId = channelId,
                     OperationId = attempt.OperationId,
-                    IdempotencyKey = attempt.OperationId + ":" + type,
+                    IdempotencyKey = idempotencyKey ?? attempt.OperationId + ":" + type,
                     Ts = this.time.GetUtcNow(),
                     Payload = payload,
                 },
