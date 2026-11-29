@@ -739,7 +739,7 @@
 
                             <label class="form-label small fw-semibold mb-1">Main template</label>
                             <div class="mb-2 d-flex flex-wrap gap-1">
-                                <template x-for="name in ['personality', 'self_notes', 'skills', 'channel', 'voice_mode', 'active_tasks', 'active_plans', 'coding_relay']" :key="name">
+                                <template x-for="name in ['personality', 'self_notes', 'skills', 'channel', 'voice_mode', 'coding_relay']" :key="name">
                                     <button type="button" class="btn btn-sm btn-outline-secondary py-0"
                                             @click="insertPlaceholder('mainTemplate', name)">
                                         <span x-text="'{{' + name + '}}'"></span>

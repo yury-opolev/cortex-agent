@@ -111,7 +111,7 @@ placeholder (`{{voice_mode}}`, `{{coding_relay}}`, `{{instructions}}`).
 
 | Template | Allowed placeholders |
 |----------|----------------------|
-| Main | `personality`, `self_notes`, `skills`, `channel`, `voice_mode`, `active_tasks`, `active_plans`, `coding_relay` |
+| Main | `personality`, `self_notes`, `skills`, `channel`, `voice_mode`, `active_tasks`, `active_plans`, `coding_relay` (`active_tasks`, `active_plans` are deprecated and render empty — see `docs/context-compiler.md`) |
 | Subagent | `personality`, `skill`, `instructions`, `skills`, `coding_relay`, `bootstrap_context`, `recalled_memories` |
 
 `SystemPromptPlaceholders` (Contracts) is the single source of truth for both the allowed

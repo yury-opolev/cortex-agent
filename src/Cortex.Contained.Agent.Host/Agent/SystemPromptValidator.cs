@@ -20,9 +20,9 @@ public static partial class SystemPromptValidator
         var result = new SystemPromptValidationResult();
 
         ValidateTemplate(result, "MainTemplate", config.MainTemplate,
-            SystemPromptPlaceholders.Main, SystemPromptPlaceholders.MainRecommended);
+            SystemPromptPlaceholders.Main, SystemPromptPlaceholders.MainRecommended, SystemPromptPlaceholders.MainDeprecated);
         ValidateTemplate(result, "SubagentTemplate", config.SubagentTemplate,
-            SystemPromptPlaceholders.Subagent, SystemPromptPlaceholders.SubagentRecommended);
+            SystemPromptPlaceholders.Subagent, SystemPromptPlaceholders.SubagentRecommended, FrozenSet<string>.Empty);
 
         CheckSegmentCap(result, "VoiceMode", config.VoiceMode);
         CheckSegmentCap(result, "CodingRelay", config.CodingRelay);
@@ -35,7 +35,7 @@ public static partial class SystemPromptValidator
 
     private static void ValidateTemplate(
         SystemPromptValidationResult result, string field, string template,
-        FrozenSet<string> allowed, string[] recommended)
+        FrozenSet<string> allowed, string[] recommended, FrozenSet<string> deprecated)
     {
         if (template.Length > SystemPromptPlaceholders.TemplateMaxChars)
         {
@@ -62,6 +62,11 @@ public static partial class SystemPromptValidator
             {
                 result.Warnings.Add($"{field} is missing recommended placeholder {{{{{name}}}}}.");
             }
+        }
+
+        foreach (var name in used.Where(deprecated.Contains).Order(StringComparer.Ordinal))
+        {
+            result.Warnings.Add($"{field} uses deprecated placeholder {{{{{name}}}}}: now shown in the per-turn state snapshot.");
         }
     }
 

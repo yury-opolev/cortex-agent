@@ -8,12 +8,13 @@ namespace Cortex.Contained.Contracts.SystemPrompt;
 public static class SystemPromptDefaults
 {
     /// <summary>
-    /// Default main template. Conditional placeholders ({{channel}}, {{voice_mode}},
-    /// {{active_tasks}}, {{active_plans}}) resolve to "" when absent and carry their own
-    /// leading whitespace when present, matching the historical assembly exactly.
+    /// Default main template. Conditional placeholders ({{channel}}, {{voice_mode}}) resolve to ""
+    /// when absent and carry their own leading whitespace when present. Operational state
+    /// (background tasks, plans) is no longer in the system prompt: it rides in the per-call
+    /// state snapshot, so the system prompt stays byte-stable.
     /// </summary>
     public const string MainTemplate =
-        "{{personality}}\n\n## Self-notes\n{{self_notes}}{{skills}}{{channel}}{{voice_mode}}{{active_tasks}}{{active_plans}}{{coding_relay}}";
+        "{{personality}}\n\n## Self-notes\n{{self_notes}}{{skills}}{{channel}}{{voice_mode}}{{coding_relay}}";
 
     /// <summary>
     /// Default subagent template. {{personality}} is empty by default (persona is not
