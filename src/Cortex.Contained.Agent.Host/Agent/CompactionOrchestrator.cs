@@ -184,7 +184,7 @@ internal sealed partial class CompactionOrchestrator
 
     private async Task CompactCoreAsync(AgentSession session, bool emergency, CancellationToken cancellationToken)
     {
-        var history = session.GetHistory();
+        var (history, epoch) = session.GetHistoryWithEpoch();
         if (!emergency && history.Count < 6)
         {
             return;
@@ -205,14 +205,38 @@ internal sealed partial class CompactionOrchestrator
         }
 
         var conversationId = session.ConversationId;
+        var prefix = history.Take(systemCount + segment.Count).ToList();
+        if (!session.PersistsDigest)
+        {
+            // Scheduled-task and composer sessions never write the conversation's digest: only the
+            // emergency path evicts, in memory, so the prompt still shrinks.
+            if (emergency)
+            {
+                session.RemoveHistoryPrefix(prefix, epoch);
+                this.LogCompactionShape(conversationId, window.Count);
+            }
+
+            return;
+        }
+
         var started = Stopwatch.GetTimestamp();
         try
         {
             var previous = await this.digests.GetDigestAsync(conversationId, cancellationToken).ConfigureAwait(false);
+            var purgeGeneration = await this.digests.ReadPurgeGenerationAsync(cancellationToken).ConfigureAwait(false);
             this.LogCompactionStarting(conversationId, segment.Count, session.LastPromptTokens);
 
             var merge = await this.merger.MergeAsync(
                 previous, segment, conversationId, contextWindow, config.MaxDigestChars, this.clock.UtcNow, cancellationToken).ConfigureAwait(false);
+
+            // A reset, reseed or purge during the merge makes it stale: writing it would resurrect erased context.
+            if (session.HistoryEpoch != epoch
+                || await this.digests.ReadPurgeGenerationAsync(cancellationToken).ConfigureAwait(false) != purgeGeneration)
+            {
+                this.LogCompactionSuperseded(conversationId);
+                return;
+            }
+
             var now = this.clock.UtcNow;
             var channelId = ConversationResolver.ParseConversationId(conversationId).ChannelId;
             var next = merge.Success
@@ -234,20 +258,17 @@ internal sealed partial class CompactionOrchestrator
                 return;
             }
 
-            // Messages appended while the merge call ran (e.g. a proactive delivery) are kept.
-            var current = session.GetHistory();
-            List<LlmMessage> appendedMeanwhile = current.Count > history.Count ? [.. current.Skip(history.Count)] : [];
-            session.ClearHistory();
-            foreach (var message in window)
+            // Drop only the evicted prefix: messages appended or glued meanwhile (a proactive delivery) stay.
+            var removed = session.RemoveHistoryPrefix(prefix, epoch);
+            if (!removed
+                && (session.HistoryEpoch != epoch
+                    || await this.digests.ReadPurgeGenerationAsync(cancellationToken).ConfigureAwait(false) != purgeGeneration))
             {
-                session.AddMessage(message);
+                // A reset or purge slipped in after the check: the digest just written must not outlive it.
+                await this.digests.DeleteDigestAsync(conversationId, cancellationToken).ConfigureAwait(false);
+                this.LogCompactionSuperseded(conversationId);
+                return;
             }
-
-            foreach (var message in appendedMeanwhile)
-            {
-                session.AddMessage(message);
-            }
-
             if (merge.Success)
             {
                 var elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -286,6 +307,9 @@ internal sealed partial class CompactionOrchestrator
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "[digest] {ConversationId} version conflict (expected {ExpectedVersion}); compaction aborted, the next trigger retries")]
     private partial void LogDigestConflict(string conversationId, int expectedVersion);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[digest] {ConversationId} compaction superseded by a reset, reseed or purge; nothing written")]
+    private partial void LogCompactionSuperseded(string conversationId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Compaction shape for {ConversationId}: windowMessages={WindowCount}")]
     private partial void LogCompactionShape(string conversationId, int windowCount);

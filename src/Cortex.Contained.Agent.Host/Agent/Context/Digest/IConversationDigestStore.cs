@@ -19,6 +19,12 @@ public interface IConversationDigestStore
     /// <summary>Deletes every digest; returns how many.</summary>
     Task<int> DeleteAllDigestsAsync(CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The committed purge generation. A compaction compares it before and after its merge and discards the
+    /// merge when a purge ran meanwhile (a digest written after a purge could resurrect erased text).
+    /// </summary>
+    Task<long> ReadPurgeGenerationAsync(CancellationToken cancellationToken);
+
     /// <summary>True once <see cref="SetMetaFlagAsync"/> ran for <paramref name="key"/>.</summary>
     Task<bool> IsMetaFlagSetAsync(string key, CancellationToken cancellationToken);
 

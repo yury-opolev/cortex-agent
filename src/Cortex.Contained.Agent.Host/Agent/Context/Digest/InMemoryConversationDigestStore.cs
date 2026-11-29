@@ -62,6 +62,9 @@ public sealed class InMemoryConversationDigestStore : IConversationDigestStore
     }
 
     /// <inheritdoc />
+    public Task<long> ReadPurgeGenerationAsync(CancellationToken cancellationToken) => Task.FromResult(0L);
+
+    /// <inheritdoc />
     public Task<bool> IsMetaFlagSetAsync(string key, CancellationToken cancellationToken)
     {
         lock (this.gate)
