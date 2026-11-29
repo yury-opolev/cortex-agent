@@ -888,9 +888,84 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>(),
         sp.GetRequiredService<IOptions<Cortex.Contained.Agent.Host.Memory.MemoryCompactionOptions>>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        () => sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>()().Enabled));
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>());
+
+// --- Nightly consolidation (docs/consolidation.md): one owner-zone, resumable, budgeted maintenance job ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions.SectionName));
+builder.Services.AddSingleton<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    return () => consolidationOptions.CurrentValue;
+});
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventQuery>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    var codingSessions = sp.GetRequiredService<Cortex.Contained.Agent.Host.Coding.CodingAgentSessionStore>();
+    var subagents = sp.GetRequiredService<SubagentRunnerRegistry>();
+    return new Cortex.Contained.Agent.Host.Consolidation.AgentActivity(
+        sp.GetRequiredService<AgentRuntime>(),
+        sp.GetRequiredService<MessageStore>(),
+        () => subagents.ActiveCount,
+        since => codingSessions.ListAll().Any(s => s.EndedAt is null && s.LastActivityAt > since),
+        () => consolidationOptions().QuietMinutes,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<IStorageState>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IAgentActivity>(sp =>
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.AgentActivity>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm(
+    sp.GetRequiredService<ILlmClient>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp =>
+{
+    var compaction = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>();
+    var compactionOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Memory.MemoryCompactionOptions>>();
+    return new Cortex.Contained.Agent.Host.Consolidation.DelegateConsolidationHook(
+        "memory_compaction",
+        async (date, ct) => compactionOptions.CurrentValue.Enabled ? (await compaction.RunTrackedAsync(date, ct).ConfigureAwait(false)).Merged : 0);
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp =>
+{
+    var maintenance = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.DelegateConsolidationHook(
+        "maintenance_runs_purged",
+        (_, _) => Task.FromResult(maintenance.PurgeOldRuns()));
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.HooksStep(
+    sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.HooksStep>>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner(
+    sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IAgentActivity>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>());
 
 // --- Scheduler ---
 builder.Services.AddSingleton(sp =>
