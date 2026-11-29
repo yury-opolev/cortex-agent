@@ -217,6 +217,7 @@ public sealed partial class HistoryRecallService
                     : keyword.ContainsKey(segId) ? HistoryMatchKind.Keyword
                     : HistoryMatchKind.Semantic,
                 RerankScore = rerankScores.TryGetValue(segId, out var rerankScore) ? rerankScore : null,
+                DenseSimilarity = dense.ContainsKey(segId) && bestChunk.TryGetValue(segId, out var bestDense) ? bestDense.Score : null,
             });
         }
 

@@ -15,13 +15,18 @@ public interface IMemorySourceMatcher
 
 /// <summary>
 /// <see cref="IMemorySourceMatcher"/> over hybrid history search (the reranker reorders the hits when it is on).
-/// The confidence is the search's best verified dense similarity, so a keyword-only search (embeddings
-/// unavailable) never matches. The matched line is the hit's first user line, else its first line.
+/// The chosen hit is the best-ranked indexed one (journal-tail hits are rejected: they carry no similarity); it
+/// must have been found by dense search, and its own best-chunk similarity is the confidence, so a keyword-only
+/// hit never matches whatever other candidates scored. Within the hit, the line most similar to the query is
+/// the source (a user line on ties, or when the embedder cannot score the lines).
 /// </summary>
-public sealed class HistoryMemorySourceMatcher(HistoryRecallService recall) : IMemorySourceMatcher
+public sealed class HistoryMemorySourceMatcher(HistoryRecallService recall, IHistoryEmbedder? embedder = null) : IMemorySourceMatcher
 {
     /// <summary>Longest query sent to the history search.</summary>
     public const int MaxQueryLength = 400;
+
+    /// <summary>Hits requested, so a journal-tail hit ranked first does not hide the best indexed one.</summary>
+    private const int Candidates = 3;
 
     /// <inheritdoc />
     public async Task<MemorySourceMatch?> FindAsync(string query, DateTimeOffset until, CancellationToken cancellationToken)
@@ -33,23 +38,72 @@ public sealed class HistoryMemorySourceMatcher(HistoryRecallService recall) : IM
             return null;
         }
 
+        text = text.Length > MaxQueryLength ? text[..MaxQueryLength] : text;
         var result = await recall.SearchAsync(
-            new HistorySearchRequest
-            {
-                Query = text.Length > MaxQueryLength ? text[..MaxQueryLength] : text,
-                Until = until,
-                Mode = HistorySearchMode.Hybrid,
-                Limit = 1,
-            },
+            new HistorySearchRequest { Query = text, Until = until, Mode = HistorySearchMode.Hybrid, Limit = Candidates },
             cancellationToken).ConfigureAwait(false);
-        if (result.Error is not null || result.Mode != HistorySearchMode.Hybrid || result.Hits.Count == 0 || result.TopSimilarity is not { } confidence)
+        if (result.Error is not null || result.Mode != HistorySearchMode.Hybrid || ChooseHit(result.Hits) is not { } hit)
         {
             return null;
         }
 
-        var lines = result.Hits[0].Lines;
-        var line = lines.FirstOrDefault(l => l.Label == HistoryLineLabel.User) ?? (lines.Count > 0 ? lines[0] : null);
-        return line is null ? null : new MemorySourceMatch(line.MessageId, confidence);
+        var line = await this.BestLineAsync(text, hit.Lines, cancellationToken).ConfigureAwait(false);
+        return line is null ? null : new MemorySourceMatch(line.MessageId, hit.DenseSimilarity!.Value);
+    }
+
+    /// <summary>The best-ranked indexed hit when dense search found it, else null (tail and keyword-only hits are rejected).</summary>
+    internal static HistoryHit? ChooseHit(IReadOnlyList<HistoryHit> hits)
+    {
+        var hit = hits.FirstOrDefault(h => h.Source == HistoryHitSource.Indexed);
+        return hit is { MatchedBy: not HistoryMatchKind.Keyword, DenseSimilarity: not null } ? hit : null;
+    }
+
+    /// <summary>The line of <paramref name="lines"/> most similar to <paramref name="query"/>.</summary>
+    internal async Task<HistoryLine?> BestLineAsync(string query, IReadOnlyList<HistoryLine> lines, CancellationToken cancellationToken)
+    {
+        if (lines.Count == 0)
+        {
+            return null;
+        }
+
+        var fallback = lines.FirstOrDefault(l => l.Label == HistoryLineLabel.User) ?? lines[0];
+        if (lines.Count == 1 || embedder is null || embedder.UnavailableReason is not null)
+        {
+            return fallback;
+        }
+
+        try
+        {
+            var queryVector = await embedder.EmbedQueryAsync(query, cancellationToken).ConfigureAwait(false);
+            var lineVectors = await embedder.EmbedDocumentsAsync(lines.Select(l => l.Text).ToList(), cancellationToken).ConfigureAwait(false);
+            return lines
+                .Select((line, i) => (Line: line, Score: Cosine(queryVector, lineVectors[i])))
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.Line.Label == HistoryLineLabel.User ? 0 : 1)
+                .First().Line;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return fallback;
+        }
+    }
+
+    private static double Cosine(float[] a, float[] b)
+    {
+        if (a.Length != b.Length)
+        {
+            return 0;
+        }
+
+        double dot = 0, na = 0, nb = 0;
+        for (var i = 0; i < a.Length; i++)
+        {
+            dot += a[i] * b[i];
+            na += a[i] * a[i];
+            nb += b[i] * b[i];
+        }
+
+        return na == 0 || nb == 0 ? 0 : dot / Math.Sqrt(na * nb);
     }
 }
 
@@ -68,7 +122,7 @@ public sealed record MemorySourceBackfillReport(int Scanned, int Matched, TimeSp
 /// </summary>
 public sealed partial class MemorySourceBackfillService
 {
-    /// <summary>Minimum confidence (best dense similarity) for a match.</summary>
+    /// <summary>Minimum confidence (the chosen hit's own dense similarity) for a match.</summary>
     public const double Threshold = 0.6;
 
     /// <summary>How long after the source message a memory may have been created (extraction runs at compaction).</summary>

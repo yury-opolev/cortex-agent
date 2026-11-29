@@ -652,7 +652,7 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemoryManageme
 
 // --- One-time memory source backfill (Recall page): inferred sources for memories stored before sources existed ---
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(sp =>
-    new Cortex.Contained.Agent.Host.Memory.HistoryMemorySourceMatcher(sp.GetRequiredService<HistoryRecallService>()));
+    new Cortex.Contained.Agent.Host.Memory.HistoryMemorySourceMatcher(sp.GetRequiredService<HistoryRecallService>(), sp.GetRequiredService<IHistoryEmbedder>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>(),
     sp.GetRequiredService<IMemoryService>(),
