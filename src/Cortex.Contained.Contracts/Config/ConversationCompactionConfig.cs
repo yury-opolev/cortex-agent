@@ -29,4 +29,11 @@ public sealed class ConversationCompactionConfig
     /// </summary>
     [Range(0.0, 1.0)]
     public double PreserveBudgetRatio { get; set; } = 0.25;
+
+    /// <summary>
+    /// Target size of the rolling conversation digest, in characters. A merge result longer than
+    /// 1.5× this is rejected (the merge falls back). Default: 8000.
+    /// </summary>
+    [Range(1000, 100_000)]
+    public int MaxDigestChars { get; set; } = 8000;
 }
