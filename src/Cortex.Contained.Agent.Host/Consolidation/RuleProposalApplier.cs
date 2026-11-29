@@ -90,11 +90,12 @@ public sealed partial class RuleProposalApplier : IDisposable
                 return ProposalDecisionOutcome.WriteFailed;
             }
 
+            // The file is written: record the decision even if the caller cancels now, or a re-approval would apply the ops twice.
             var state = auto ? RuleProposalStates.AutoApplied : RuleProposalStates.Applied;
             var decidedBy = auto ? "auto" : "owner";
-            await this.store.DecideProposalAsync(proposalId, state, decidedBy, now, cancellationToken).ConfigureAwait(false);
-            await this.events.DecidedAsync(proposalId, state, decidedBy, cancellationToken).ConfigureAwait(false);
-            await this.events.AppliedAsync(proposalId, proposal.Target, auto, cancellationToken).ConfigureAwait(false);
+            await this.store.DecideProposalAsync(proposalId, state, decidedBy, now, CancellationToken.None).ConfigureAwait(false);
+            await this.events.DecidedAsync(proposalId, state, decidedBy, CancellationToken.None).ConfigureAwait(false);
+            await this.events.AppliedAsync(proposalId, proposal.Target, auto, CancellationToken.None).ConfigureAwait(false);
             this.metrics?.Proposal(proposal.Risk, state);
             this.LogApplied(proposalId, state);
             return ProposalDecisionOutcome.Applied;

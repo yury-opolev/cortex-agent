@@ -104,4 +104,33 @@ public sealed class RuleProposalApplierTests : IAsyncDisposable
         Assert.Equal("auto", stored.DecidedBy);
         Assert.True(this.drafts[1].Payload["auto"]!.GetValue<bool>());
     }
+
+    [Fact]
+    public async Task Approve_CancelledAfterTheWrite_StillRecordsTheDecision_SoItCannotApplyTwice()
+    {
+        var proposal = await this.PendingAsync();
+        using var cts = new CancellationTokenSource();
+        var current = LineOpApplierTests.Notes;
+        var files = Substitute.For<IRuleTargetFiles>();
+        files.Read(RuleTargets.SelfNotes).Returns(_ => current);
+        files.Write(RuleTargets.SelfNotes, Arg.Any<string>()).Returns(call =>
+        {
+            current = call.ArgAt<string>(1);
+            cts.Cancel();
+            return true;
+        });
+        var time = ConsolidationTestKit.Time(30, 9);
+        using var applier = new RuleProposalApplier(
+            this.db.Store,
+            files,
+            new ConsolidationEventRecorder(this.log, time, NullLogger<ConsolidationEventRecorder>.Instance),
+            time,
+            NullLogger<RuleProposalApplier>.Instance);
+
+        var outcome = await applier.ApproveAsync(proposal.Id, auto: false, cts.Token);
+
+        Assert.Equal(ProposalDecisionOutcome.Applied, outcome);
+        Assert.Equal(RuleProposalStates.Applied, (await this.db.Store.GetProposalAsync(proposal.Id, CancellationToken.None))!.State);
+        Assert.Equal(ProposalDecisionOutcome.NotPending, await applier.ApproveAsync(proposal.Id, auto: false, CancellationToken.None));
+    }
 }
