@@ -1,34 +1,42 @@
+using System.Globalization;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Hubs;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tools;
 
 /// <summary>
-/// Production implementation of <see cref="IProactiveMessageDispatcher"/>.
-/// Forwards to the Bridge via <see cref="BridgeClientAccessor"/>, then persists
-/// to <see cref="MessageStore"/> and records to the tool-execution context so
-/// AgentRuntime can inject the message into the target session's history after
-/// the tool loop completes.
+/// Production <see cref="IProactiveMessageDispatcher"/>: a thin adapter over <see cref="IOutbox"/>. The message row is
+/// stored before the send; the tool loop's <see cref="ToolExecutionContext.ProactiveMessages"/> gets the record only when
+/// the send reached the Bridge (or is unconfirmed), so the agent never "remembers" an undelivered utterance.
 /// </summary>
 internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDispatcher
 {
-    private readonly BridgeClientAccessor bridgeClientAccessor;
-    private readonly MessageStore messageStore;
+    private readonly IOutbox outbox;
     private readonly ILogger<ProactiveMessageDispatcher> logger;
-    private readonly DeliveryRecorder? deliveries;
 
-    public ProactiveMessageDispatcher(
-        BridgeClientAccessor bridgeClientAccessor,
-        MessageStore messageStore,
-        ILogger<ProactiveMessageDispatcher> logger,
-        DeliveryRecorder? deliveries = null)
+    public ProactiveMessageDispatcher(IOutbox outbox, ILogger<ProactiveMessageDispatcher> logger)
     {
-        this.bridgeClientAccessor = bridgeClientAccessor;
-        this.messageStore = messageStore;
+        this.outbox = outbox;
         this.logger = logger;
-        this.deliveries = deliveries;
+    }
+
+    /// <summary>Convenience overload (tests): a durable outbox (no policy) over <paramref name="messageStore"/> and the accessor's Bridge.</summary>
+    public ProactiveMessageDispatcher(BridgeClientAccessor bridgeClientAccessor, MessageStore messageStore, ILogger<ProactiveMessageDispatcher> logger, DeliveryRecorder? deliveries = null)
+        : this(
+            new Outbox(
+                messageStore,
+                messageStore,
+                new BridgeOutboundTransport(() => bridgeClientAccessor.Client, static () => false, static () => new OutboxOptions(), TimeProvider.System),
+                static () => new OutboxOptions(),
+                TimeProvider.System,
+                NullLogger<Outbox>.Instance,
+                deliveries),
+            logger)
+    {
     }
 
     /// <inheritdoc/>
@@ -37,7 +45,8 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
         string text,
         ToolExecutionContext? context,
         CancellationToken cancellationToken,
-        IReadOnlyList<Contracts.Messages.MediaAttachment>? attachments = null)
+        IReadOnlyList<Contracts.Messages.MediaAttachment>? attachments = null,
+        OutboundKind kind = OutboundKind.Proactive)
     {
         if (string.IsNullOrWhiteSpace(channelId))
         {
@@ -52,117 +61,82 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
             return new ProactiveDispatchResult { Success = false, Error = "text is required." };
         }
 
-        var client = this.bridgeClientAccessor.Client;
-        if (client is null)
-        {
-            return new ProactiveDispatchResult { Success = false, Error = "Bridge is not connected. Cannot send proactive messages." };
-        }
-
-        var proactiveMessage = new ProactiveMessage
-        {
-            Text = text,
-            ChannelId = channelId,
-            Attachments = hasAttachments ? attachments : null,
-            CorrelationId = context?.CorrelationId ?? Guid.NewGuid().ToString("N"),
-        };
-
         // History marker: chat UI + the agent's deferred-injection record only carry text,
         // so annotate with the attachment file names (or a placeholder when text is empty)
         // so a sent image is visible in history rather than silently absent.
-        var historyText = hasAttachments
-            ? AppendAttachmentMarker(text, attachments!)
-            : text;
-
-        var attempt = this.deliveries is null
-            ? null
-            : await this.deliveries.AttemptAsync(channelId, "proactive", cancellationToken).ConfigureAwait(false);
-
-        ProactiveMessageResult bridgeResult;
-        try
-        {
-            bridgeResult = await client.OnProactiveMessage(proactiveMessage).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // Bridge call failures must surface as ProactiveDispatchResult.Failure, not crash the caller.
-        catch (Exception ex)
-#pragma warning restore CA1031
-        {
-            // Truncate provider exception text — deep SignalR/transport failures can include
-            // stack-like detail that would leak into agent-visible result content otherwise.
-            var safeReason = Truncate(ex.Message);
-            this.LogDispatchFailed(channelId, safeReason);
-            if (attempt is not null)
+        var historyText = hasAttachments ? AppendAttachmentMarker(text, attachments!) : text;
+        var run = RunScope.Current;
+        var result = await this.outbox.SendAsync(
+            new OutboundRequest
             {
-                await this.deliveries!.UnknownAsync(attempt, channelId, ex.GetType().Name, CancellationToken.None).ConfigureAwait(false);
-            }
+                Kind = kind,
+                ChannelId = channelId,
+                IdempotencyKey = IdempotencyKeyFor(kind, channelId, run?.RunId, context),
+                Text = text,
+                PersistText = historyText,
+                Attachments = hasAttachments ? attachments : null,
+                CorrelationId = context?.CorrelationId ?? Guid.NewGuid().ToString("N"),
+                Category = MessageCategory.Proactive,
+                DedupScope = OutboundContent.ScopeFor(run),
+            },
+            cancellationToken).ConfigureAwait(false);
 
-            return new ProactiveDispatchResult { Success = false, Error = $"Failed to send message: {safeReason}" };
-        }
-
-        if (!bridgeResult.Success)
+        if (result.ReachedOrUnconfirmed && !result.Replayed)
         {
-            var safeReason = Truncate(bridgeResult.Error ?? "(unspecified)");
-            this.LogDispatchFailed(channelId, safeReason);
-            if (attempt is not null)
+            // Deferred injection into the target session (AgentRuntime drains it after the tool loop).
+            context?.ProactiveMessages.Add(new ProactiveMessageRecord
             {
-                await this.deliveries!.AcknowledgedAsync(attempt, channelId, delivered: false, messageRowId: null, CancellationToken.None).ConfigureAwait(false);
-            }
-
-            return new ProactiveDispatchResult
-            {
-                Success = false,
-                Error = $"Failed to send message: {safeReason}",
-            };
+                ChannelId = channelId,
+                Text = historyText,
+                OperationId = result.OperationId,
+                DeliveredAt = result.AttemptedAt,
+            });
         }
 
-        // Record for deferred injection into the target channel's session history.
-        // AgentRuntime drains context.ProactiveMessages after the tool loop and
-        // appends via AppendOrGlueAssistantMessage. Caller may pass null in flows
-        // outside the tool loop (e.g. tests).
-        context?.ProactiveMessages.Add(new ProactiveMessageRecord
+        switch (result.State)
         {
-            ChannelId = channelId,
-            Text = historyText,
-            OperationId = attempt?.OperationId,
-            DeliveredAt = attempt?.AttemptedAt ?? DateTimeOffset.UtcNow,
-        });
-
-        // Persist for Bridge-side history (the chat UI). Forwards the caller's
-        // cancellation token so a cooperative cancellation aborts the persist.
-        var rowId = await this.messageStore.SaveMessageAsync(
-            userId: "assistant",
-            channelId: channelId,
-            role: "assistant",
-            content: historyText,
-            timestamp: DateTimeOffset.UtcNow,
-            category: MessageCategory.Proactive,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (attempt is not null)
-        {
-            await this.deliveries!.AcknowledgedAsync(attempt, channelId, delivered: true, rowId, CancellationToken.None).ConfigureAwait(false);
+            case OutboxState.Sent or OutboxState.Delivered:
+                this.LogDispatchSucceeded(channelId, result.ConversationId);
+                return new ProactiveDispatchResult { Success = true, ConversationId = result.ConversationId };
+            case OutboxState.Ambiguous:
+                this.LogDispatchFailed(channelId, "unconfirmed");
+                return new ProactiveDispatchResult
+                {
+                    Success = false,
+                    Unconfirmed = true,
+                    Error = $"Delivery unconfirmed ({result.OutboxId}): {result.Reason ?? result.ErrorClass ?? "no answer from the Bridge"}. "
+                        + "It may have arrived; resend only if it matters — an identical message within the dedup window is blocked.",
+                };
+            case OutboxState.Pending:
+                return new ProactiveDispatchResult
+                {
+                    Success = false,
+                    Error = string.Create(CultureInfo.InvariantCulture, $"Bridge is not connected; the message is queued as {result.OutboxId} and will be sent when it reconnects (expires {result.ExpiresAt:HH:mm} UTC)."),
+                };
+            case OutboxState.Suppressed:
+                this.LogDispatchFailed(channelId, "suppressed");
+                return new ProactiveDispatchResult { Success = false, Error = result.Rejection ?? "Not sent." };
+            default:
+                var reason = result.Reason ?? result.ErrorClass ?? "(unspecified)";
+                this.LogDispatchFailed(channelId, reason);
+                return new ProactiveDispatchResult { Success = false, Error = $"Failed to send message: {reason}" };
         }
-
-        this.LogDispatchSucceeded(channelId, bridgeResult.ConversationId);
-        return new ProactiveDispatchResult
-        {
-            Success = true,
-            ConversationId = bridgeResult.ConversationId,
-        };
     }
+
+    /// <summary>Idempotency key (D11): per tool call for <c>send_message</c>, per run+channel for greetings.</summary>
+    internal static string IdempotencyKeyFor(OutboundKind kind, string channelId, string? runId, ToolExecutionContext? context) => kind switch
+    {
+        OutboundKind.Greeting when runId is not null => $"greeting:{runId}:{channelId}",
+        OutboundKind.Proactive when runId is not null && context?.ToolCallId is { } callId =>
+            string.Create(CultureInfo.InvariantCulture, $"proactive:{runId}:{context.ToolRound}:{callId}"),
+        _ => $"{kind.ToWire()}:{Guid.NewGuid():N}",
+    };
 
     [LoggerMessage(Level = LogLevel.Information, Message = "proactive_dispatch succeeded: channel={ChannelId} conversation={ConversationId}")]
     private partial void LogDispatchSucceeded(string channelId, string? conversationId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "proactive_dispatch failed: channel={ChannelId} reason={Reason}")]
     private partial void LogDispatchFailed(string channelId, string reason);
-
-    /// <summary>
-    /// Truncate provider exception/error strings before surfacing them to agent-visible
-    /// content. Deep stack-or-internal-detail strings would otherwise leak into the LLM's
-    /// reasoning context (and into chat UIs).
-    /// </summary>
-    private static string Truncate(string s, int max = 200) =>
-        s.Length <= max ? s : string.Concat(s.AsSpan(0, max), "…");
 
     /// <summary>
     /// Annotate persisted/history text with the attachment file names so a sent image

@@ -1,11 +1,13 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.Tools.BuiltIn;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Llm;
+using Cortex.Contained.Contracts.Messages;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 
@@ -68,7 +70,7 @@ public class TransferSessionToolTests : IAsyncDisposable
         // exercise the real ProactiveMessageDispatcher path end-to-end.
         this.dispatcher = Substitute.For<IProactiveMessageDispatcher>();
         this.dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>())
             .Returns(new ProactiveDispatchResult { Success = true });
 
         this.subagentTempDir = Path.Combine(
@@ -843,7 +845,9 @@ public class TransferSessionToolTests : IAsyncDisposable
             "voice-default",
             Arg.Is<string>(s => s.Contains("TTS streaming bug", StringComparison.Ordinal) && s.Contains("WebChat", StringComparison.Ordinal)),
             Arg.Any<ToolExecutionContext?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            Arg.Any<IReadOnlyList<MediaAttachment>?>(),
+            Arg.Is(OutboundKind.Greeting));
     }
 
     [Fact]
@@ -870,7 +874,9 @@ public class TransferSessionToolTests : IAsyncDisposable
                 s.StartsWith("Continuing our conversation here from WebChat", StringComparison.Ordinal)
                 && s.Contains("(unspecified)", StringComparison.Ordinal)),
             Arg.Any<ToolExecutionContext?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            Arg.Any<IReadOnlyList<MediaAttachment>?>(),
+            Arg.Is(OutboundKind.Greeting));
     }
 
     [Fact]
@@ -881,7 +887,7 @@ public class TransferSessionToolTests : IAsyncDisposable
         SetSlicerResponse("""{"boundaryIndex":0,"topicOneLine":"X","priorSummary":null}""");
 
         this.dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>())
             .Returns(new ProactiveDispatchResult { Success = false, Error = "Bridge is not connected." });
 
         var result = await this.tool.ExecuteAsync(
@@ -957,7 +963,7 @@ public class TransferSessionToolTests : IAsyncDisposable
 
         var dispatcher = Substitute.For<IProactiveMessageDispatcher>();
         dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>())
             .Returns(new ProactiveDispatchResult { Success = true });
 
         var llmClient = Substitute.For<ILlmClient>();
@@ -1038,7 +1044,7 @@ public class TransferSessionToolTests : IAsyncDisposable
 
         var dispatcher = Substitute.For<IProactiveMessageDispatcher>();
         dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>())
             .Returns(new ProactiveDispatchResult { Success = true });
 
         var llmClient = Substitute.For<ILlmClient>();

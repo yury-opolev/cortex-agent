@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Hub;
@@ -352,7 +353,7 @@ internal sealed partial class TransferSessionTool : IAgentTool
         var greeting = string.IsNullOrWhiteSpace(success.TopicOneLine)
             ? $"Continuing our conversation here from {sourceFriendly}."
             : $"Continuing our conversation here from {sourceFriendly}. We were just on: {success.TopicOneLine}.";
-        var dispatchResult = await this.dispatcher.DispatchAsync(targetChannelId, greeting, context, cancellationToken).ConfigureAwait(false);
+        var dispatchResult = await this.dispatcher.DispatchAsync(targetChannelId, greeting, context, cancellationToken, attachments: null, kind: OutboundKind.Greeting).ConfigureAwait(false);
         var dispatchWarning = dispatchResult.Success
             ? string.Empty
             : $" (greeting dispatch failed: {dispatchResult.Error})";

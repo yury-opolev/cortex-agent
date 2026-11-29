@@ -618,10 +618,8 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 // and any future tool that needs to push an agent-initiated message to a channel).
 builder.Services.AddSingleton<IProactiveMessageDispatcher>(sp =>
     new ProactiveMessageDispatcher(
-        sp.GetRequiredService<BridgeClientAccessor>(),
-        sp.GetRequiredService<MessageStore>(),
-        sp.GetRequiredService<ILogger<ProactiveMessageDispatcher>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>(),
+        sp.GetRequiredService<ILogger<ProactiveMessageDispatcher>>()));
 
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new SendMessageTool(

@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Contracts.Messages;
 
 namespace Cortex.Contained.Agent.Host.Tools;
@@ -18,10 +19,9 @@ internal interface IProactiveMessageDispatcher
 {
     /// <summary>
     /// Push <paramref name="text"/> to <paramref name="channelId"/> via the Bridge.
-    /// On success, also records the dispatch to <paramref name="context"/> (so
+    /// Stores the message and sends it through the outbox; records it to <paramref name="context"/> (so
     /// AgentRuntime can inject it into the target session's history after the tool
-    /// loop completes) and persists to <see cref="Storage.MessageStore"/> with
-    /// category <see cref="Contracts.Hub.MessageCategory.Proactive"/>.
+    /// loop completes) only when it reached the Bridge or may have (unconfirmed).
     /// </summary>
     /// <param name="channelId">Canonical target channel id (e.g. <c>voice-default</c>).</param>
     /// <param name="text">Message body. Must be non-empty.</param>
@@ -36,12 +36,17 @@ internal interface IProactiveMessageDispatcher
     /// present, <paramref name="text"/> may be empty. Forwarded to the channel via
     /// <see cref="Contracts.Hub.ProactiveMessage.Attachments"/>.
     /// </param>
+    /// <param name="kind">
+    /// <see cref="OutboundKind.Proactive"/> (send_message) or <see cref="OutboundKind.Greeting"/> (transfer);
+    /// decides the idempotency key and policy.
+    /// </param>
     Task<ProactiveDispatchResult> DispatchAsync(
         string channelId,
         string text,
         ToolExecutionContext? context,
         CancellationToken cancellationToken,
-        IReadOnlyList<MediaAttachment>? attachments = null);
+        IReadOnlyList<MediaAttachment>? attachments = null,
+        OutboundKind kind = OutboundKind.Proactive);
 }
 
 /// <summary>Outcome of an <see cref="IProactiveMessageDispatcher.DispatchAsync"/> call.</summary>
@@ -62,4 +67,7 @@ internal sealed record ProactiveDispatchResult
     /// Useful for correlating proactive messages with downstream events.
     /// </summary>
     public string? ConversationId { get; init; }
+
+    /// <summary>The send may have arrived but the Bridge did not confirm it (outbox state <c>ambiguous</c>).</summary>
+    public bool Unconfirmed { get; init; }
 }
