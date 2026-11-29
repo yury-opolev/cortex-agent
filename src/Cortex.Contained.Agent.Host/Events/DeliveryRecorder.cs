@@ -55,7 +55,7 @@ public sealed partial class DeliveryRecorder
     }
 
     /// <summary>Records <c>delivery_acknowledged</c> for an outbox attempt.</summary>
-    public Task AcknowledgedAsync(DeliveryAttempt attempt, OutboxEventInfo outbox, string channelId, bool delivered, long? messageRowId, string ackMode, bool interrupted, CancellationToken cancellationToken)
+    public Task AcknowledgedAsync(DeliveryAttempt attempt, OutboxEventInfo outbox, string channelId, bool delivered, long? messageRowId, string ackMode, bool interrupted, CancellationToken cancellationToken, string keySuffix = "")
     {
         ArgumentNullException.ThrowIfNull(attempt);
         ArgumentNullException.ThrowIfNull(outbox);
@@ -70,7 +70,7 @@ public sealed partial class DeliveryRecorder
             payload["interrupted"] = true;
         }
 
-        return this.AppendTerminalAsync(attempt, channelId, EventTypes.DeliveryAcknowledged, payload, cancellationToken, Key(outbox, EventTypes.DeliveryAcknowledged));
+        return this.AppendTerminalAsync(attempt, channelId, EventTypes.DeliveryAcknowledged, payload, cancellationToken, Key(outbox, EventTypes.DeliveryAcknowledged) + keySuffix);
     }
 
     /// <summary>Records <c>delivery_unknown</c> for an outbox attempt; <paramref name="reason"/> is a <see cref="Outbound.UnknownReasons"/> value.</summary>

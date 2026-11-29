@@ -111,4 +111,37 @@ public sealed class OutboxSweepTests : IAsyncDisposable
 
         Assert.Equal("text", Assert.Single(this.h.Transport.Sent).Text);
     }
+
+    [Fact]
+    public async Task RecoverAsync_RowsOfThisProcess_AreLeftAlone()
+    {
+        var old = await this.SeedAsync("old", OutboxState.Sending, createdAt: this.h.Time.GetUtcNow().AddMinutes(-5));
+        this.h.Time.Advance(TimeSpan.FromSeconds(1));
+        var live = await this.SeedAsync("live", OutboxState.Sending);
+        var liveAwaiting = await this.SeedAsync("live-report", OutboxState.Sent, AckModes.Report);
+
+        await this.h.Outbox.RecoverAsync(CancellationToken.None);
+
+        Assert.Equal(OutboxState.Ambiguous, (await this.h.Store.GetOutboxAsync(old.Id, CancellationToken.None))!.State);
+        Assert.Equal(OutboxState.Sending, (await this.h.Store.GetOutboxAsync(live.Id, CancellationToken.None))!.State);
+        Assert.Equal(OutboxState.Sent, (await this.h.Store.GetOutboxAsync(liveAwaiting.Id, CancellationToken.None))!.State);
+    }
+
+    [Fact]
+    public async Task Dispatch_StaleSnapshot_IsNotSentAgainBeforeItsBackoff()
+    {
+        this.h.Transport.Default = new TransportOutcome(TransportResult.Transient);
+        var result = await this.h.Outbox.SendAsync(OutboxHarness.Proactive("k"), CancellationToken.None);
+        var stale = (await this.h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None))!;
+        this.h.Time.Advance(TimeSpan.FromSeconds(2));
+        await this.h.Outbox.SweepAsync(CancellationToken.None);
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+
+        await this.h.Outbox.DispatchAsync(stale, text: null, errorDetail: null);
+
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+        var row = (await this.h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None))!;
+        Assert.Equal(OutboxState.Pending, row.State);
+        Assert.Equal(2, row.Attempts);
+    }
 }

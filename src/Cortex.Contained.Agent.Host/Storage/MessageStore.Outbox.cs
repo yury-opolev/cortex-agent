@@ -86,7 +86,7 @@ public sealed partial class MessageStore : IOutboxStore
                     UPDATE Outbox
                     SET State = @to, UpdatedAt = @at, Attempts = COALESCE(@attempts, Attempts), NextAttemptAt = @next,
                         LastErrorClass = COALESCE(@error, LastErrorClass), AckMode = COALESCE(@ackMode, AckMode)
-                    WHERE Id = @id AND State = @from
+                    WHERE Id = @id AND State = @from AND (@expectedAttempts IS NULL OR Attempts = @expectedAttempts)
                     RETURNING COALESCE(MessageRowId, -1);
                     """))
                 {
@@ -95,6 +95,7 @@ public sealed partial class MessageStore : IOutboxStore
                     update.Parameters.AddWithValue("@to", transition.To.ToWire());
                     update.Parameters.AddWithValue("@at", SqliteDateTimeText.Format(transition.At));
                     update.Parameters.AddWithValue("@attempts", (object?)transition.Attempts ?? DBNull.Value);
+                    update.Parameters.AddWithValue("@expectedAttempts", (object?)transition.ExpectedAttempts ?? DBNull.Value);
                     update.Parameters.AddWithValue("@next", transition.NextAttemptAt is { } next ? SqliteDateTimeText.Format(next) : DBNull.Value);
                     update.Parameters.AddWithValue("@error", (object?)transition.LastErrorClass ?? DBNull.Value);
                     update.Parameters.AddWithValue("@ackMode", (object?)transition.AckMode ?? DBNull.Value);

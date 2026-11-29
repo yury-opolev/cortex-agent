@@ -74,6 +74,9 @@ public sealed record OutboxTransition(string OutboxId, OutboxState From, OutboxS
     /// <summary>New attempt count; unchanged when null.</summary>
     public int? Attempts { get; init; }
 
+    /// <summary>When set, the transition only applies if the row still has this attempt count (guards stale snapshots).</summary>
+    public int? ExpectedAttempts { get; init; }
+
     /// <summary>New <c>NextAttemptAt</c> (always written; null clears it).</summary>
     public DateTimeOffset? NextAttemptAt { get; init; }
 

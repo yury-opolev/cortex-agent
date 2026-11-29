@@ -26,6 +26,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
     private readonly OutboundMetrics? metrics;
     private readonly PassthroughOutbox passthrough;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> channelLocks = new(StringComparer.Ordinal);
+    private readonly DateTimeOffset startedAt;
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
 
     public Outbox(
@@ -50,6 +51,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         this.deliveries = deliveries;
         this.policy = policy;
         this.metrics = metrics;
+        this.startedAt = time.GetUtcNow();
         this.passthrough = new PassthroughOutbox(transport, messageStore, time, deliveries);
     }
 
@@ -167,10 +169,16 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         var now = this.time.GetUtcNow();
         foreach (var row in await this.store.ListOutboxByStateAsync(OutboxState.Sending, RecoveryBatch, cancellationToken).ConfigureAwait(false))
         {
+            if (row.UpdatedAt > this.startedAt)
+            {
+                // Claimed by this process after it started: still in flight, not orphaned by a restart.
+                continue;
+            }
+
             await this.MarkAmbiguousAsync(row, now, UnknownReasons.Restart, UnknownReasons.Restart).ConfigureAwait(false);
         }
 
-        foreach (var row in await this.store.ListOutboxAwaitingReportAsync(DateTimeOffset.MaxValue, RecoveryBatch, cancellationToken).ConfigureAwait(false))
+        foreach (var row in await this.store.ListOutboxAwaitingReportAsync(this.startedAt, RecoveryBatch, cancellationToken).ConfigureAwait(false))
         {
             await this.MarkAmbiguousAsync(row, now, UnknownReasons.Restart, UnknownReasons.Restart).ConfigureAwait(false);
         }
@@ -212,7 +220,9 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
             {
                 var info = new OutboxEventInfo(row.Id, row.OperationId, row.Kind.ToWire(), Math.Max(1, row.Attempts));
                 var interrupted = OutboxExtra.Deserialize(row.ExtraJson).Interrupted;
-                await this.deliveries!.AcknowledgedAsync(new DeliveryAttempt(row.OperationId, now), info, row.ChannelId, ok, row.MessageRowId, AckModes.Report, interrupted, CancellationToken.None).ConfigureAwait(false);
+
+                // Own key: a legacy-acked row's inline ack would otherwise swallow a late failure report.
+                await this.deliveries!.AcknowledgedAsync(new DeliveryAttempt(row.OperationId, now), info, row.ChannelId, ok, row.MessageRowId, AckModes.Report, interrupted, CancellationToken.None, keySuffix: ":report").ConfigureAwait(false);
             }
 
             this.FeedBreaker(row.ChannelId, to);
@@ -247,7 +257,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         this.LogAmbiguous(row.Id, row.Kind, row.ChannelId, reason);
     }
 
-    private async Task<OutboxResult> DispatchAsync(OutboxRow row, string? text, string? errorDetail)
+    internal async Task<OutboxResult> DispatchAsync(OutboxRow row, string? text, string? errorDetail)
     {
         var gate = this.channelLocks.GetOrAdd(row.ChannelId, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -264,6 +274,20 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
     private async Task<OutboxResult> DispatchLockedAsync(OutboxRow row, string? text, string? errorDetail)
     {
         var now = this.time.GetUtcNow();
+
+        // The caller's row may be a stale snapshot (the sweeper lists, then waits on the channel lock).
+        var fresh = await this.store.GetOutboxAsync(row.Id, CancellationToken.None).ConfigureAwait(false);
+        if (fresh is null || fresh.State != OutboxState.Pending)
+        {
+            return ResultFor(fresh ?? row);
+        }
+
+        if (fresh.NextAttemptAt is { } notBefore && notBefore > now)
+        {
+            return ResultFor(fresh);
+        }
+
+        row = fresh;
         var extra = OutboxExtra.Deserialize(row.ExtraJson);
         if (row.ExpiresAt <= now)
         {
@@ -278,7 +302,7 @@ internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
         }
 
         var attempt = row.Attempts + 1;
-        var claim = new OutboxTransition(row.Id, OutboxState.Pending, OutboxState.Sending, now) { Attempts = attempt };
+        var claim = new OutboxTransition(row.Id, OutboxState.Pending, OutboxState.Sending, now) { Attempts = attempt, ExpectedAttempts = row.Attempts };
         if (!await this.store.TransitionOutboxAsync(claim, CancellationToken.None).ConfigureAwait(false))
         {
             return ResultFor(await this.store.GetOutboxAsync(row.Id, CancellationToken.None).ConfigureAwait(false) ?? row);

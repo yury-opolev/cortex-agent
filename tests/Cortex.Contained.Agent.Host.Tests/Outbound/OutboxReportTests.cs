@@ -83,4 +83,18 @@ public sealed class OutboxReportTests : IAsyncDisposable
 
         Assert.Equal(OutboxState.Delivered, (await this.h.Store.GetOutboxAsync(sent.OutboxId!, CancellationToken.None))!.State);
     }
+
+    [Fact]
+    public async Task LateFailureReportOnLegacyAckedRow_IsRecordedNotDeduplicated()
+    {
+        this.h.Transport.SupportsDeliveryReports = false;
+        var sent = await this.h.Outbox.SendAsync(OutboxHarness.Reply(), CancellationToken.None);
+
+        await this.h.Outbox.ApplyReportAsync(sent.OutboxId!, ok: false, DeliveryErrorKind.Rejected, CancellationToken.None);
+
+        Assert.Equal(OutboxState.Failed, (await this.h.Store.GetOutboxAsync(sent.OutboxId!, CancellationToken.None))!.State);
+        var acks = (await this.h.Store.ListOperationAsync(sent.OperationId!, CancellationToken.None)).Where(e => e.Type == EventTypes.DeliveryAcknowledged).ToList();
+        Assert.Equal(2, acks.Count);
+        Assert.False((bool)acks[^1].Payload["delivered"]!);
+    }
 }
