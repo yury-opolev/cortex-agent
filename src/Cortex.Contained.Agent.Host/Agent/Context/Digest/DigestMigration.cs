@@ -63,6 +63,9 @@ public sealed partial class DigestMigration
 
             var legacy = history[index];
             var now = this.time.GetUtcNow();
+
+            // Messages after the summary were never summarised: the digest ends just before the first dated one.
+            var firstAfter = history.Skip(index + 1).Where(m => m.Timestamp != default).Select(m => (DateTimeOffset?)m.Timestamp).Min();
             var digest = new ConversationDigest
             {
                 ConversationId = session.ConversationId,
@@ -70,7 +73,7 @@ public sealed partial class DigestMigration
                 Version = 1,
                 Content = UnwrapLegacySummary(legacy.Content ?? string.Empty),
                 CoversFromTs = null,
-                CoversThroughTs = legacy.Timestamp == default ? now : legacy.Timestamp,
+                CoversThroughTs = firstAfter is { } first ? first - TimeSpan.FromMilliseconds(1) : now,
                 MessageCount = 0,
                 Source = DigestSources.Migration,
                 UpdatedAt = now,
@@ -80,12 +83,8 @@ public sealed partial class DigestMigration
                 continue;
             }
 
-            var rest = history.Where((_, i) => i != index).ToList();
-            session.ClearHistory();
-            foreach (var message in rest)
-            {
-                session.AddMessage(message);
-            }
+            // Atomic under the history lock: live turns may have added messages since the snapshot.
+            session.RemoveHistoryMessage(legacy);
 
             migrated++;
         }

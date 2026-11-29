@@ -278,6 +278,10 @@ public sealed class AgentSession : IDisposable
     public bool RemoveHistoryPrefix(IReadOnlyList<LlmMessage> prefix, long expectedEpoch) =>
         this.history.RemovePrefix(prefix, expectedEpoch);
 
+    /// <summary>Removes <paramref name="message"/> (by reference) from the history; false when it is no longer there.</summary>
+    public bool RemoveHistoryMessage(LlmMessage message) =>
+        this.history.RemoveReference(message);
+
     /// <summary>
     /// False for sessions whose compaction must never write the conversation's digest (scheduled-task
     /// ephemeral sessions, composer sessions): they evict in memory only.

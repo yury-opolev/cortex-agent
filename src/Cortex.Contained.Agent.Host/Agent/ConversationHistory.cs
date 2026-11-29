@@ -220,6 +220,23 @@ internal sealed class ConversationHistory
         }
     }
 
+    /// <summary>Removes the message that is this very object; false when it is gone (trimmed, cleared, replaced).</summary>
+    public bool RemoveReference(LlmMessage message)
+    {
+        lock (this.syncLock)
+        {
+            var index = this.messages.FindIndex(m => ReferenceEquals(m, message));
+            if (index < 0)
+            {
+                return false;
+            }
+
+            this.messages.RemoveAt(index);
+            this.LastMessageAt = DateTimeOffset.UtcNow;
+            return true;
+        }
+    }
+
     /// <summary>Increments on every <see cref="Clear"/>.</summary>
     public long Epoch
     {
