@@ -17,7 +17,7 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
     public NotifyReleaserTests()
     {
         this.events = new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance);
-        this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events);
+        this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events, mutes: this.h.Store);
     }
 
     public async ValueTask DisposeAsync()
@@ -106,6 +106,31 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
         this.settings = NotifySettings.Default with { Enabled = false };
 
         Assert.Equal(1, (await this.releaser.ReleaseAsync(force: false, CancellationToken.None)).Digested);
+    }
+
+    [Fact]
+    public async Task Release_ItemMutedAfterQueueing_SuppressedNotDigested()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain from 07:00");
+        await this.QueueAsync("k2", "Wind 40 km/h");
+        var rule = (await this.h.Store.AddMuteRuleAsync(new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Topic, "rain") { CreatedAt = NotifyTestKit.Winter(23, 10) }, CancellationToken.None)).Rule;
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        using var releaseRun = RunScope.Begin(new RunProvenance("run_rel", AuthorKinds.System, null, "discord-dm", "release"));
+        var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(1, result.Digested);
+        var envelope = Assert.Single(this.h.Transport.Sent);
+        Assert.DoesNotContain("Rain", envelope.Text, StringComparison.Ordinal);
+        Assert.Contains("Wind 40 km/h", envelope.Text, StringComparison.Ordinal);
+        Assert.Equal(NotifyQueueStates.Suppressed, (await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.State);
+        Assert.Equal(MessageCategory.Undelivered, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+        Assert.Equal(1, (await this.h.Store.GetMuteRuleAsync(rule.Id, CancellationToken.None))!.HitCount);
+        var suppressed = Assert.Single(await this.h.Store.ListRunAsync("run_rel", CancellationToken.None), e => e.Type == EventTypes.NotifySuppressed);
+        Assert.Equal(NotifyReasons.Muted, (string?)suppressed.Payload["reason"]);
+        Assert.Equal(rule.Id, (string?)suppressed.Payload["ruleId"]);
+        Assert.Equal(rain.QueueId, (string?)suppressed.Payload["queueId"]);
     }
 
     [Fact]

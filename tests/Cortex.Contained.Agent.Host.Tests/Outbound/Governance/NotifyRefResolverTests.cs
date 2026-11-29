@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
+using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tests.Outbound;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -63,6 +64,36 @@ public sealed class NotifyRefResolverTests : IAsyncDisposable
 
         Assert.Equal("task:t1", producer!.Key);
         Assert.Equal("t1", producer.TaskId);
+    }
+
+    [Theory]
+    [InlineData("task:t1", AuthorKinds.ScheduledTask, "t1")]
+    [InlineData("producer:subagent:s9", AuthorKinds.Main, null)]
+    public async Task Resolve_QueuedItem_IsItsProducer(string producerKey, string producerKind, string? taskId)
+    {
+        var now = NotifyTestKit.Winter(23);
+        var row = new NotifyQueueRow
+        {
+            Id = EventIds.NewQueueId(),
+            IdempotencyKey = "k-" + producerKey,
+            Kind = "proactive",
+            ChannelId = "discord-dm",
+            ProducerKey = producerKey,
+            ProducerKind = producerKind,
+            Reason = NotifyReasons.QuietHours,
+            ReleaseAt = now.AddHours(9),
+            ExpiresAt = now.AddHours(20),
+            State = NotifyQueueStates.Queued,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var message = new MessageRecord { UserId = "assistant", ChannelId = "discord-dm", Role = "assistant", Content = "Rain", Timestamp = now, MessageId = Guid.NewGuid().ToString("N"), Category = Cortex.Contained.Contracts.Hub.MessageCategory.Deferred };
+        await this.h.Store.EnqueueNotificationAsync(row, message, CancellationToken.None);
+
+        var producer = await this.resolver.ResolveAsync(row.Id, CancellationToken.None);
+
+        Assert.Equal(producerKey, producer!.Key);
+        Assert.Equal(taskId, producer.TaskId);
     }
 
     [Theory]

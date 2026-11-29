@@ -29,6 +29,9 @@ public interface INotifyQueueStore
     /// <summary>A queued row → <c>expired</c> (payload → <c>Undelivered</c>); false when it was not queued.</summary>
     Task<bool> ExpireNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken);
 
+    /// <summary>A queued row → <c>suppressed</c> (payload → <c>Undelivered</c>); false when it was not queued.</summary>
+    Task<bool> SuppressNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken);
+
     /// <summary>Live <c>proactive|followup|digest</c> outbox rows since <paramref name="dayStart"/> / <paramref name="hourAgo"/>.</summary>
     Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset hourAgo, CancellationToken cancellationToken);
 

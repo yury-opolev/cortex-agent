@@ -79,6 +79,9 @@ public static class NotifyQueueStates
 
     /// <summary>Dropped: older than its expiry.</summary>
     public const string Expired = "expired";
+
+    /// <summary>Dropped: a mute rule created after it was queued matches it.</summary>
+    public const string Suppressed = "suppressed";
 }
 
 /// <summary>Result of <see cref="INotifyQueueStore.EnqueueNotificationAsync"/>.</summary>

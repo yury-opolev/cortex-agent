@@ -131,7 +131,7 @@ internal sealed class NotifyMuteTool : IAgentTool
 
                 if (producer.Key == NotifyProducer.MainKey || !producer.Key.StartsWith(ProducerPrefix, StringComparison.Ordinal))
                 {
-                    return AgentToolResult.Fail("That message came from you (or a digest), not from a subagent or timer; mute a topic or the queued item (nq_…) instead.");
+                    return AgentToolResult.Fail("That message came from you (or a digest), not from a subagent or timer; a message from the main agent has no producer to mute; mute a topic instead.");
                 }
 
                 request = new MuteRequest(MuteKeyTypes.Producer, producer.Key[ProducerPrefix.Length..], producer.Label, MuteCreators.Chat, SourceRow(context), duration);

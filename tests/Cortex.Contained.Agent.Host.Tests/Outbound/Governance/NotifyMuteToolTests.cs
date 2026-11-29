@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
+using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tests.Outbound;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.Tools.BuiltIn;
@@ -95,6 +96,36 @@ public sealed class NotifyMuteToolTests : IAsyncDisposable
 
         Assert.False(result.Success);
         Assert.Empty(await this.h.Store.ListMuteRulesAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Mute_MainProducedQueuedItem_SuggestsATopicMuteNotTheQueueItem()
+    {
+        var now = NotifyTestKit.Winter(23);
+        var row = new NotifyQueueRow
+        {
+            Id = EventIds.NewQueueId(),
+            IdempotencyKey = "k-main",
+            Kind = "proactive",
+            ChannelId = "discord-dm",
+            ProducerKey = NotifyProducer.MainKey,
+            ProducerKind = AuthorKinds.Main,
+            Reason = NotifyReasons.QuietHours,
+            ReleaseAt = now.AddHours(9),
+            ExpiresAt = now.AddHours(20),
+            State = NotifyQueueStates.Queued,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var message = new MessageRecord { UserId = "assistant", ChannelId = "discord-dm", Role = "assistant", Content = "Rain", Timestamp = now, MessageId = Guid.NewGuid().ToString("N"), Category = Cortex.Contained.Contracts.Hub.MessageCategory.Deferred };
+        await this.h.Store.EnqueueNotificationAsync(row, message, CancellationToken.None);
+        using var run = Run();
+
+        var result = await this.mute.ExecuteAsync($$"""{"deliveryRef":"{{row.Id}}","scope":"producer"}""", Directed(), CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("topic", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("nq_", result.Error, StringComparison.Ordinal);
     }
 
     [Fact]

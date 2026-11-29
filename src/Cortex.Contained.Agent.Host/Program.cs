@@ -375,7 +375,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>());
 });
 builder.Services.AddHostedService(sp =>
 {

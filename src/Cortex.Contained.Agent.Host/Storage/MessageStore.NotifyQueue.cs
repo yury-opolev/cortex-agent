@@ -133,6 +133,15 @@ public sealed partial class MessageStore : INotifyQueueStore
     }
 
     /// <inheritdoc />
+    public Task<bool> SuppressNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(queueId);
+        return this.WriteAsync(
+            transaction => this.SettleNotificationAsync(transaction, queueId, NotifyQueueStates.Suppressed, MessageCategory.Undelivered, null, at, cancellationToken),
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public async Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset hourAgo, CancellationToken cancellationToken)
     {
         await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);

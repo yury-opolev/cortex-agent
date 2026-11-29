@@ -35,6 +35,7 @@ public sealed partial class NotifyReleaser : IDisposable
     private readonly ILogger<NotifyReleaser> logger;
     private readonly NotifyEventRecorder? events;
     private readonly NotifyMetrics? metrics;
+    private readonly IMuteRuleStore? mutes;
     private readonly SemaphoreSlim gate = new(1, 1);
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
 
@@ -48,7 +49,8 @@ public sealed partial class NotifyReleaser : IDisposable
         TimeZoneInfo zone,
         ILogger<NotifyReleaser> logger,
         NotifyEventRecorder? events = null,
-        NotifyMetrics? metrics = null)
+        NotifyMetrics? metrics = null,
+        IMuteRuleStore? mutes = null)
     {
         this.queue = queue;
         this.outboxStore = outboxStore;
@@ -59,6 +61,7 @@ public sealed partial class NotifyReleaser : IDisposable
         this.logger = logger;
         this.events = events;
         this.metrics = metrics;
+        this.mutes = mutes;
     }
 
     /// <summary>One release pass; <paramref name="force"/> digests every queued item now ("Send digest now").</summary>
@@ -119,6 +122,8 @@ public sealed partial class NotifyReleaser : IDisposable
 
         await this.PruneAsync(now, current, cancellationToken).ConfigureAwait(false);
         this.metrics?.Expired(expired);
+        var activeMutes = this.mutes is null || due.Count == 0 ? [] : await this.mutes.ListActiveMuteRulesAsync(now, cancellationToken).ConfigureAwait(false);
+        var muted = 0;
         var items = new List<QueuedNotification>(due.Count);
         var included = new List<NotifyQueueRow>(due.Count);
         foreach (var row in due)
@@ -127,6 +132,25 @@ public sealed partial class NotifyReleaser : IDisposable
             var text = await this.outboxStore.GetOutboxPayloadTextAsync(row.MessageRowId, cancellationToken).ConfigureAwait(false);
             if (text is null)
             {
+                continue;
+            }
+
+            // A mute created after the item was queued still applies: the owner said not to be told.
+            var rule = activeMutes.FirstOrDefault(candidate => MuteMatcher.Matches(candidate, row.ProducerKey, text));
+            if (rule is not null)
+            {
+                if (await this.queue.SuppressNotificationAsync(row.Id, now, cancellationToken).ConfigureAwait(false))
+                {
+                    muted++;
+                    await this.mutes!.RecordMuteHitAsync(rule.Id, now, CancellationToken.None).ConfigureAwait(false);
+                    this.metrics?.Decision("suppress", NotifyReasons.Muted);
+                    this.metrics?.MuteHit(rule.KeyType);
+                    if (this.events is not null)
+                    {
+                        await this.events.SuppressedAsync(row.Kind, row.ChannelId, NotifyReasons.Muted, rule.Id, row.Id, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+
                 continue;
             }
 
@@ -141,7 +165,7 @@ public sealed partial class NotifyReleaser : IDisposable
                 this.LogExpired(expired);
             }
 
-            this.metrics?.QueueDepth(queuedRows.Count - expired);
+            this.metrics?.QueueDepth(queuedRows.Count - expired - muted);
             return new NotifyReleaseResult(0, expired, null);
         }
 
@@ -169,7 +193,7 @@ public sealed partial class NotifyReleaser : IDisposable
 
         this.LogDigested(digestId, included.Count, expired);
         this.metrics?.Digest(included.Count);
-        this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - included.Count));
+        this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted - included.Count));
         return new NotifyReleaseResult(included.Count, expired, digestId);
     }
 
