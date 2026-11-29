@@ -121,6 +121,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly Outbound.IOutbox outbox;
     private readonly IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions;
     private readonly Events.ReplyOutcomeRecorder? replyOutcomes;
+    private readonly Func<bool>? notificationsGoverned;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
@@ -207,10 +208,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Context.Digest.IConversationDigestStore? digests = null,
         Outbound.IOutbox? outbox = null,
         IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions = null,
-        Events.ReplyOutcomeRecorder? replyOutcomes = null)
+        Events.ReplyOutcomeRecorder? replyOutcomes = null,
+        Func<bool>? notificationsGoverned = null)
     {
         this.replyRuleOptions = replyRuleOptions;
         this.replyOutcomes = replyOutcomes;
+        this.notificationsGoverned = notificationsGoverned;
         this.digests = digests ?? new Context.Digest.InMemoryConversationDigestStore();
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
@@ -952,7 +955,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         var delivery = new TurnResponseDelivery(
             client, this.messageStore, this.outbox,
-            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId),
+            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId,
+                BufferStream: followupSourceId is not null && !isVoice && this.notificationsGoverned?.Invoke() == true),
             this.logger);
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).

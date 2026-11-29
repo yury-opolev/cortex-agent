@@ -74,7 +74,7 @@ internal sealed partial class TurnResponseDelivery
 
     public async Task StreamChunkAsync(string text, int sequenceNumber)
     {
-        if (this.target.UseProactiveDelivery)
+        if (this.target.UseProactiveDelivery || this.target.BufferStream)
         {
             return;
         }
