@@ -227,9 +227,10 @@ function evalRunPanel() {
             this.dict.busy = true;
             try {
                 const file = await api.post(`${this.base}/files/read`, { password: this.dict.password, tool: "eval-corpus", name: "dictionary.suggested.jsonl" });
-                this.dict.suggestions = (file.content || "").split("\n").filter((l) => l.trim()).map((l) => {
+                this.dict.suggestions = (file.content || "").split("\n").filter((l) => l.trim()).map((l, id) => {
                     const s = JSON.parse(l);
-                    return { term: s.term, kind: evalRunKinds.includes(s.kind) ? s.kind : "person", count: s.count, source: s.source, accept: false, entity: "" };
+                    // A term can be suggested under two kinds: the id keeps the rows' keys unique.
+                    return { id, term: s.term, kind: evalRunKinds.includes(s.kind) ? s.kind : "person", count: s.count, source: s.source, accept: false, entity: "" };
                 }).sort((a, b) => (a.source === "llm" ? 0 : 1) - (b.source === "llm" ? 0 : 1) || b.count - a.count || a.term.localeCompare(b.term));
                 this.dict.loaded = true;
             } catch (e) {
