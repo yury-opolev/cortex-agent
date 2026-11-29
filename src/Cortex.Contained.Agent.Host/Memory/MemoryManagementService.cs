@@ -125,17 +125,21 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         await using var connection = new SqliteConnection(builder.ToString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT MemoryId, CreatedAt FROM chunks WHERE ChunkIndex = 0";
+        cmd.CommandText = "SELECT MemoryId, CreatedAt, Sources FROM chunks WHERE ChunkIndex = 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             times.Add(new MemoryCreationTime(
                 reader.GetString(0),
-                DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture)));
+                DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture),
+                ReadSources(reader, 2)));
         }
 
         return times;
     }
+
+    private static List<string> ReadSources(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? [] : JsonSerializer.Deserialize<List<string>>(reader.GetString(ordinal)) ?? [];
 
     /// <summary>Create a new memory via ingest.</summary>
     public Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default) =>

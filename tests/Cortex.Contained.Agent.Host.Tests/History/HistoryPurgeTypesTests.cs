@@ -42,7 +42,7 @@ public class HistoryPurgeTypesTests
     {
         Assert.Contains(ErasureSteps.ToolOutput, ErasureSteps.ForPurge(new HistoryPurgeScope("ch", null)));
         Assert.Equal(
-            [ErasureSteps.Index, ErasureSteps.MessagesWal, ErasureSteps.ToolOutput, ErasureSteps.Subagents, ErasureSteps.SmokeArtifacts, ErasureSteps.Vacuum],
+            [ErasureSteps.Index, ErasureSteps.MessagesWal, ErasureSteps.ToolOutput, ErasureSteps.Subagents, ErasureSteps.SmokeArtifacts, ErasureSteps.MemorySources, ErasureSteps.Vacuum],
             ErasureSteps.ForPurge(HistoryPurgeScope.All));
     }
 

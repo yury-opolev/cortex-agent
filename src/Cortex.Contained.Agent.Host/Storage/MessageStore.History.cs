@@ -308,6 +308,7 @@ public sealed partial class MessageStore
                         CreatedAt = request.Now,
                         Steps = steps.ToList(),
                         SpillFiles = spillFiles,
+                        SourceDependentMemoryIds = request.SourceDependentMemoryIds,
                     });
                     await this.WritePendingErasureAsync(transaction, tasks, cancellationToken).ConfigureAwait(false);
                 }

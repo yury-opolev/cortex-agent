@@ -41,4 +41,7 @@ public interface IHistoryErasureStore
 
     /// <summary>Ascending timestamps of the rows a purge of <paramref name="scope"/> would delete (read-only; the purge preview).</summary>
     Task<IReadOnlyList<DateTimeOffset>> ReadPurgeTimestampsAsync(HistoryPurgeScope scope, CancellationToken cancellationToken);
+
+    /// <summary>Row ids of the messages a purge of <paramref name="scope"/> would delete (read-only).</summary>
+    Task<IReadOnlyList<long>> ReadPurgeMessageIdsAsync(HistoryPurgeScope scope, CancellationToken cancellationToken);
 }
