@@ -32,6 +32,9 @@ public sealed record MemoryCreationTime(string MemoryId, DateTimeOffset CreatedA
 {
     /// <summary>Row ids of the memory's recorded (<c>msg:</c>) sources; empty when none were recorded.</summary>
     public IReadOnlyList<long> RecordedMessageIds { get; } = MemorySources.RecordedMessageIds(Sources ?? []);
+
+    /// <summary>Row ids of every message the memory references (recorded or inferred).</summary>
+    public IReadOnlyList<long> ReferencedMessageIds { get; } = MemorySources.ReferencedMessageIds(Sources ?? []);
 }
 
 /// <summary>Lists the creation time of every curated memory.</summary>

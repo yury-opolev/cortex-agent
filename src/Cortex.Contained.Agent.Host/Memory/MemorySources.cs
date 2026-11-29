@@ -131,6 +131,20 @@ public static class MemorySources
         return sources.Select(Parse).Where(s => s.Kind == MemorySourceKind.Message).Select(s => s.MessageId!.Value).ToList();
     }
 
+    /// <summary>Row ids of every message reference, recorded (<c>msg:</c>) or inferred (<c>inferred:msg:</c>).</summary>
+    public static IReadOnlyList<long> ReferencedMessageIds(IEnumerable<string> sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        return sources.Select(Parse).Where(s => s.MessageId is not null).Select(s => s.MessageId!.Value).ToList();
+    }
+
+    /// <summary>Both reference forms (<c>msg:</c> and <c>inferred:msg:</c>) for each of <paramref name="messageIds"/>.</summary>
+    public static IReadOnlyList<string> ReferencesTo(IEnumerable<long> messageIds)
+    {
+        ArgumentNullException.ThrowIfNull(messageIds);
+        return messageIds.SelectMany(id => new[] { Message(id), Inferred(id) }).ToList();
+    }
+
     private static bool TryId(ReadOnlySpan<char> text, out long id) =>
         long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0;
 

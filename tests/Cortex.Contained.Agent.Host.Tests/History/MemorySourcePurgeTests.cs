@@ -39,7 +39,7 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
             this.h.Store, this.h.Gate, this.h.Projector,
             [
                 new MessagesWalErasureStep(this.h.Store),
-                new MemorySourcePruneStep(this.times, this.h.Store, this.memoryService, this.consolidation, NullLogger<MemorySourcePruneStep>.Instance),
+                new MemorySourcePruneStep(this.times, this.h.Store, this.memoryService, NullLogger<MemorySourcePruneStep>.Instance),
                 new DependentMemoryErasureStep(this.quarantine, this.management),
             ],
             this.h.Monitor, clock, NullLogger<HistoryPurgeService>.Instance, this.quarantine);
@@ -65,7 +65,7 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
         Assert.Equal(1, preview.DependentMemories);
         Assert.Equal(1, result.QuarantinedMemories);
         Assert.Contains("all-in", await this.quarantine.GetQuarantinedIdsAsync(CancellationToken.None));
-        await this.memoryService.DidNotReceiveWithAnyArgs().UpdateAsync(default!, default, default, default, default(IReadOnlyList<string>?), default);
+        await this.memoryService.DidNotReceiveWithAnyArgs().RemoveSourcesAsync(default!, default!, default);
     }
 
     [Fact]
@@ -81,10 +81,8 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
         Assert.Equal(0, preview.DependentMemories);
         Assert.Equal(0, result.QuarantinedMemories);
         Assert.DoesNotContain("mixed", await this.quarantine.GetQuarantinedIdsAsync(CancellationToken.None));
-        await this.memoryService.Received(1).UpdateAsync(
-            "mixed", null, null, null,
-            Arg.Is<IReadOnlyList<string>?>(s => s != null && s.SequenceEqual(new[] { MemorySources.Message(outside), "inferred:msg:777" })),
-            Arg.Any<CancellationToken>());
+        await this.memoryService.Received(1).RemoveSourcesAsync(
+            "mixed", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == MemorySources.Message(inside)), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -115,6 +113,27 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
 
         Assert.Equal(0, result.QuarantinedMemories);
         Assert.Empty(await this.quarantine.GetQuarantinedIdsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Purge_ConsolidationLockHeld_PruneStepDoesNotWaitForIt()
+    {
+        var inside = await this.h.SayAsync("invented a", 0, channel: "x");
+        var outside = await this.h.SayAsync("invented b", 1, channel: "y");
+        this.Memory("mixed", T0.AddMinutes(30), MemorySources.Message(inside), MemorySources.Message(outside));
+        await this.consolidation.AcquireConsolidationLockAsync(CancellationToken.None);
+        try
+        {
+            var result = await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.True(result.ErasureComplete);
+            await this.memoryService.Received(1).RemoveSourcesAsync("mixed", Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            this.consolidation.ReleaseConsolidationLock();
+        }
     }
 
     [Fact]

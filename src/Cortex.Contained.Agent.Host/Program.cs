@@ -190,7 +190,6 @@ builder.Services.AddSingleton<IErasureStep>(sp => new Cortex.Contained.Agent.Hos
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryQuarantineSource>(),
     sp.GetRequiredService<IMemoryService>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourcePruneStep>>()));
 builder.Services.AddSingleton(sp =>
     new HistoryPurgeService(
