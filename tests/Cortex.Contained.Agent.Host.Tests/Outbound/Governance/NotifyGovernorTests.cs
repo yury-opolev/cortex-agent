@@ -74,7 +74,7 @@ public sealed class NotifyGovernorTests
 
         Assert.Equal(NotifyReasons.QuietHours, queued.Reason);
         Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
-        Assert.Equal(NotifyTestKit.Winter(23).AddHours(18), queued.ExpiresAt);
+        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30).AddHours(18), queued.ExpiresAt);
     }
 
     [Fact]
@@ -101,6 +101,15 @@ public sealed class NotifyGovernorTests
 
         Assert.Equal(NotifyReasons.DailyBudget, queued.Reason);
         Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
+    }
+
+    [Fact]
+    public void Decide_DailyBudgetUsedMidMorning_QueuedNotExpiredByTheDefaultTtl()
+    {
+        var queued = Assert.IsType<QueueForDigest>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(10), today: 12, lastHour: 1)));
+
+        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
+        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30).AddHours(18), queued.ExpiresAt);
     }
 
     [Fact]

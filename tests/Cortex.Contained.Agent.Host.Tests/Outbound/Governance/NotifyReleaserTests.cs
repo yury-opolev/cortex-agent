@@ -113,7 +113,7 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
     {
         this.At(NotifyTestKit.Winter(23));
         var rain = await this.QueueAsync("k1", "Rain");
-        this.At(NotifyTestKit.Winter(17, 30, day: 30));
+        this.At(NotifyTestKit.Winter(3, 0, day: 31));
 
         var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
 

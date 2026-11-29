@@ -141,8 +141,9 @@ public static class NotifyGovernor
             return new SendNow(Urgent: false) { UrgentQuotaExceeded = quotaExceeded };
         }
 
-        var expiresAt = request.ExpiresAt ?? now.AddHours(settings.QueueTtlHours);
-        return releaseAt >= expiresAt
+        // The default lifetime starts at the release: a send queued for tomorrow morning must not expire before it.
+        var expiresAt = request.ExpiresAt ?? (releaseAt > now ? releaseAt : now).AddHours(settings.QueueTtlHours);
+        return request.ExpiresAt is not null && releaseAt >= expiresAt
             ? new SuppressNotification(NotifyReasons.Expired, null) { ReleaseAt = releaseAt, UrgentQuotaExceeded = quotaExceeded }
             : new QueueForDigest(releaseAt, reason, expiresAt) { UrgentQuotaExceeded = quotaExceeded };
     }
