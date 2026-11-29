@@ -62,6 +62,7 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
         FROM Events a
         WHERE a.Type = 'delivery_attempted' AND a.Ts >= @since
           AND NOT (COALESCE(json_extract(a.Payload, '$.via'), '') = 'reply' AND a.AuthorKind = 'main')
+          AND NOT EXISTS (SELECT 1 FROM Events p WHERE p.OperationId = a.OperationId AND p.Type = 'delivery_attempted' AND p.Seq < a.Seq)
         ORDER BY a.Ts DESC, a.Seq DESC
         LIMIT @limit;
         """;

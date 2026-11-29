@@ -99,4 +99,24 @@ public sealed class RecentDeliveriesTests : IAsyncDisposable
 
         Assert.Equal(["op_3", "op_2"], list.Select(d => d.OperationId));
     }
+
+    [Fact]
+    public async Task ListRecentDeliveriesAsync_RetriedOperation_ListedOnce()
+    {
+        await this.AttemptAsync("op_twice", T0);
+        await this.store.AppendAsync(
+            new EventDraft(EventTypes.DeliveryAttempted, AuthorKinds.ScheduledTask)
+            {
+                ChannelId = "discord-dm",
+                OperationId = "op_twice",
+                IdempotencyKey = "op_twice:retry",
+                Ts = T0.AddSeconds(10),
+                Payload = new JsonObject { ["channel"] = "discord-dm", ["via"] = "proactive", ["evidence"] = new JsonArray() },
+            },
+            CancellationToken.None);
+
+        var deliveries = await this.store.ListRecentDeliveriesAsync(T0.AddHours(-1), 10, CancellationToken.None);
+
+        Assert.Single(deliveries, d => d.OperationId == "op_twice");
+    }
 }

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -79,5 +80,20 @@ public sealed class DeliveryReportBuilderTests : IAsyncDisposable
         Assert.False(report.EvidenceAvailable);
         Assert.Contains("timer 7c4008bc", DeliveryReportRenderer.Render(report), StringComparison.Ordinal);
         Assert.Contains("not recorded", DeliveryReportRenderer.Render(report), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BuildAsync_RetriedSend_UsesLastTerminalEvent()
+    {
+        var first = new OutboxEventInfo("ob_r", "op_retry", "proactive", 1);
+        var a1 = await this.recorder.AttemptAsync(first, "discord-dm", "proactive", CancellationToken.None);
+        await this.recorder.AcknowledgedAsync(a1, first, "discord-dm", delivered: false, null, AckModes.ClientResult, interrupted: false, CancellationToken.None);
+        var second = first with { Attempt = 2 };
+        var a2 = await this.recorder.AttemptAsync(second, "discord-dm", "proactive", CancellationToken.None);
+        await this.recorder.AcknowledgedAsync(a2, second, "discord-dm", delivered: true, 5, AckModes.ClientResult, interrupted: false, CancellationToken.None);
+
+        var report = await this.builder.BuildAsync(new ProactiveMessageRecord { ChannelId = "discord-dm", Text = "x", OperationId = "op_retry" }, null, CancellationToken.None);
+
+        Assert.Equal("acknowledged", report.State);
     }
 }

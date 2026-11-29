@@ -70,10 +70,11 @@ public sealed partial class DeliveryReportBuilder
             return null;
         }
 
-        var acknowledged = events.FirstOrDefault(e => e.Type == EventTypes.DeliveryAcknowledged);
-        var state = acknowledged is null
+        // Retries add events; the newest terminal event is the truth.
+        var terminal = events.LastOrDefault(e => e.Type is EventTypes.DeliveryAcknowledged or EventTypes.DeliveryUnknown);
+        var state = terminal is not { Type: EventTypes.DeliveryAcknowledged }
             ? "unknown"
-            : (bool?)acknowledged.Payload["delivered"] == true ? "acknowledged" : "rejected";
+            : (bool?)terminal.Payload["delivered"] == true ? "acknowledged" : "rejected";
 
         var evidence = new List<DeliveryEvidence>();
         foreach (var node in attempted.Payload["evidence"]?.AsArray() ?? [])
