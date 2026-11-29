@@ -1,0 +1,167 @@
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Outbound;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
+using Cortex.Contained.Agent.Host.Tests.Outbound;
+using Cortex.Contained.Contracts.Hub;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
+
+public sealed class NotifyReleaserTests : IAsyncDisposable
+{
+    private readonly OutboxHarness h = new();
+    private readonly NotifyEventRecorder events;
+    private readonly NotifyReleaser releaser;
+    private NotifySettings settings = NotifySettings.Default;
+
+    public NotifyReleaserTests()
+    {
+        this.events = new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance);
+        this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        this.releaser.Dispose();
+        await this.h.DisposeAsync();
+    }
+
+    private void At(DateTimeOffset instant) => this.h.Time.SetUtcNow(instant);
+
+    private async Task<OutboxResult> QueueAsync(string key, string text, string channel = "discord-dm")
+    {
+        var governed = new GovernedOutbox(this.h.Outbox, this.h.Store, this.h.Store, () => this.settings, () => true, this.h.Time, NotifyTestKit.Paris, _ => false, NullLogger<GovernedOutbox>.Instance, this.events);
+        using var run = RunScope.Begin(new RunProvenance("run_" + key, AuthorKinds.ScheduledTask, "t1", channel, "scheduled task t1 (\"weather\")"));
+        var result = await governed.SendAsync(OutboxHarness.Proactive(key, text, channel), CancellationToken.None);
+        Assert.Equal("queued", result.Governance);
+        return result;
+    }
+
+    [Fact]
+    public async Task Release_DueItems_OneDigestAndItemsBecomeProactive()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain from 07:00");
+        this.At(NotifyTestKit.Winter(23, 30));
+        await this.QueueAsync("k2", "Wind 40 km/h");
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(2, result.Digested);
+        var envelope = Assert.Single(this.h.Transport.Sent);
+        Assert.Equal(OutboundKind.Digest, envelope.Kind);
+        Assert.StartsWith("While you were away — 2 updates (queued 23:00–23:30):", envelope.Text, StringComparison.Ordinal);
+        Assert.Contains("Rain from 07:00", envelope.Text, StringComparison.Ordinal);
+        Assert.Equal(MessageCategory.Proactive, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+        var item = await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None);
+        Assert.Equal(NotifyQueueStates.Digested, item!.State);
+        Assert.Equal(result.DigestOutboxId, item.DigestOutboxId);
+    }
+
+    [Fact]
+    public async Task Release_TwoTicks_OneDigest()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+        var second = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(0, second.Digested);
+        Assert.Single(this.h.Transport.Sent);
+    }
+
+    [Fact]
+    public async Task Release_NotDue_SendsNothing()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+        this.At(NotifyTestKit.Winter(7, 59, day: 30));
+
+        var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(0, result.Digested);
+        Assert.Empty(this.h.Transport.Sent);
+    }
+
+    [Fact]
+    public async Task Release_Forced_SendsBeforeTheReleaseTime()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+
+        var result = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal(1, result.Digested);
+        Assert.Single(this.h.Transport.Sent);
+    }
+
+    [Fact]
+    public async Task Release_GovernanceDisabled_ReleasesEverythingNow()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+        this.settings = NotifySettings.Default with { Enabled = false };
+
+        Assert.Equal(1, (await this.releaser.ReleaseAsync(force: false, CancellationToken.None)).Digested);
+    }
+
+    [Fact]
+    public async Task Release_ExpiredItem_DroppedNotDigested()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain");
+        this.At(NotifyTestKit.Winter(17, 30, day: 30));
+
+        var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(1, result.Expired);
+        Assert.Equal(0, result.Digested);
+        Assert.Empty(this.h.Transport.Sent);
+        Assert.Equal(NotifyQueueStates.Expired, (await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.State);
+        Assert.Equal(MessageCategory.Undelivered, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+    }
+
+    [Fact]
+    public async Task Release_GoesToTheLatestOwnerChannel()
+    {
+        await this.h.Store.SaveMessageAsync("u", "webchat-default", "user", "hi", NotifyTestKit.Winter(22));
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+
+        await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal("webchat-default", Assert.Single(this.h.Transport.Sent).ChannelId);
+    }
+
+    [Fact]
+    public async Task Release_LatestOwnerChannelIsVoice_UsesTheItemChannel()
+    {
+        await this.h.Store.SaveMessageAsync("u", "voice-default", "user", "hey", NotifyTestKit.Winter(22));
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+
+        await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal("discord-dm", Assert.Single(this.h.Transport.Sent).ChannelId);
+    }
+
+    [Fact]
+    public async Task Release_DigestRowAndEvent_BelongToASystemRun()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain");
+        await this.QueueAsync("k2", "Wind");
+
+        var result = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        var digestRow = await this.h.Store.GetOutboxAsync(result.DigestOutboxId!, CancellationToken.None);
+        Assert.Equal(OutboundKind.Digest, digestRow!.Kind);
+        var runEvents = await this.h.Store.ListRunAsync(digestRow.RunId!, CancellationToken.None);
+        var digested = Assert.Single(runEvents, e => e.Type == EventTypes.NotifyDigested);
+        Assert.Equal(2, (int)digested.Payload["items"]!);
+        Assert.All(runEvents, e => Assert.Equal(AuthorKinds.System, e.AuthorKind));
+    }
+}
