@@ -26,7 +26,8 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
         NotifyTestKit.Paris,
         this.urgentTasks.Contains,
         NullLogger<GovernedOutbox>.Instance,
-        new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance));
+        new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance),
+        mutes: this.h.Store);
 
     private void At(DateTimeOffset instant) => this.h.Time.SetUtcNow(instant);
 
@@ -240,5 +241,33 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
 
         var row = await this.h.Store.GetNotificationAsync(result.QueueId!, CancellationToken.None);
         Assert.Equal("producer:subagent:s9", row!.ProducerKey);
+    }
+
+    [Fact]
+    public async Task SendAsync_MutedTask_SuppressedWithoutRowAndHitCounted()
+    {
+        var rule = (await this.h.Store.AddMuteRuleAsync(
+            new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Task, "t1") { Label = "weather", CreatedAt = NotifyTestKit.Winter(9, 0, day: 28) },
+            CancellationToken.None)).Rule;
+
+        var result = await this.SendAsync(OutboxHarness.Proactive("k1", "Rain"));
+
+        Assert.Equal(NotifyReasons.Muted, result.Governance);
+        Assert.Equal(OutboxState.Suppressed, result.State);
+        Assert.Equal($"Not sent: the owner muted notifications for task \"weather\" (rule {rule.Id}, 2026-11-28). Do not resend.", result.GovernanceNote);
+        Assert.Empty(this.h.Transport.Sent);
+        Assert.Null(await this.h.Store.GetOutboxByKeyAsync("k1", CancellationToken.None));
+        Assert.Equal(1, (await this.h.Store.GetMuteRuleAsync(rule.Id, CancellationToken.None))!.HitCount);
+    }
+
+    [Fact]
+    public async Task SendAsync_TopicMute_BeatsUrgent()
+    {
+        await this.h.Store.AddMuteRuleAsync(new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Topic, "rain") { CreatedAt = NotifyTestKit.Winter(9) }, CancellationToken.None);
+
+        var result = await this.SendAsync(OutboxHarness.Proactive("k1", "Heavy RAIN now") with { Urgent = true, UrgentReason = UrgentReasons.Safety });
+
+        Assert.Equal(NotifyReasons.Muted, result.Governance);
+        Assert.Empty(this.h.Transport.Sent);
     }
 }

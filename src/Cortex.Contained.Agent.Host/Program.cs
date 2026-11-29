@@ -324,7 +324,8 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
         taskId => scheduler.GetTask(taskId)?.Urgent == true,
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>());
 });
 builder.Services.AddSingleton(sp =>
 {

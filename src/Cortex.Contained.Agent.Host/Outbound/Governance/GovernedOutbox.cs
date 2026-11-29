@@ -25,6 +25,7 @@ public sealed partial class GovernedOutbox : IOutbox
     private readonly Func<string, bool> isUrgentTask;
     private readonly ILogger<GovernedOutbox> logger;
     private readonly NotifyEventRecorder? events;
+    private readonly IMuteRuleStore? mutes;
 
     /// <summary>Creates the decorator over <paramref name="inner"/> (the durable outbox).</summary>
     public GovernedOutbox(
@@ -37,7 +38,8 @@ public sealed partial class GovernedOutbox : IOutbox
         TimeZoneInfo zone,
         Func<string, bool> isUrgentTask,
         ILogger<GovernedOutbox> logger,
-        NotifyEventRecorder? events = null)
+        NotifyEventRecorder? events = null,
+        IMuteRuleStore? mutes = null)
     {
         this.inner = inner;
         this.outboxStore = outboxStore;
@@ -49,6 +51,7 @@ public sealed partial class GovernedOutbox : IOutbox
         this.isUrgentTask = isUrgentTask;
         this.logger = logger;
         this.events = events;
+        this.mutes = mutes;
     }
 
     /// <inheritdoc />
@@ -73,7 +76,7 @@ public sealed partial class GovernedOutbox : IOutbox
         var producer = NotifyProducer.For(run, request.Kind, NotifyProducer.FollowupSource(request.IdempotencyKey));
         var (urgent, urgentReason) = this.Urgency(request, run);
         var counts = await this.queue.CountNotifyBudgetAsync(ActiveHours.DayStart(now, this.zone), now.AddHours(-1), cancellationToken).ConfigureAwait(false);
-        var activeMutes = await LoadMutesAsync(now, cancellationToken).ConfigureAwait(false);
+        var activeMutes = await this.LoadMutesAsync(now, cancellationToken).ConfigureAwait(false);
         var decision = NotifyGovernor.Decide(
             new NotifyRequest(request.Kind.ToWire(), request.ChannelId, request.Text, producer.Key, producer.TaskId, urgent, urgentReason, request.NotifyExpiresAfter is { } after ? now + after : null),
             new NotifyContext(now, this.zone, current, counts.SentToday, counts.SentLastHour, counts.UrgentToday, activeMutes));
@@ -104,12 +107,14 @@ public sealed partial class GovernedOutbox : IOutbox
             Replayed = replayed,
         };
 
-    // Part C replaces this with the mute store (and makes it an instance method).
-    private static Task<IReadOnlyList<MuteRule>> LoadMutesAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<MuteRule>> LoadMutesAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
-        _ = now;
-        _ = cancellationToken;
-        return Task.FromResult<IReadOnlyList<MuteRule>>([]);
+        if (this.mutes is null)
+        {
+            return [];
+        }
+
+        return await this.mutes.ListActiveMuteRulesAsync(now, cancellationToken).ConfigureAwait(false);
     }
 
     private (bool Urgent, string? Reason) Urgency(OutboundRequest request, RunProvenance? run)
@@ -174,6 +179,11 @@ public sealed partial class GovernedOutbox : IOutbox
     private async Task<OutboxResult> SuppressAsync(OutboundRequest request, SuppressNotification suppressed, IReadOnlyList<MuteRule> activeMutes, DateTimeOffset now)
     {
         var rule = suppressed.RuleId is null ? null : activeMutes.FirstOrDefault(m => string.Equals(m.Id, suppressed.RuleId, StringComparison.Ordinal));
+        if (rule is not null && this.mutes is not null)
+        {
+            await this.mutes.RecordMuteHitAsync(rule.Id, now, CancellationToken.None).ConfigureAwait(false);
+        }
+
         var note = rule is not null
             ? NotifyMessages.Muted(rule, this.zone)
             : NotifyMessages.Expired(suppressed.ReleaseAt ?? now, now, this.zone);
