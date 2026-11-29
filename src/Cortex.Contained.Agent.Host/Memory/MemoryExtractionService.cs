@@ -28,6 +28,7 @@ public sealed partial class MemoryExtractionService : BackgroundService
     private readonly IEmbeddingService embeddingService;
     private readonly MemoryConsolidationService consolidation;
     private readonly AgentMetrics? metrics;
+    private readonly IMessageSourceLookup? messages;
     private readonly ILogger<MemoryExtractionService> logger;
 
     /// <summary>Maximum facts to extract from a single message pair (safety limit).</summary>
@@ -72,8 +73,10 @@ public sealed partial class MemoryExtractionService : BackgroundService
         IEmbeddingService embeddingService,
         MemoryConsolidationService consolidation,
         ILogger<MemoryExtractionService> logger,
-        AgentMetrics? metrics = null)
+        AgentMetrics? metrics = null,
+        IMessageSourceLookup? messages = null)
     {
+        this.messages = messages;
         this.llmClient = llmClient;
         this.embeddingService = embeddingService;
         this.consolidation = consolidation;
@@ -239,6 +242,12 @@ public sealed partial class MemoryExtractionService : BackgroundService
         if (availabilityError is not null)
         {
             this.LogEmbeddingUnavailable();
+            return;
+        }
+
+        messages = await this.DropPurgedAsync(messages, cancellationToken).ConfigureAwait(false);
+        if (messages.Count == 0)
+        {
             return;
         }
 
@@ -588,6 +597,41 @@ public sealed partial class MemoryExtractionService : BackgroundService
         public required string ConversationId { get; init; }
         public required DateTimeOffset EnqueuedAt { get; init; }
     }
+
+    /// <summary>
+    /// Drops buffered messages whose stored row was purged since they were buffered: what the owner deleted is
+    /// not remembered, and no fact is attributed to a reference that can no longer be opened. Entries that were
+    /// never stored, or a failing lookup, keep the batch as it is.
+    /// </summary>
+    private async Task<IReadOnlyList<ExtractionEntry>> DropPurgedAsync(IReadOnlyList<ExtractionEntry> batch, CancellationToken cancellationToken)
+    {
+        var ids = batch.Select(e => e.SourceRef is { } r ? MemorySources.Parse(r).MessageId : null).OfType<long>().Distinct().ToList();
+        if (this.messages is null || ids.Count == 0)
+        {
+            return batch;
+        }
+
+        IReadOnlyDictionary<long, MessageSourceInfo> stored;
+        try
+        {
+            stored = await this.messages.GetSourceInfoAsync(ids, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return batch;
+        }
+
+        var kept = batch.Where(e => e.SourceRef is not { } r || MemorySources.Parse(r).MessageId is not { } id || stored.ContainsKey(id)).ToList();
+        if (kept.Count < batch.Count)
+        {
+            this.LogPurgedEntriesDropped(batch.Count - kept.Count);
+        }
+
+        return kept;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Memory extraction dropped {Count} buffered messages whose stored rows were purged")]
+    private partial void LogPurgedEntriesDropped(int count);
 
     // ── LoggerMessage source-generated methods ──────────────────────────
 

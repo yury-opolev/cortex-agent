@@ -684,7 +684,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemoryExtractionService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.AgentMetrics>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.AgentMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>()));
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryExtractionService>());
 

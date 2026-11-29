@@ -90,4 +90,36 @@ public sealed class MemoryExtractionSourcesTests
             "Invented cat Pixel is three", Arg.Any<string?>(), Arg.Any<List<string>?>(), true,
             Arg.Is<IReadOnlyList<string>?>(s => s!.SequenceEqual(expected)), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task ProcessBatch_EntryWhoseRowWasPurged_IsNotExtracted()
+    {
+        var llm = Substitute.For<ILlmClient>();
+        string? prompt = null;
+        llm.CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            prompt = call.Arg<LlmCompletionRequest>().Messages[^1].Content;
+            return new LlmCompletionResult { Success = true, Content = "[]" };
+        });
+        var lookup = Substitute.For<IMessageSourceLookup>();
+        lookup.GetSourceInfoAsync(Arg.Any<IReadOnlyCollection<long>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<long, MessageSourceInfo> { [11] = new(11, "user", "ch", DateTimeOffset.UnixEpoch) });
+        using var consolidation = new MemoryConsolidationService(llm, Substitute.For<IMemoryService>(), NullLogger<MemoryConsolidationService>.Instance);
+        using var extraction = new MemoryExtractionService(
+            llm, Substitute.For<IEmbeddingService>(), consolidation, NullLogger<MemoryExtractionService>.Instance, messages: lookup);
+        await extraction.StartAsync(CancellationToken.None);
+
+        extraction.EnqueueBatch(
+            [
+                new ExtractionEntry { Role = "user", Content = "Invented kept line.", Timestamp = DateTimeOffset.UnixEpoch, SourceRef = "msg:11" },
+                new ExtractionEntry { Role = "user", Content = "Invented purged line.", Timestamp = DateTimeOffset.UnixEpoch, SourceRef = "msg:13" },
+            ],
+            "model",
+            "conv");
+        await extraction.WaitForIdleAsync(TimeSpan.FromSeconds(10));
+        await extraction.StopAsync(CancellationToken.None);
+
+        Assert.Contains("Invented kept line.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Invented purged line.", prompt, StringComparison.Ordinal);
+    }
 }
