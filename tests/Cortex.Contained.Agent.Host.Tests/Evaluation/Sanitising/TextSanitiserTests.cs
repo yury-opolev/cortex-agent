@@ -77,6 +77,37 @@ public sealed class TextSanitiserTests
     }
 
     [Fact]
+    public void Sanitise_EscapedDigitsGluedToAGuid_ReplacedAndTheGuidKept()
+    {
+        var sanitiser = Sanitiser(ScanLexicon);
+        const string guid = "82849550-6543-4648-8446-069e39666777";
+
+        var output = sanitiser.Sanitise(guid + @"\u0031\u0032\u0033\u0034\u0035\u0036\u0037\u0038 ok");
+
+        Assert.StartsWith(guid + " ", output, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"\u0031", output, StringComparison.Ordinal);
+        AssertNoResidual(sanitiser, output);
+    }
+
+    [Theory]
+    [InlineData("ftp://Alvenia:pw@files.test/a")]
+    [InlineData("see Alveniaxy://mette@blog.test/x")]
+    [InlineData(@"x\nwkhmcydnqr://Alvenia.test:6486")]
+    [InlineData(@"\nAlvenia55.7968, 12.1341196")]
+    public void Sanitise_UserinfoGluedSchemesAndSuffixesIntoPseudonyms_LeakageCheckFindsNothing(string text)
+    {
+        var lexicon = Dictionary("""{"term":"Alvenia","kind":"person"}""", """{"term":"Mette","kind":"person"}""");
+        var sanitiser = Sanitiser(lexicon);
+
+        var output = sanitiser.Sanitise(text);
+
+        var scanner = new LeakageScanner(lexicon, sanitiser.Pseudonyms);
+        scanner.Scan("messages.Content", output);
+        Assert.True(scanner.Passed, output + " : " + string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+        Assert.DoesNotContain(TextSanitiser.Redacted, output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sanitise_HandlesAndZeroWidthObfuscation_Caught()
     {
         var sanitiser = Sanitiser();
@@ -400,6 +431,89 @@ public sealed class TextSanitiserTests
         }
 
         Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(15)));
+    }
+
+    // Fragments of everything the leakage check looks for, glued, spaced and escaped in random combinations.
+    private static string CombinedText(Random random)
+    {
+        string Digits(int n) => new(Enumerable.Range(0, n).Select(_ => (char)('0' + random.Next(10))).ToArray());
+        string Hex(int n) => new(Enumerable.Range(0, n).Select(_ => "0123456789abcdef"[random.Next(16)]).ToArray());
+        string Term() => random.Next(6) switch
+        {
+            0 => "Alvenia",
+            1 => "MÉTTE",
+            2 => "krollvik",
+            3 => "Bjørnebo",
+            4 => "Alvéniá",
+            _ => "mette",
+        };
+        string Url() => new string(Enumerable.Range(0, random.Next(2, 11)).Select(_ => (char)('a' + random.Next(26))).ToArray()) + "://"
+            + (random.Next(4) == 0 ? Term() + "@" : string.Empty)
+            + (random.Next(3) switch { 0 => "mette2024.dk", 1 => "example.org", _ => Term() + Digits(random.Next(0, 5)) + ".test" })
+            + (random.Next(3) == 0 ? ":" + Digits(4) : string.Empty)
+            + (random.Next(2) == 0 ? "/" + Term() + "/" + Digits(random.Next(0, 10)) : string.Empty);
+        string[] fragments =
+        [
+            Term(), Term() + Digits(random.Next(1, 9)), Digits(random.Next(1, 9)) + Term(), Url(),
+            Digits(8), Digits(2) + " " + Digits(2) + " " + Digits(2) + " " + Digits(2), "+45 " + Digits(8), "0045" + Digits(8), Digits(random.Next(9, 20)),
+            "010203-" + Digits(4), Term().ToLowerInvariant() + "@x" + Digits(2) + ".dk", "@" + Term().ToLowerInvariant() + "_" + Digits(2),
+            "55." + Digits(4) + ", 12." + Digits(random.Next(3, 10)), "DK50" + "0040" + "0440" + "116243",
+            Hex(8) + "-" + Hex(4) + "-4" + Hex(3) + "-8" + Hex(3) + "-" + Hex(12), Digits(8) + "-" + Digits(4) + "-4" + Digits(3) + "-8" + Digits(3) + "-" + Hex(4) + Digits(8),
+            "\\u0022", "\\n", "\\u0031\\u0032\\u0033\\u0034\\u0035\\u0036\\u0037\\u0038", "\"", "'", " ", " ", ", ", ".", "(", ")", "_", "-", "é", "и",
+        ];
+        var builder = new System.Text.StringBuilder();
+        var count = random.Next(1, 8);
+        for (var i = 0; i < count; i++)
+        {
+            builder.Append(fragments[random.Next(fragments.Length)]);
+            if (random.Next(3) > 0)
+            {
+                builder.Append(random.Next(4) == 0 ? "\n" : " ");
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    [Fact]
+    public void Sanitise_CombinedGeneratedTexts_LeakageCheckFindsNothingPlainOrInJson()
+    {
+        var lexicon = Dictionary(
+            """{"term":"Alvenia","kind":"person"}""",
+            """{"term":"Mette","kind":"person"}""",
+            """{"term":"Krøllvik","kind":"place"}""",
+            """{"term":"Bjørnebo","kind":"org"}""",
+            """{"term":"mette2024.dk","kind":"public-host"}""",
+            """{"term":"example.org","kind":"public-host"}""");
+        var sanitiser = Sanitiser(lexicon);
+        var random = new Random(int.Parse(Environment.GetEnvironmentVariable("SANITISER_SEED") ?? "777", System.Globalization.CultureInfo.InvariantCulture));
+        var cases = int.Parse(Environment.GetEnvironmentVariable("SANITISER_CASES") ?? "3000", System.Globalization.CultureInfo.InvariantCulture);
+        var outputs = new List<(string Input, string Output)>();
+        for (var i = 0; i < cases; i++)
+        {
+            var text = CombinedText(random);
+            outputs.Add((text, sanitiser.Sanitise(text)));
+        }
+
+        var failures = new List<string>();
+        foreach (var (input, output) in outputs)
+        {
+            var scanner = new LeakageScanner(lexicon, sanitiser.Pseudonyms);
+            scanner.Scan("messages.Content", output);
+            scanner.Scan("messages.ToolCalls", System.Text.Json.JsonSerializer.Serialize(
+                new[] { new Cortex.Contained.Agent.Host.Storage.ToolCallSummaryEntry("tool", output, true, "before") }, System.Text.Json.JsonSerializerOptions.Web));
+            scanner.Scan("memories.jsonl", System.Text.Json.JsonSerializer.Serialize(new { content = output }, System.Text.Json.JsonSerializerOptions.Web));
+            if (!scanner.Passed)
+            {
+                failures.Add(input.Replace("\n", "⏎", StringComparison.Ordinal) + " => " + output.Replace("\n", "⏎", StringComparison.Ordinal) + " : " + string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+            }
+        }
+
+        Assert.True(failures.Count == 0, failures.Count + " leaks:\n" + string.Join("\n", failures.Take(12)));
+
+        // The inert marker is the last resort for values glued beyond what the passes untangle, not the usual outcome.
+        var redacted = outputs.Count(o => o.Output.Contains(TextSanitiser.Redacted, StringComparison.Ordinal));
+        Assert.True(redacted * 100 <= cases, $"{redacted} of {cases} outputs needed the redaction marker");
     }
 
     [Fact]

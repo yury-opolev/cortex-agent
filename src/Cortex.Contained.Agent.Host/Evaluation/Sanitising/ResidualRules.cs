@@ -36,17 +36,20 @@ internal static partial class ResidualRules
     {
         var (decoded, starts, ends) = decodeEscapes ? DecodeJsonEscapes(text) : (text, null, null);
         var found = new List<Residual>();
+        // A GUID counts in either view: decoding can glue escaped digits to it (…3755\u0031) or form one.
         var guids = GuidSpans(decoded);
+        var literalGuids = starts is null ? [] : GuidSpans(text);
+        // Every letter and digit of the value is GUID text (one GUID, or two side by side read as one card number).
+        static bool Inside(string view, List<(int Index, int Length)> spans, int index, int length) =>
+            spans.Count > 0 && Enumerable.Range(index, length).All(i => !char.IsLetterOrDigit(view[i]) || spans.Exists(g => g.Index <= i && i < g.Index + g.Length));
         void Add(string kind, int index, int length, string value)
         {
-            if (guids.Exists(g => g.Index <= index && index + length <= g.Index + g.Length))
-            {
-                return;
-            }
-
             var start = starts is null ? index : starts[index];
             var end = ends is null ? index + length : ends[index + length - 1];
-            found.Add(new Residual(kind, start, end - start, value));
+            if (!Inside(decoded, guids, index, length) && !Inside(text, literalGuids, start, end - start))
+            {
+                found.Add(new Residual(kind, start, end - start, value));
+            }
         }
 
         var identifiers = SensitiveDataRedactor.FindPersonalIdentifiers(decoded);
@@ -159,7 +162,26 @@ internal static partial class ResidualRules
         }
 
         var word = text[start..end].Trim('<', '>', '(', ')', '[', ']', ',', ';', '.', '"', '\'', ':');
-        return isPseudonym(word);
+        if (isPseudonym(word))
+        {
+            return true;
+        }
+
+        // The run of letters and digits around the match (inside JSON there is no whitespace around a word): a phone
+        // pseudonym whose token is all digits (phone33533359) holds an eight-digit run.
+        start = index;
+        while (start > 0 && char.IsLetterOrDigit(text[start - 1]))
+        {
+            start--;
+        }
+
+        end = index + length;
+        while (end < text.Length && char.IsLetterOrDigit(text[end]))
+        {
+            end++;
+        }
+
+        return Enumerable.Range(index, length).All(i => char.IsLetterOrDigit(text[i])) && isPseudonym(text[start..end]);
     }
 
     /// <summary>
@@ -210,6 +232,7 @@ internal static partial class ResidualRules
     [GeneratedRegex(@"(?<![\p{L}\p{N}_@.])@(?<name>(?=[A-Za-z0-9_.]*[A-Za-z_])[A-Za-z0-9_.]{2,32})(?![\p{L}\p{N}_])", RegexOptions.CultureInvariant)]
     private static partial Regex HandlePattern();
 
-    [GeneratedRegex(@"[A-Za-z]{2,10}://(?<host>[\p{L}\p{N}.\-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The scheme starts a word (a letter after an escape such as \n counts as a start), userinfo (user:pw@) is skipped.
+    [GeneratedRegex(@"(?<!(?<!\\)\p{L})[A-Za-z]{2,10}://(?:[^\s/@<>""'\\]+@)?(?<host>[\p{L}\p{N}.\-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex HostPattern();
 }

@@ -166,6 +166,26 @@ public sealed class LeakageScannerTests
     }
 
     [Fact]
+    public void Scan_TwoGuidsSideBySideReadAsACardNumber_NotFlagged()
+    {
+        var scanner = new LeakageScanner(Lexicon, []);
+
+        scanner.Scan("messages.Content", "12345678-1234-4567-8901-234567890123 23456789-1234-4567-8901-234567890123");
+
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
+    public void Scan_PhonePseudonymWithAnAllDigitTokenInsideJson_NotFlagged()
+    {
+        var scanner = new LeakageScanner(Lexicon, ["phone33533359"]);
+
+        scanner.Scan("messages.ToolCalls", """[{"name":"tool","args":"phone33533359","ok":true}]""");
+
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
     public void Scan_PhoneNextToAGuid_Found()
     {
         var scanner = new LeakageScanner(Lexicon, []);
