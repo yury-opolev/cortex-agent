@@ -292,6 +292,7 @@ builder.Services.AddSingleton(sp =>
 builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>(
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore(
     Path.Combine(stateRoot, "notify-settings.json"),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>>()));

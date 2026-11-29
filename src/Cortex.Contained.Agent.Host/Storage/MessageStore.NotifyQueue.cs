@@ -173,11 +173,15 @@ public sealed partial class MessageStore : INotifyQueueStore
             },
             cancellationToken);
 
-    /// <summary>Inside the purge transaction (after the <c>Messages</c> delete): queue rows whose payload is gone.</summary>
+    /// <summary>Inside the purge transaction (after the <c>Messages</c> delete): queue rows whose payload is gone; mute rules forget erased source messages.</summary>
     private async Task DeleteNotifyRowsForPurgeAsync(SqliteTransaction transaction, CancellationToken cancellationToken)
     {
         await using var orphans = this.WriterCommand(transaction, "DELETE FROM NotifyQueue WHERE MessageRowId NOT IN (SELECT Id FROM Messages);");
         await orphans.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        // Mute rules are owner settings and survive erasure; only the link to the erased request goes.
+        await using var sources = this.WriterCommand(transaction, "UPDATE MuteRules SET SourceMessageRowId = NULL WHERE SourceMessageRowId IS NOT NULL AND SourceMessageRowId NOT IN (SELECT Id FROM Messages);");
+        await sources.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> SettleNotificationAsync(SqliteTransaction transaction, string queueId, string state, MessageCategory category, string? digestOutboxId, DateTimeOffset at, CancellationToken cancellationToken)
