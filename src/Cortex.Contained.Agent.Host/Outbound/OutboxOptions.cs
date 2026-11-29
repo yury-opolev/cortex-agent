@@ -56,7 +56,7 @@ public sealed class OutboxOptions
     /// <summary>Lifetime of a new row of <paramref name="kind"/>.</summary>
     public TimeSpan ExpiryFor(OutboundKind kind, bool isVoice) => TimeSpan.FromSeconds(
         isVoice ? this.VoiceExpirySeconds
-        : kind.IsPolicyGated() ? this.ProactiveExpirySeconds
+        : kind.IsPolicyGated() || kind == OutboundKind.Digest ? this.ProactiveExpirySeconds
         : this.ReplyExpirySeconds);
 
     /// <summary>Delay before retrying after attempt number <paramref name="attempt"/> (1-based; clamps to the last step).</summary>

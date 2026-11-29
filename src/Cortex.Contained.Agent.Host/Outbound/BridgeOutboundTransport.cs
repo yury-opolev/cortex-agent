@@ -45,7 +45,7 @@ internal sealed class BridgeOutboundTransport : IOutboundTransport
         {
             return envelope.Kind switch
             {
-                OutboundKind.Proactive or OutboundKind.Greeting => await this.SendProactiveAsync(hub, envelope, timeout).ConfigureAwait(false),
+                OutboundKind.Proactive or OutboundKind.Greeting or OutboundKind.Digest => await this.SendProactiveAsync(hub, envelope, timeout).ConfigureAwait(false),
                 OutboundKind.TaskRecord => await this.SendTaskRecordAsync(hub, envelope, timeout).ConfigureAwait(false),
                 OutboundKind.Segment => await this.SendSegmentAsync(hub, envelope, timeout).ConfigureAwait(false),
                 OutboundKind.Notice when envelope.Extra.ErrorCode is not null => await this.SendErrorAsync(hub, envelope, timeout).ConfigureAwait(false),

@@ -46,6 +46,9 @@ public sealed record OutboxExtra
     /// <summary>See <see cref="OutboundHints.Interrupted"/>.</summary>
     public bool Interrupted { get; init; }
 
+    /// <summary>Sent as urgent (counted by the governance urgent quota).</summary>
+    public bool Urgent { get; init; }
+
     /// <summary>The extra payload of <paramref name="request"/>.</summary>
     public static OutboxExtra From(OutboundRequest request, string messageId)
     {
@@ -62,6 +65,7 @@ public sealed record OutboxExtra
             InstructionText = request.Hints.InstructionText,
             ErrorCode = request.Hints.ErrorCode,
             Interrupted = request.Hints.Interrupted,
+            Urgent = request.Urgent,
         };
     }
 

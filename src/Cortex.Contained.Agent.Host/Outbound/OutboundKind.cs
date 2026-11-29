@@ -23,6 +23,9 @@ public enum OutboundKind
 
     /// <summary>Scheduled-task / timer operational record (<c>OnScheduledTaskComplete</c>).</summary>
     TaskRecord,
+
+    /// <summary>One code-built digest of queued governed notifications (proactivity governance).</summary>
+    Digest,
 }
 
 /// <summary>Wire names and policy classes of <see cref="OutboundKind"/>.</summary>
@@ -38,6 +41,7 @@ public static class OutboundKinds
         OutboundKind.Greeting => "greeting",
         OutboundKind.Followup => "followup",
         OutboundKind.TaskRecord => "task_record",
+        OutboundKind.Digest => "digest",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 
@@ -51,12 +55,16 @@ public static class OutboundKinds
         "greeting" => OutboundKind.Greeting,
         "followup" => OutboundKind.Followup,
         "task_record" => OutboundKind.TaskRecord,
+        "digest" => OutboundKind.Digest,
         _ => throw new ArgumentException($"Unknown outbound kind '{wire}'.", nameof(wire)),
     };
 
     /// <summary>True for kinds gated by dedup, rate caps and the circuit breaker (spec A4).</summary>
     public static bool IsPolicyGated(this OutboundKind kind)
         => kind is OutboundKind.Proactive or OutboundKind.Greeting or OutboundKind.Followup;
+
+    /// <summary>True for kinds proactivity governance applies to: <c>proactive</c> and <c>followup</c>.</summary>
+    public static bool IsGoverned(this OutboundKind kind) => kind is OutboundKind.Proactive or OutboundKind.Followup;
 
     /// <summary>The <c>via</c> recorded on delivery events (kept for <c>DeliveryReportBuilder</c> compatibility).</summary>
     public static string Via(this OutboundKind kind)

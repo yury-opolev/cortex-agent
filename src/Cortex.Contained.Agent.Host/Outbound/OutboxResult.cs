@@ -30,6 +30,18 @@ public sealed record OutboxResult(string? OutboxId, OutboxState State, long? Mes
     /// <summary>The idempotency key already existed; nothing was sent now.</summary>
     public bool Replayed { get; init; }
 
+    /// <summary>Governance outcome: null (not governed, or sent), <c>queued</c>, <c>muted</c> or <c>expired</c>.</summary>
+    public string? Governance { get; init; }
+
+    /// <summary>Queue item (<c>nq_…</c>) of a queued send.</summary>
+    public string? QueueId { get; init; }
+
+    /// <summary>When a queued send will be released.</summary>
+    public DateTimeOffset? ReleaseAt { get; init; }
+
+    /// <summary>Agent-facing governance text (queued, muted, expired, or an urgent send governed as normal).</summary>
+    public string? GovernanceNote { get; init; }
+
     /// <summary>The Bridge accepted the send (<c>sent</c> or <c>delivered</c>).</summary>
     public bool Reached => this.State is OutboxState.Sent or OutboxState.Delivered;
 

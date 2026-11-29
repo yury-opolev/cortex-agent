@@ -39,6 +39,15 @@ public sealed record OutboundRequest
     /// <summary>Dedup scope for policy-gated kinds: <c>conversation</c> or <c>firing:{runId}</c>.</summary>
     public string? DedupScope { get; init; }
 
+    /// <summary>Governance: send as urgent (bypasses quiet hours and the budget; counts toward the urgent quota).</summary>
+    public bool Urgent { get; init; }
+
+    /// <summary>Governance: an <c>UrgentReasons</c> value when <see cref="Urgent"/>.</summary>
+    public string? UrgentReason { get; init; }
+
+    /// <summary>Governance: drop the send when it cannot be delivered within this time (<c>send_message expiresInMinutes</c>).</summary>
+    public TimeSpan? NotifyExpiresAfter { get; init; }
+
     /// <summary>Transport hints.</summary>
     public OutboundHints Hints { get; init; } = new();
 }
