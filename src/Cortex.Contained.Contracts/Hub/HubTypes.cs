@@ -56,6 +56,9 @@ public sealed record ResponseChunkMessage
 /// <summary>A complete response from the agent.</summary>
 public sealed record ResponseCompleteMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     public required string ConversationId { get; init; }
     public required string MessageId { get; init; }
     public required string FullText { get; init; }
@@ -139,6 +142,9 @@ public enum ToolExecutionStatus
 /// <summary>An error from the agent.</summary>
 public sealed record AgentErrorMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     public required string ConversationId { get; init; }
     public required string ErrorCode { get; init; }
     public required string Message { get; init; }
@@ -304,6 +310,9 @@ public sealed record EmbeddingProbeResult
 /// </summary>
 public sealed record ProactiveMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     /// <summary>The message text to deliver.</summary>
     public required string Text { get; init; }
 
@@ -341,6 +350,9 @@ public sealed record ProactiveMessageResult
 
     /// <summary>Error message if <see cref="Success"/> is false.</summary>
     public string? Error { get; init; }
+
+    /// <summary>Failure class when <see cref="Success"/> is false (null from older Bridges = rejected).</summary>
+    public DeliveryErrorKind? ErrorKind { get; init; }
 }
 
 /// <summary>
@@ -350,6 +362,9 @@ public sealed record ProactiveMessageResult
 /// </summary>
 public sealed record ScheduledTaskCompleteMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     /// <summary>Unique task ID (e.g. "scheduled-a1b2c3d4").</summary>
     public required string TaskId { get; init; }
 

@@ -10,7 +10,7 @@ namespace Cortex.Contained.Agent.Host.Outbound;
 /// overtakes a newer send to the same channel) and ends in an honest state. <see cref="OutboxSweeper"/> only
 /// retries, expires, times out and recovers. Once a row is claimed, bookkeeping ignores the caller's token.
 /// </summary>
-internal sealed partial class Outbox : IOutbox
+internal sealed partial class Outbox : IOutbox, IDeliveryReportSink
 {
     private const int SweepBatch = 100;
     private const int RecoveryBatch = 500;
@@ -169,6 +169,10 @@ internal sealed partial class Outbox : IOutbox
 
         await this.SweepAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    /// <inheritdoc />
+    public Task ApplyReportAsync(string outboxId, bool ok, Contracts.Hub.DeliveryErrorKind? errorKind, CancellationToken cancellationToken)
+        => Task.CompletedTask; // Implemented in Task C3.
 
     private async Task MarkAmbiguousAsync(OutboxRow row, DateTimeOffset now, string errorClass, string reason)
     {

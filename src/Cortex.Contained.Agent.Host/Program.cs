@@ -279,6 +279,7 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>());
 });
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IDeliveryReportSink>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
 builder.Services.AddHostedService(sp =>
 {
     var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
