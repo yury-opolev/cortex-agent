@@ -1,3 +1,5 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
+
 namespace Cortex.Contained.Agent.Host.Events;
 
 /// <summary>One piece of evidence behind a delivery: a recorded tool result of the producing run.</summary>
@@ -45,4 +47,7 @@ public sealed record DeliveryReport
 
     /// <summary>False when the events could not be read (the report then says so).</summary>
     public bool EvidenceAvailable { get; init; } = true;
+
+    /// <summary>The send's grounding labels resolved against the delivered text, when recorded.</summary>
+    public ResolvedGrounding? Grounding { get; init; }
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 
 namespace Cortex.Contained.Agent.Host.Events;
 
@@ -66,6 +67,11 @@ public static class DeliveryReportRenderer
 
                 text.Append('\n');
             }
+        }
+
+        if (report.Grounding is { } grounding && GroundingRenderer.ReportLine(grounding) is { } groundingLine)
+        {
+            text.Append(groundingLine).Append('\n');
         }
 
         text.Append(report.State == "acknowledged"

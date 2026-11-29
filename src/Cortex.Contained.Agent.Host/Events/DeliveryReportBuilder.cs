@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 
@@ -28,7 +29,7 @@ public sealed partial class DeliveryReportBuilder
         {
             try
             {
-                var report = await this.FromEventsAsync(operationId, cancellationToken).ConfigureAwait(false);
+                var report = await this.FromEventsAsync(operationId, proactive.Text, cancellationToken).ConfigureAwait(false);
                 if (report is not null)
                 {
                     return report;
@@ -61,7 +62,7 @@ public sealed partial class DeliveryReportBuilder
         };
     }
 
-    private async Task<DeliveryReport?> FromEventsAsync(string operationId, CancellationToken cancellationToken)
+    private async Task<DeliveryReport?> FromEventsAsync(string operationId, string deliveredText, CancellationToken cancellationToken)
     {
         var events = await this.log.ListOperationAsync(operationId, cancellationToken).ConfigureAwait(false);
         var attempted = events.FirstOrDefault(e => e.Type == EventTypes.DeliveryAttempted);
@@ -103,6 +104,11 @@ public sealed partial class DeliveryReportBuilder
             OperationId = operationId,
             DeliveryEventId = attempted.Id,
             Evidence = evidence,
+
+            // Spans hold offsets only; the values are read from the delivered text itself.
+            Grounding = GroundingSpanCodec.Decode(attempted.Payload["grounding"]) is { } grounding
+                ? GroundingRenderer.Resolve(grounding, deliveredText)
+                : null,
         };
     }
 
