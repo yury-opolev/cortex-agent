@@ -251,7 +251,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             memoryExtraction,
             compactionOptions,
             imageDescriber,
-            memorySettingsStore);
+            memorySettingsStore,
+            ownerClock: ownerClock);
         this.promptAssembler = new PromptAssembler(
             this.LoadPersonality,
             modelProvider,
