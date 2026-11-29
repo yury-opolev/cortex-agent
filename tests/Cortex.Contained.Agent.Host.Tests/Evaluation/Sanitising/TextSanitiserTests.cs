@@ -64,6 +64,19 @@ public sealed class TextSanitiserTests
     }
 
     [Fact]
+    public void Sanitise_UrlsWithOtherSchemesOrNonAsciiHosts_HostsPseudonymisedPublicHostKept()
+    {
+        var sanitiser = Sanitiser();
+
+        var output = sanitiser.Sanitise("wss://chat.family-blog.test/socket and ftp://files.test and sftp://bjørnebo.test/a and ssh://example.org/repo");
+
+        Assert.Matches(@"^wss://host[a-z2-9]{8}\.example/p[a-z2-9]{8} and ftp://host[a-z2-9]{8}\.example and sftp://host[a-z2-9]{8}\.example/p[a-z2-9]{8} and ssh://example\.org/p[a-z2-9]{8}$", output);
+        var scanner = new LeakageScanner(Dictionary("""{"term":"example.org","kind":"public-host"}"""), sanitiser.Pseudonyms);
+        scanner.Scan("messages.Content", output);
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
     public void Sanitise_HandlesAndZeroWidthObfuscation_Caught()
     {
         var sanitiser = Sanitiser();
@@ -314,6 +327,7 @@ public sealed class TextSanitiserTests
             {
                 string[] texts =
                 [
+                    $"see wss://{form}2024.test/x", $"ftp://{form}.dk/ab", $"https://{form}.example.org/p", $"sftp://files.{form}.net",
                     $"met {form} today", $"{form}2024 and 2024{form}", $"{form}_notes.md", $"({form}), \"{form}\"",
                     System.Text.Json.JsonSerializer.Serialize(new { q = $"to {form}" }, System.Text.Json.JsonSerializerOptions.Web),
                 ];

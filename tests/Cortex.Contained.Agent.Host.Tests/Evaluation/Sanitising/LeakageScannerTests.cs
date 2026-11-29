@@ -34,6 +34,8 @@ public sealed class LeakageScannerTests
     [InlineData("id 123456789012345678", "number")]
     [InlineData("ping @night_owl", "handle")]
     [InlineData("see http://blog.test/y", "url-host")]
+    [InlineData("see ftp://blog.test/y", "url-host")]
+    [InlineData("see wss://bjørnebo.test", "url-host")]
     [InlineData("we drove to Krø\u200Bllvik", "dictionary-term")]
     public void Scan_ResidualPersonalValue_FoundByKindWithoutText(string text, string kind)
     {

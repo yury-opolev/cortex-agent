@@ -8,7 +8,7 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 /// Deterministic pseudonymisation of corpus and query text for the off-machine copy (D6). Detectors, in
 /// priority order on the same text (overlaps go to the earlier detector):
 /// <list type="number">
-/// <item>URLs: the scheme stays, the host is kept only when the dictionary lists it as <c>public-host</c>
+/// <item>URLs of any scheme (<c>https</c>, <c>wss</c>, <c>ftp</c>, …): the scheme stays, the host is kept only when the dictionary lists it as <c>public-host</c>
 /// (otherwise <c>host….example</c>), path, query and fragment become one pseudonym;</item>
 /// <item>personal identifiers of <see cref="SensitiveDataRedactor.FindPersonalIdentifiers"/> (IBAN, card, CPR,
 /// email, GPS, phone) — one implementation with the persistence redactor;</item>
@@ -313,7 +313,8 @@ public sealed partial class TextSanitiser
         return url.Groups["scheme"].Value + "://" + keptHost + (rest.Length > 1 ? "/" + this.map.For("path", rest) : string.Empty);
     }
 
-    [GeneratedRegex(@"(?<scheme>https?)://(?<host>[A-Za-z0-9.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Any scheme (http, https, wss, ftp, sftp, ssh, …) and internationalised host names.
+    [GeneratedRegex(@"(?<scheme>[A-Za-z]{2,10})://(?<host>[\p{L}\p{N}.\-]+)(?::\d+)?(?<rest>[/?#][^\s<>""'\)\]]*)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlPattern();
 
     // A handle has at least one letter; an all-digit mention (<@123…>) is a chat id and goes to the number rule.
