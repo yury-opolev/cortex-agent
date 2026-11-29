@@ -51,8 +51,8 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
 
         // Get paginated list (metadata from chunk index 0)
         using var listCmd = this.readConnection.CreateCommand();
-        listCmd.CommandText = """
-            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt, Sources
+        listCmd.CommandText = $"""
+            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt, {await SourcesColumnAsync(this.readConnection, cancellationToken).ConfigureAwait(false)}
             FROM chunks
             WHERE ChunkIndex = 0
             ORDER BY UpdatedAt DESC
@@ -127,7 +127,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         await using var connection = new SqliteConnection(builder.ToString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT MemoryId, CreatedAt, Sources FROM chunks WHERE ChunkIndex = 0";
+        cmd.CommandText = $"SELECT MemoryId, CreatedAt, {await SourcesColumnAsync(connection, cancellationToken).ConfigureAwait(false)} FROM chunks WHERE ChunkIndex = 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -138,6 +138,17 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         }
 
         return times;
+    }
+
+    /// <summary>
+    /// <c>Sources</c>, or an empty list when the store has not migrated the database yet (these read-only
+    /// connections can run before the encrypted store opens and adds the column).
+    /// </summary>
+    private static async Task<string> SourcesColumnAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM pragma_table_info('chunks') WHERE name = 'Sources';";
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null ? "'[]'" : "Sources";
     }
 
     private static List<string> ReadSources(SqliteDataReader reader, int ordinal) =>
