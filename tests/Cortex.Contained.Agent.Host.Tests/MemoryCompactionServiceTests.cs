@@ -70,11 +70,15 @@ public class MemoryCompactionServiceTests : IDisposable
 
         _memoryService.IngestAsync(default!, default, default, default, default)
             .ReturnsForAnyArgs(new IngestResult { Success = true, MemoryId = "m-fallback" });
+        _memoryService.IngestAsync(default!, default, default, default, default(IReadOnlyList<string>?), default)
+            .ReturnsForAnyArgs(new IngestResult { Success = true, MemoryId = "m-fallback" });
 
         _memoryService.DeleteAsync(default!, default)
             .ReturnsForAnyArgs(true);
 
         _memoryService.UpdateAsync(default!, default, default, default, default)
+            .ReturnsForAnyArgs(new MemoryResult { MemoryId = "m-fallback", Content = "fallback" });
+        _memoryService.UpdateAsync(default!, default, default, default, default(IReadOnlyList<string>?), default)
             .ReturnsForAnyArgs(new MemoryResult { MemoryId = "m-fallback", Content = "fallback" });
     }
 
@@ -305,6 +309,40 @@ public class MemoryCompactionServiceTests : IDisposable
         // Should have deleted the duplicate (NOOP = already covered → compaction deletes it)
         await _memoryService.Received(1).DeleteAsync("m-2", Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task CompactionSweep_NoopDuplicate_SourcesUnionedIntoSurvivorBeforeDelete()
+    {
+        SetupDefaultMocks();
+        _management.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryListResult { Items = [new MemoryItem { MemoryId = "m-1", Content = "Invented fact A", Tags = [] }], TotalCount = 1 });
+        _memoryService.FindSimilarAsync("Invented fact A", Arg.Any<int>(), 0.7f, Arg.Any<CancellationToken>())
+            .Returns(new List<SearchResult>
+            {
+                new() { MemoryId = "m-1", Content = "Invented fact A", Score = 1.0f, Sources = ["msg:1"] },
+                new() { MemoryId = "m-2", Content = "Invented fact A again", Score = 0.95f, Sources = ["msg:2", "msg:3"] },
+            });
+        _memoryService.GetAsync("m-1", Arg.Any<CancellationToken>())
+            .Returns(new MemoryResult { MemoryId = "m-1", Content = "Invented fact A", Sources = ["msg:1"] });
+        _memoryService.FindSimilarAsync("Invented fact A again", Arg.Any<int>(), SimilarityThreshold, Arg.Any<CancellationToken>())
+            .Returns(new List<SearchResult> { new() { MemoryId = "m-1", Content = "Invented fact A", Score = 0.9f } });
+        _llmClient.CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new LlmCompletionResult { Success = true, Content = """{"action":"NOOP","reason":"covered"}""" });
+        var service = CreateService();
+        var method = typeof(MemoryCompactionService).GetMethod(
+            "RunCompactionAsync",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        await (Task)method!.Invoke(service, [CancellationToken.None])!;
+
+        Received.InOrder(() =>
+        {
+            _memoryService.UpdateAsync("m-1", null, null, null, Arg.Is<IReadOnlyList<string>?>(s => s != null && s.SequenceEqual(SurvivorSources)), Arg.Any<CancellationToken>());
+            _memoryService.DeleteAsync("m-2", Arg.Any<CancellationToken>());
+        });
+    }
+
+    private static readonly string[] SurvivorSources = ["msg:1", "msg:2", "msg:3"];
 
     [Fact]
     public async Task CompactionSweep_UsesModelFromProvider()

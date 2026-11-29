@@ -270,6 +270,7 @@ public sealed partial class MemoryCompactionService : BackgroundService
                             Content = duplicate.Content,
                             Title = duplicate.Title,
                             Tags = duplicate.Tags.Count > 0 ? duplicate.Tags : null,
+                            Sources = duplicate.Sources,
                         };
 
                         await this.consolidation.AcquireConsolidationLockAsync(cancellationToken).ConfigureAwait(false);
@@ -278,6 +279,12 @@ public sealed partial class MemoryCompactionService : BackgroundService
                         {
                             result = await this.consolidation.ConsolidateAsync(
                                 fact, this.modelProvider.MemoryModel, "compaction", batchMemories: null, cancellationToken).ConfigureAwait(false);
+
+                            // A NOOP duplicate is deleted below: its sources move to the surviving memory first.
+                            if (result.Action == MemoryConsolidationService.ConsolidationAction.Noop)
+                            {
+                                await this.consolidation.AddSourcesAsync(memory.MemoryId, duplicate.Sources, cancellationToken).ConfigureAwait(false);
+                            }
                         }
                         finally
                         {
