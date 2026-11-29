@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
@@ -188,5 +189,31 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
         var digested = Assert.Single(runEvents, e => e.Type == EventTypes.NotifyDigested);
         Assert.Equal(2, (int)digested.Payload["items"]!);
         Assert.All(runEvents, e => Assert.Equal(AuthorKinds.System, e.AuthorKind));
+    }
+
+    [Fact]
+    public async Task Release_LabelledItems_DigestDeliveryCarriesRebasedGrounding()
+    {
+        await using var g = new OutboxHarness(withGrounding: true);
+        using var releaser = new NotifyReleaser(g.Store, g.Store, g.Outbox, () => this.settings, g.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance);
+        var governed = new GovernedOutbox(g.Outbox, g.Store, g.Store, () => this.settings, () => true, g.Time, NotifyTestKit.Paris, _ => false, NullLogger<GovernedOutbox>.Instance, grounding: g.Grounding);
+        var run = new RunProvenance("run_s", AuthorKinds.ScheduledTask, "t1", "discord-dm", "scheduled task t1 (\"sleep\")");
+        g.Time.SetUtcNow(NotifyTestKit.Winter(23));
+        g.GroundingCache.AddResult(run, "ev_fit", [new EvidenceValue(GroundingValueKind.Duration, 467)], failed: false);
+        using (RunScope.Begin(run))
+        {
+            await governed.SendAsync(OutboxHarness.Proactive("k1", "You slept 7h47m, score 92%"), CancellationToken.None);
+        }
+
+        g.Time.SetUtcNow(NotifyTestKit.Winter(8, 1, day: 30));
+        var released = await releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        var row = await g.Store.GetOutboxAsync(released.DigestOutboxId!, CancellationToken.None);
+        var attempted = (await g.Store.ListOperationAsync(row!.OperationId, CancellationToken.None)).First(e => e.Type == EventTypes.DeliveryAttempted);
+        var grounding = GroundingSpanCodec.Decode(attempted.Payload["grounding"])!;
+        var text = Assert.Single(g.Transport.Sent).Text;
+        Assert.Equal(GroundingResult.ShaOf(text), grounding.TextSha);
+        Assert.Equal(["7h47m", "92%"], grounding.Spans.Select(s => text.Substring(s.Start, s.Length)));
+        Assert.Equal([GroundingStatus.Grounded, GroundingStatus.Ungrounded], grounding.Spans.Select(s => s.Status));
     }
 }

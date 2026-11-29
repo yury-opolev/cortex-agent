@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Outbound.Governance;
@@ -154,7 +155,7 @@ public sealed partial class NotifyReleaser : IDisposable
                 continue;
             }
 
-            items.Add(new QueuedNotification(row.Id, row.CreatedAt, row.ProducerLabel ?? row.ProducerKind, text, NotifyQueueRow.DeserializeAttachments(row.AttachmentsJson)));
+            items.Add(new QueuedNotification(row.Id, row.CreatedAt, row.ProducerLabel ?? row.ProducerKind, text, NotifyQueueRow.DeserializeAttachments(row.AttachmentsJson), GroundingSpanCodec.Deserialize(row.GroundingJson)));
             included.Add(row);
         }
 
@@ -182,6 +183,7 @@ public sealed partial class NotifyReleaser : IDisposable
                 Attachments = digest.Attachments.Count > 0 ? digest.Attachments : null,
                 CorrelationId = Guid.NewGuid().ToString("N"),
                 Category = MessageCategory.Proactive,
+                Grounding = digest.Grounding,
             },
             CancellationToken.None).ConfigureAwait(false);
         var digestId = sent.OutboxId ?? sent.OperationId ?? "passthrough";

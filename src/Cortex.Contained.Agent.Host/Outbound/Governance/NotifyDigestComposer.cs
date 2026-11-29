@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Contracts.Messages;
 
 namespace Cortex.Contained.Agent.Host.Outbound.Governance;
@@ -10,7 +11,8 @@ namespace Cortex.Contained.Agent.Host.Outbound.Governance;
 /// <param name="ProducerLabel">Who produced it.</param>
 /// <param name="Text">Its stored text.</param>
 /// <param name="Attachments">Its images, if any.</param>
-public sealed record QueuedNotification(string QueueId, DateTimeOffset QueuedAt, string ProducerLabel, string Text, IReadOnlyList<MediaAttachment>? Attachments);
+/// <param name="Grounding">Its grounding labels (computed when it was queued), if any.</param>
+public sealed record QueuedNotification(string QueueId, DateTimeOffset QueuedAt, string ProducerLabel, string Text, IReadOnlyList<MediaAttachment>? Attachments, GroundingResult? Grounding = null);
 
 /// <summary>Digest size limits.</summary>
 /// <param name="ItemChars">Characters per item excerpt.</param>
@@ -23,7 +25,8 @@ public sealed record NotifyDigestLimits(int ItemChars, int MaxChars, int MaxAtta
 /// <param name="Attachments">Newest-first images.</param>
 /// <param name="IncludedIds">Every item the digest covers (also the ones counted in <c>(+N more)</c>).</param>
 /// <param name="Omitted">Items without their own line.</param>
-public sealed record NotifyDigestMessage(string Text, IReadOnlyList<MediaAttachment> Attachments, IReadOnlyList<string> IncludedIds, int Omitted);
+/// <param name="Grounding">The items' labels re-based onto <paramref name="Text"/>; null when no item was labelled.</param>
+public sealed record NotifyDigestMessage(string Text, IReadOnlyList<MediaAttachment> Attachments, IReadOnlyList<string> IncludedIds, int Omitted, GroundingResult? Grounding = null);
 
 /// <summary>Deterministic digest text (spec §2.6; no LLM).</summary>
 public static class NotifyDigestComposer
@@ -56,13 +59,21 @@ public static class NotifyDigestComposer
 
         var lineBudget = limits.MaxChars - Footer.Length - 1 - OverflowReserve;
         var lines = 0;
+        var spans = new List<GroundingSpan>();
         foreach (var item in ordered)
         {
-            var line = $"• {Clock(item.QueuedAt, zone)} · {Flatten(item.ProducerLabel, MaxLabelChars)} — {Flatten(item.Text, limits.ItemChars)}";
+            var prefix = $"• {Clock(item.QueuedAt, zone)} · {Flatten(item.ProducerLabel, MaxLabelChars)} — ";
+            var excerpt = GroundingRebase.Flatten(item.Text, limits.ItemChars);
+            var line = prefix + excerpt.Text;
             var isLast = lines == ordered.Count - 1;
             if (text.Length + 1 + line.Length > lineBudget + (isLast ? OverflowReserve : 0))
             {
                 break;
+            }
+
+            if (item.Grounding is { } grounding)
+            {
+                spans.AddRange(GroundingRebase.Rebase(grounding, excerpt, text.Length + 1 + prefix.Length));
             }
 
             text.Append('\n').Append(line);
@@ -81,7 +92,10 @@ public static class NotifyDigestComposer
             .SelectMany(item => (IEnumerable<MediaAttachment>?)item.Attachments ?? Enumerable.Empty<MediaAttachment>())
             .Take(limits.MaxAttachments)
             .ToList();
-        return new NotifyDigestMessage(text.ToString(), attachments, ordered.Select(item => item.QueueId).ToList(), omitted);
+        var digestText = text.ToString();
+        var labelled = ordered.Where(item => item.Grounding is not null).Select(item => item.Grounding!).ToList();
+        var digestGrounding = labelled.Count == 0 ? null : GroundingRebase.Combine(labelled, spans, digestText);
+        return new NotifyDigestMessage(digestText, attachments, ordered.Select(item => item.QueueId).ToList(), omitted, digestGrounding);
     }
 
     private static string Clock(DateTimeOffset instant, TimeZoneInfo zone) =>

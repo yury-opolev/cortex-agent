@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Contracts.Messages;
 
@@ -85,5 +86,37 @@ public sealed class NotifyDigestComposerTests
     public void Compose_NoItems_Throws()
     {
         Assert.Throws<ArgumentException>(() => NotifyDigestComposer.Compose([], Limits, NotifyTestKit.Paris));
+    }
+
+    [Fact]
+    public void Compose_LabelledItems_SpansRebasedOntoTheDigestAndCutSpansDropped()
+    {
+        const string first = "Rain from\n 07:00, 6°C.";
+        const string second = "Slept 7h47m, score 92%";
+        var items = new[]
+        {
+            Item("nq_a", NotifyTestKit.Winter(22, 14), "weather", first) with { Grounding = Labelled(first, "ev_w") },
+            Item("nq_b", NotifyTestKit.Winter(22, 20), "sleep", second) with { Grounding = Labelled(second, "ev_s") },
+        };
+
+        var digest = NotifyDigestComposer.Compose(items, new NotifyDigestLimits(ItemChars: 16, MaxChars: 3000), NotifyTestKit.Paris);
+
+        var grounding = digest.Grounding!;
+        Assert.Equal(["07:00", "7h47m"], grounding.Spans.Select(s => digest.Text.Substring(s.Start, s.Length)));
+        Assert.Equal(GroundingResult.ShaOf(digest.Text), grounding.TextSha);
+        Assert.Equal(2, grounding.Omitted);
+    }
+
+    [Fact]
+    public void Compose_UnlabelledItems_HaveNoGrounding()
+    {
+        Assert.Null(NotifyDigestComposer.Compose([Item("nq_a", NotifyTestKit.Winter(22, 14), "timer", "Stretch.")], Limits, NotifyTestKit.Paris).Grounding);
+    }
+
+    private static GroundingResult Labelled(string text, string evidenceId)
+    {
+        var context = new ExtractionContext(NotifyTestKit.Paris, NotifyTestKit.Winter(22));
+        var values = ValueExtractor.Extract(text, context).Values;
+        return GroundingMatcher.Match(text, values, [], [new EvidenceItem(evidenceId, [.. values.Select(EvidenceValue.From)])], 40, partial: false);
     }
 }
