@@ -144,6 +144,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly Events.ReplyOutcomeRecorder? replyOutcomes;
     private readonly Func<bool>? notificationsGoverned;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
+    private readonly Events.Grounding.EvidenceCapture? evidenceCapture;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
     private readonly Context.Digest.IConversationDigestStore digests;
@@ -230,8 +231,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Outbound.IOutbox? outbox = null,
         IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions = null,
         Events.ReplyOutcomeRecorder? replyOutcomes = null,
-        Func<bool>? notificationsGoverned = null)
+        Func<bool>? notificationsGoverned = null,
+        Events.Grounding.EvidenceCapture? evidenceCapture = null)
     {
+        this.evidenceCapture = evidenceCapture;
         this.replyRuleOptions = replyRuleOptions;
         this.replyOutcomes = replyOutcomes;
         this.notificationsGoverned = notificationsGoverned;
@@ -311,7 +314,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             stateSnapshots,
             this.digests,
             replyRuleNote: () => this.replyRuleOptions?.CurrentValue.Enabled == true,
-            notifyNote: () => this.notificationsGoverned?.Invoke() == true);
+            notifyNote: () => this.notificationsGoverned?.Invoke() == true,
+            groundingNote: () => this.evidenceCapture?.Enabled == true);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -678,6 +682,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             this.LogEmptyMessageRejected(session.ConversationId, message.ChannelId);
             return;
         }
+
+        // Values the owner stated count as "from the owner" when this run's sends are labelled (grounding spec §2.2).
+        this.evidenceCapture?.CaptureOwner(Events.RunScope.Current, Events.Grounding.OwnerStatedText.For(message.Source, sanitizedText));
 
         // Add to session history. Scheduled task instructions and subagent completions
         // are marked as internal — they appear in LLM context but not in the user's chat history.

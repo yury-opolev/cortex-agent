@@ -21,7 +21,7 @@ public sealed class CurrentTimeStampPromptTests
     private OwnerClock NewClock(bool enabled = true) =>
         new(this.time, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"), enabled);
 
-    private static PromptAssembler NewAssembler(OwnerClock? clock, Func<bool>? notifyNote = null)
+    private static PromptAssembler NewAssembler(OwnerClock? clock, Func<bool>? notifyNote = null, Func<bool>? groundingNote = null)
     {
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.ContextWindow.Returns(128_000);
@@ -35,7 +35,8 @@ public sealed class CurrentTimeStampPromptTests
             imageAging,
             NullLogger<PromptAssembler>.Instance,
             ownerClock: clock,
-            notifyNote: notifyNote);
+            notifyNote: notifyNote,
+            groundingNote: groundingNote);
     }
 
     [Fact]
@@ -275,5 +276,17 @@ public sealed class CurrentTimeStampPromptTests
 
             return Task.FromResult(AgentToolResult.Ok("ok"));
         }
+    }
+
+    [Fact]
+    public async Task BuildPrompt_GroundingOn_AddsTheStaticLabelNote()
+    {
+        using var session = new AgentSession("conv");
+
+        var on = (await NewAssembler(null, groundingNote: () => true).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+        var off = (await NewAssembler(null).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+
+        Assert.Contains(Cortex.Contained.Agent.Host.Events.Grounding.GroundingRenderer.SystemPromptNote, on, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Grounding labels", off, StringComparison.Ordinal);
     }
 }

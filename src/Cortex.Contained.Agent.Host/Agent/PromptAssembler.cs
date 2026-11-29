@@ -36,6 +36,7 @@ internal sealed partial class PromptAssembler
     private readonly IConversationDigestStore? digests;
     private readonly Func<bool>? replyRuleNote;
     private readonly Func<bool>? notifyNote;
+    private readonly Func<bool>? groundingNote;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -60,11 +61,13 @@ internal sealed partial class PromptAssembler
         StateSnapshotBuilder? stateSnapshots = null,
         IConversationDigestStore? digests = null,
         Func<bool>? replyRuleNote = null,
-        Func<bool>? notifyNote = null)
+        Func<bool>? notifyNote = null,
+        Func<bool>? groundingNote = null)
     {
         this.digests = digests;
         this.replyRuleNote = replyRuleNote;
         this.notifyNote = notifyNote;
+        this.groundingNote = groundingNote;
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
         this.stateSnapshots = stateSnapshots;
@@ -136,6 +139,11 @@ internal sealed partial class PromptAssembler
         if (this.notifyNote?.Invoke() == true)
         {
             systemPrompt += Outbound.Governance.NotifyMessages.SystemPromptNote;
+        }
+
+        if (this.groundingNote?.Invoke() == true)
+        {
+            systemPrompt += Events.Grounding.GroundingRenderer.SystemPromptNote;
         }
 
         if (this.ownerClock is not null)
