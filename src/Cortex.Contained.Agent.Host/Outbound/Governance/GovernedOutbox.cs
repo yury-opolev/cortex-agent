@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 
@@ -28,6 +29,7 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
     private readonly IMuteRuleStore? mutes;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly NotifyMetrics? metrics;
+    private readonly DeliveryGrounding? grounding;
 
     /// <summary>Creates the decorator over <paramref name="inner"/> (the durable outbox).</summary>
     public GovernedOutbox(
@@ -42,7 +44,8 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
         ILogger<GovernedOutbox> logger,
         NotifyEventRecorder? events = null,
         IMuteRuleStore? mutes = null,
-        NotifyMetrics? metrics = null)
+        NotifyMetrics? metrics = null,
+        DeliveryGrounding? grounding = null)
     {
         this.inner = inner;
         this.outboxStore = outboxStore;
@@ -56,6 +59,7 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
         this.events = events;
         this.mutes = mutes;
         this.metrics = metrics;
+        this.grounding = grounding;
     }
 
     /// <inheritdoc />
@@ -179,6 +183,9 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
             ExpiresAt = queued.ExpiresAt,
             State = NotifyQueueStates.Queued,
             AttachmentsJson = NotifyQueueRow.SerializeAttachments(request.Attachments),
+
+            // Labelled now (inside the producing run); the digest re-bases these spans onto its excerpt.
+            GroundingJson = GroundingSpanCodec.Serialize(this.grounding?.Compute(request)),
             CreatedAt = now,
             UpdatedAt = now,
         };

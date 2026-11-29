@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
@@ -305,5 +306,27 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
 
         Assert.Equal(NotifyReasons.Muted, result.Governance);
         Assert.Empty(this.h.Transport.Sent);
+    }
+
+    [Fact]
+    public async Task SendAsync_Queued_StoresTheItemsGroundingLabels()
+    {
+        await using var g = new OutboxHarness(withGrounding: true);
+        var governed = new GovernedOutbox(
+            g.Outbox, g.Store, g.Store, () => NotifySettings.Default, () => true, g.Time, NotifyTestKit.Paris, _ => false,
+            NullLogger<GovernedOutbox>.Instance, grounding: g.Grounding);
+        g.Time.SetUtcNow(NotifyTestKit.Winter(23));
+
+        OutboxResult result;
+        using (TaskRun())
+        {
+            g.GroundingCache.AddResult(RunScope.Current!, "ev_fit", [new EvidenceValue(GroundingValueKind.Duration, 467)], failed: false);
+            result = await governed.SendAsync(OutboxHarness.Proactive("k1", "You slept 7h47m"), CancellationToken.None);
+        }
+
+        var row = await g.Store.GetNotificationAsync(result.QueueId!, CancellationToken.None);
+        var grounding = GroundingSpanCodec.Deserialize(row!.GroundingJson);
+        Assert.Equal(1, grounding!.Grounded);
+        Assert.Equal(GroundingResult.ShaOf("You slept 7h47m"), grounding.TextSha);
     }
 }
