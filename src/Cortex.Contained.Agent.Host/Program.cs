@@ -949,6 +949,27 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.HooksStep(
     sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.HooksStep>>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var memories = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareMemoryService>();
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneStep(
+        new Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneSource(
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+            memories),
+        new Cortex.Contained.Agent.Host.Consolidation.MemoryInvalidator(
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
+            memories),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+        ct => quarantine.GetQuarantinedIdsAsync(ct),
+        () => memorySettings.IsMemoryEnabled,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner(
     sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
