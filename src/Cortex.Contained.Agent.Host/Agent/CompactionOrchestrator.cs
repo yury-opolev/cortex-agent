@@ -238,9 +238,10 @@ internal sealed partial class CompactionOrchestrator
             }
 
             var now = this.clock.UtcNow;
+            DateTimeOffset? windowStart = window.FirstOrDefault(m => m.Timestamp != default)?.Timestamp;
             var channelId = ConversationResolver.ParseConversationId(conversationId).ChannelId;
             var next = merge.Success
-                ? DigestCoverage.Extend(previous, segment, merge.Content!, merge.Gaps, DigestSources.Merge, conversationId, channelId, now)
+                ? DigestCoverage.Extend(previous, segment, merge.Content!, merge.Gaps, DigestSources.Merge, conversationId, channelId, now, windowStart)
                 : DigestCoverage.Extend(
                     previous,
                     segment,
@@ -249,7 +250,8 @@ internal sealed partial class CompactionOrchestrator
                     DigestSources.Fallback,
                     conversationId,
                     channelId,
-                    now);
+                    now,
+                    windowStart);
 
             // Store first, then mutate history: a crash in between duplicates context, never loses it.
             if (!await this.digests.TryWriteDigestAsync(next, previous?.Version ?? 0, cancellationToken).ConfigureAwait(false))

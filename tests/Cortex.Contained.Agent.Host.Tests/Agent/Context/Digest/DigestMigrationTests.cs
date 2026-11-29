@@ -60,10 +60,53 @@ public sealed class DigestMigrationTests : IDisposable
         Assert.Equal(1, digest!.Version);
         Assert.Equal(DigestSources.Migration, digest.Source);
         Assert.Null(digest.CoversFromTs);
-        Assert.Equal(T0, digest.CoversThroughTs);
         Assert.Equal(0, digest.MessageCount);
         Assert.StartsWith("## Goal", digest.Content, StringComparison.Ordinal);
         Assert.Equal(["next question"], session.GetHistory().Select(m => m.Content));
+    }
+
+    [Fact]
+    public async Task RunAsync_CoverageEndsJustBeforeTheFirstMessageAfterTheSummary()
+    {
+        var session = this.sessions.GetOrCreate("conv-1");
+        session.AddMessage(new LlmMessage { Role = "user", Content = LegacyAtRest, MessageType = LlmMessageType.CompactionSummary, Timestamp = T0 });
+        session.AddMessage(new LlmMessage { Role = "user", Content = "later", Timestamp = T0.AddHours(3) });
+
+        await this.Migration().RunAsync(this.sessions.GetAll(), CancellationToken.None);
+
+        var digest = await this.digests.GetDigestAsync("conv-1", CancellationToken.None);
+        Assert.Equal(T0.AddHours(3) - TimeSpan.FromMilliseconds(1), digest!.CoversThroughTs);
+    }
+
+    [Fact]
+    public async Task RunAsync_NothingAfterTheSummary_CoversUpToMigrationTime()
+    {
+        var session = this.sessions.GetOrCreate("conv-1");
+        session.AddMessage(new LlmMessage { Role = "user", Content = LegacyAtRest, MessageType = LlmMessageType.CompactionSummary, Timestamp = T0 });
+
+        await this.Migration().RunAsync(this.sessions.GetAll(), CancellationToken.None);
+
+        Assert.Equal(T0.AddDays(1), (await this.digests.GetDigestAsync("conv-1", CancellationToken.None))!.CoversThroughTs);
+    }
+
+    [Fact]
+    public async Task RunAsync_MessagesAddedDuringTheRun_AreKept()
+    {
+        var store = Substitute.For<IConversationDigestStore>();
+        var session = this.LegacySession("conv-1");
+        store.IsMetaFlagSetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+        store.GetDigestAsync("conv-1", Arg.Any<CancellationToken>()).Returns((ConversationDigest?)null);
+        store.TryWriteDigestAsync(Arg.Any<ConversationDigest>(), 0, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                session.AddMessage(new LlmMessage { Role = "assistant", Content = "live reply" });
+                return true;
+            });
+        var migration = new DigestMigration(store, storage: null, new FakeTimeProvider(T0.AddDays(1)), NullLogger<DigestMigration>.Instance);
+
+        await migration.RunAsync(this.sessions.GetAll(), CancellationToken.None);
+
+        Assert.Equal(["next question", "live reply"], session.GetHistory().Select(m => m.Content));
     }
 
     [Fact]

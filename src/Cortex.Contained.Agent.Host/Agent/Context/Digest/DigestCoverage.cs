@@ -18,12 +18,22 @@ internal static class DigestCoverage
         string source,
         string conversationId,
         string channelId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        DateTimeOffset? windowStart = null)
     {
         ArgumentNullException.ThrowIfNull(segment);
         ArgumentNullException.ThrowIfNull(newGaps);
         var (segmentFrom, segmentThrough) = Range(segment);
         var through = segmentThrough ?? now;
+
+        // Replies without a time (restored snapshots, undated seeds) would leave the coverage at their
+        // user message: extend it to just before the first dated message that stays in the window.
+        if (segment.Any(m => m.Timestamp == default))
+        {
+            var bound = windowStart is { } start ? start - TimeSpan.FromMilliseconds(1) : now;
+            through = segmentThrough is { } dated && dated > bound ? dated : bound;
+        }
+
         if (previous is not null && previous.CoversThroughTs > through)
         {
             through = previous.CoversThroughTs;
