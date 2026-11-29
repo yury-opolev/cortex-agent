@@ -13,7 +13,8 @@ internal readonly record struct Residual(string Kind, int Index, int Length, str
 /// shared by <see cref="LeakageScanner"/> and the self-check of <see cref="TextSanitiser"/>, so a sanitised text passes by
 /// construction. JSON string escapes (<c>\uXXXX</c>, <c>\n</c>, <c>\"</c>, …) are decoded first: a stored JSON column is
 /// checked as the text the sanitiser saw (the escaped quote <c>\u0022</c> before a date is not the phone number 0022…),
-/// and digits spelled as escapes are still digits. Produced pseudonyms are exempt.
+/// and digits spelled as escapes are still digits. Produced pseudonyms are exempt, and so is anything inside a GUID
+/// (memory, message and tool-call ids: hex that may hold eight digits in a row, never personal data).
 /// </summary>
 internal static partial class ResidualRules
 {
@@ -35,8 +36,14 @@ internal static partial class ResidualRules
     {
         var (decoded, starts, ends) = decodeEscapes ? DecodeJsonEscapes(text) : (text, null, null);
         var found = new List<Residual>();
+        var guids = GuidSpans(decoded);
         void Add(string kind, int index, int length, string value)
         {
+            if (guids.Exists(g => g.Index <= index && index + length <= g.Index + g.Length))
+            {
+                return;
+            }
+
             var start = starts is null ? index : starts[index];
             var end = ends is null ? index + length : ends[index + length - 1];
             found.Add(new Residual(kind, start, end - start, value));
@@ -125,6 +132,14 @@ internal static partial class ResidualRules
         }
     }
 
+    /// <summary>The GUID-shaped tokens of <paramref name="text"/> (8-4-4-4-12 hex digits, not glued to a letter, digit or <c>_</c>).</summary>
+    public static List<(int Index, int Length)> GuidSpans(string text) =>
+        text.Contains('-', StringComparison.Ordinal) ? GuidPattern().Matches(text).Select(m => (m.Index, m.Length)).ToList() : [];
+
+    /// <summary>True when [<paramref name="index"/>, +<paramref name="length"/>) touches a GUID's inside (an insertion at its edge does not).</summary>
+    public static bool OverlapsGuid(List<(int Index, int Length)> guids, int index, int length) =>
+        guids.Exists(g => length == 0 ? g.Index < index && index < g.Index + g.Length : g.Index < index + length && index < g.Index + g.Length);
+
     /// <summary><paramref name="text"/> with its JSON string escapes decoded, as the leakage check reads it.</summary>
     public static string Decode(string text) => DecodeJsonEscapes(text).Decoded;
 
@@ -185,6 +200,9 @@ internal static partial class ResidualRules
         'u' when i + 6 <= text.Length && int.TryParse(text.AsSpan(i + 2, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code) => ((char)code, 6),
         _ => ('\\', 1),
     };
+
+    [GeneratedRegex(@"(?<![\p{L}\p{N}_])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![\p{L}\p{N}_])", RegexOptions.CultureInvariant)]
+    private static partial Regex GuidPattern();
 
     [GeneratedRegex(@"(?<![\p{L}\p{N}])\d{9,}(?![\p{L}\p{N}])", RegexOptions.CultureInvariant)]
     private static partial Regex LongNumberPattern();

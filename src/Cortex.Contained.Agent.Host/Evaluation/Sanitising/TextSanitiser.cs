@@ -76,7 +76,9 @@ public sealed partial class TextSanitiser
     private (string Output, int[]? Owners) FirstPass(string input)
     {
         var spans = new List<(int Index, int Length, string Replacement)>();
-        bool Free(int index, int length) => !spans.Exists(s => s.Index < index + length && index < s.Index + s.Length);
+        var guids = ResidualRules.GuidSpans(input);
+        bool Free(int index, int length) =>
+            !spans.Exists(s => s.Index < index + length && index < s.Index + s.Length) && !ResidualRules.OverlapsGuid(guids, index, length);
 
         foreach (Match url in UrlPattern().Matches(input))
         {
@@ -136,10 +138,12 @@ public sealed partial class TextSanitiser
     private List<(int Index, int Length, string Replacement)> Recheck(string text, int[]? owners)
     {
         var edits = new List<(int Index, int Length, string Replacement)>();
+        var guids = ResidualRules.GuidSpans(text);
         bool Produced(int i) => owners is not null && owners[i] != 0;
+        bool Kept(int i) => Produced(i) || ResidualRules.OverlapsGuid(guids, i, 1);
         void Edit(int index, int length, string replacement)
         {
-            if (!edits.Exists(e => (e.Index < index + length && index < e.Index + e.Length) || (e.Index == index && (e.Length == 0 || length == 0))))
+            if (!ResidualRules.OverlapsGuid(guids, index, length) && !edits.Exists(e => (e.Index < index + length && index < e.Index + e.Length) || (e.Index == index && (e.Length == 0 || length == 0))))
             {
                 edits.Add((index, length, replacement));
             }
@@ -150,7 +154,7 @@ public sealed partial class TextSanitiser
             .Concat(ResidualRules.Find(text, this.map.IsPseudonym, this.dictionary.PublicHosts, decodeEscapes: false));
         foreach (var residual in residuals)
         {
-            var pieces = Unproduced(text, owners, residual.Kind, residual.Index, residual.Length);
+            var pieces = Unproduced(text, Kept, residual.Kind, residual.Index, residual.Length);
             foreach (var (index, length) in pieces)
             {
                 var end = index + length;
@@ -206,22 +210,23 @@ public sealed partial class TextSanitiser
         _ => this.map.For(kind, Key(value, kind)),
     };
 
-    // The runs of [index, index + length) kept from the input, trimmed to the characters of the value (and a leading escape).
-    private static List<(int Index, int Length)> Unproduced(string text, int[]? owners, string kind, int index, int length)
+    // The runs of [index, index + length) that are neither a produced pseudonym nor inside a GUID, trimmed to the characters
+    // of the value (and a leading escape).
+    private static List<(int Index, int Length)> Unproduced(string text, Func<int, bool> kept, string kind, int index, int length)
     {
         var pieces = new List<(int Index, int Length)>();
         var end = index + length;
         var i = index;
         while (i < end)
         {
-            if (owners is not null && owners[i] != 0)
+            if (kept(i))
             {
                 i++;
                 continue;
             }
 
             var start = i;
-            while (i < end && (owners is null || owners[i] == 0))
+            while (i < end && !kept(i))
             {
                 i++;
             }

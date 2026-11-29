@@ -248,6 +248,17 @@ public sealed class TextSanitiserTests
     }
 
     [Fact]
+    public void Sanitise_Guids_UnchangedAndAPhoneNextToOneStillReplaced()
+    {
+        var sanitiser = Sanitiser(Dictionary("""{"term":"Ada","kind":"person"}"""));
+        const string guids = "ids 12345678-1234-4567-8901-234567890123, a1b2c3d4-e5f6-4a7b-8c9d-0e12345678fa and ADA1B2C3-4D5E-4F60-8172-ADA123456789";
+
+        var output = sanitiser.Sanitise(guids + " call 87 65 43 21, Ada");
+
+        Assert.Equal($"{guids} call {sanitiser.Sanitise("87654321")}, {sanitiser.Sanitise("Ada")}", output);
+    }
+
+    [Fact]
     public void Sanitise_CleanText_Unchanged()
     {
         var sanitiser = Sanitiser();

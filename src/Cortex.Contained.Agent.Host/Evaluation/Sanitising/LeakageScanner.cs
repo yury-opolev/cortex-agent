@@ -77,9 +77,10 @@ public sealed partial class LeakageScanner
         {
             // Decoded first: JSON files and columns escape non-ASCII names (S\u00F8ren), which would hide them from the folding.
             var foldedText = TextFolder.Fold(ResidualRules.Decode(normalized));
+            var guids = ResidualRules.GuidSpans(foldedText);
             foreach (Match term in this.terms.Matches(foldedText))
             {
-                if (!InsidePseudonymToken(foldedText, term))
+                if (!InsidePseudonymToken(foldedText, term) && !ResidualRules.OverlapsGuid(guids, term.Index, term.Length))
                 {
                     this.Add(location, "dictionary-term", foldedText, term.Index, term.Length);
                 }
