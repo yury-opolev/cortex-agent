@@ -75,7 +75,39 @@ Erasure deletes the outbox rows of erased messages and the payload-less rows of 
 `Agent:Outbox` settings (`agent.outbox` in YAML): `enabled` (false = passthrough: send first, persist when it
 reached the Bridge, legacy events, no rows), `ackTimeoutSeconds` 30, `replyExpirySeconds` 120,
 `proactiveExpirySeconds` 600, `voiceExpirySeconds` 60, `maxAttempts` 3, `retryBackoffSeconds` [2, 10, 30],
-`sweepIntervalSeconds` 5, `retentionDays` 30 (the dedup, rate-cap and breaker settings belong to later parts).
+`sweepIntervalSeconds` 5, `retentionDays` 30, plus the proactive policy below.
+
+### Proactive policy (`proactive`, `greeting`, `followup`)
+
+These kinds are policy-gated before a row is written; a refusal inserts a payload-less `suppressed` row (nothing
+reaches the chat UI), records `delivery_suppressed{reason}` and returns the agent-facing message. Nothing is queued
+for later.
+
+- **Dedup** (`dedupWindowMinutes` 10): an identical message (SHA-256 of channel + whitespace/case-normalized text)
+  in the same scope is refused when a live row (`pending`, `sending`, `sent`, `delivered`, `ambiguous`) exists inside
+  the window — `Duplicate of a message sent HH:mm UTC (ob_…); not resent.`. Scope is `conversation`, or
+  `firing:{runId}` for scheduled-task and timer runs (a repeated cue in the next firing is legitimate); follow-ups
+  use `conversation`.
+- **Rate caps** (counted over `Outbox.CreatedAt`, so they survive restart): `proactivePerRun` 3 (rows of the run in
+  the last 24 h), `proactivePerChannelPerHour` 12, `proactiveGlobalPerHour` 30 — `reason: rate`.
+- **Circuit breaker** (per channel, in memory, `breaker.failureThreshold` 5, `openSeconds` 120, `maxOpenSeconds`
+  1800): consecutive `failed`/`ambiguous` outcomes (replies included) open it; after the cool-down exactly one probe
+  is let through (half-open) and a failed probe doubles the cool-down. A probe that ends neither way (still
+  `pending`, expired) releases the slot. `reason: breaker`; replies are never gated, only feed it.
+
+`delivery_suppressed` reasons: `dedup`, `rate`, `breaker`, `expired`. An `ambiguous` send is reported to the agent as
+`Delivery unconfirmed` (it may have arrived) and is still injected into the target session's history.
+
+A subagent / coding-agent follow-up (`followup:{subagentTaskId ?? correlationId}`) is confirmed whenever its row was
+written, in any state — releasing it would redeliver into the same key forever — and when the agent answers with no
+text (silence sends nothing). Without a row (passthrough) the old rule applies: a send that failed or is ambiguous is
+released for redelivery. Accepted limitation: the text of a suppressed or failed follow-up is already in the session
+history.
+
+Retries add several `delivery_attempted` events per operation: the state tail lists only the first attempt, and the
+delivery report uses the newest terminal event. Metrics (meter `Cortex.Outbound`, counts and ids only):
+`outbox.enqueued`, `outbox.terminal`, `outbox.suppressed`, `outbox.retries`, `outbox.ack_latency_ms`,
+`outbox.breaker_state`.
 
 ## `event_get`
 
