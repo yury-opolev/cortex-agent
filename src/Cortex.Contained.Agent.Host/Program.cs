@@ -292,12 +292,15 @@ builder.Services.AddSingleton(sp =>
 builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>(
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore(
+    Path.Combine(stateRoot, "notify-settings.json"),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>>()));
 builder.Services.AddSingleton(sp =>
 {
     var notifyOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>>();
     return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider(
         () => notifyOptions.CurrentValue,
-        overrides: null,
+        overrides: () => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>().Current,
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>>());
 });
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder(
