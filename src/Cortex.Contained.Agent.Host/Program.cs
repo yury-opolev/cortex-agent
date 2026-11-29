@@ -293,6 +293,7 @@ builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.Notif
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics());
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
     sp.GetRequiredService<TimeProvider>(),
@@ -359,7 +360,8 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =
         taskId => scheduler.GetTask(taskId)?.Urgent == true,
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>());
 });
 builder.Services.AddSingleton(sp =>
 {
@@ -372,7 +374,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>());
 });
 builder.Services.AddHostedService(sp =>
 {

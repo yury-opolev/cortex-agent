@@ -26,6 +26,7 @@ public sealed partial class GovernedOutbox : IOutbox
     private readonly ILogger<GovernedOutbox> logger;
     private readonly NotifyEventRecorder? events;
     private readonly IMuteRuleStore? mutes;
+    private readonly NotifyMetrics? metrics;
 
     /// <summary>Creates the decorator over <paramref name="inner"/> (the durable outbox).</summary>
     public GovernedOutbox(
@@ -39,7 +40,8 @@ public sealed partial class GovernedOutbox : IOutbox
         Func<string, bool> isUrgentTask,
         ILogger<GovernedOutbox> logger,
         NotifyEventRecorder? events = null,
-        IMuteRuleStore? mutes = null)
+        IMuteRuleStore? mutes = null,
+        NotifyMetrics? metrics = null)
     {
         this.inner = inner;
         this.outboxStore = outboxStore;
@@ -52,6 +54,7 @@ public sealed partial class GovernedOutbox : IOutbox
         this.logger = logger;
         this.events = events;
         this.mutes = mutes;
+        this.metrics = metrics;
     }
 
     /// <inheritdoc />
@@ -90,6 +93,12 @@ public sealed partial class GovernedOutbox : IOutbox
             default:
                 var send = (SendNow)decision;
                 this.LogSent(request.Kind, send.Urgent, decision.UrgentQuotaExceeded);
+                this.metrics?.Decision("send", send.Urgent ? "urgent" : null);
+                if (send.Urgent)
+                {
+                    this.metrics?.Urgent(urgentReason ?? UrgentReasons.TimeCritical);
+                }
+
                 var result = await this.inner.SendAsync(request with { Urgent = send.Urgent, UrgentReason = send.Urgent ? urgentReason : null }, cancellationToken).ConfigureAwait(false);
                 return decision.UrgentQuotaExceeded ? result with { GovernanceNote = NotifyMessages.UrgentDowngradedSent(current) } : result;
         }
@@ -172,6 +181,7 @@ public sealed partial class GovernedOutbox : IOutbox
         }
 
         this.LogQueued(inserted.Row.Id, request.Kind, queued.Reason);
+        this.metrics?.Decision("queue", queued.Reason);
         var note = NotifyMessages.Queued(queued, inserted.Row.Id, current, now, this.zone);
         return QueuedResult(inserted.Row, note, replayed: !inserted.Created, now);
     }
@@ -193,6 +203,11 @@ public sealed partial class GovernedOutbox : IOutbox
         }
 
         this.LogSuppressed(request.Kind, suppressed.Reason);
+        this.metrics?.Decision("suppress", suppressed.Reason);
+        if (rule is not null)
+        {
+            this.metrics?.MuteHit(rule.KeyType);
+        }
         return new OutboxResult(null, OutboxState.Suppressed, null)
         {
             Governance = suppressed.Reason,

@@ -34,6 +34,7 @@ public sealed partial class NotifyReleaser : IDisposable
     private readonly TimeZoneInfo zone;
     private readonly ILogger<NotifyReleaser> logger;
     private readonly NotifyEventRecorder? events;
+    private readonly NotifyMetrics? metrics;
     private readonly SemaphoreSlim gate = new(1, 1);
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
 
@@ -46,7 +47,8 @@ public sealed partial class NotifyReleaser : IDisposable
         TimeProvider time,
         TimeZoneInfo zone,
         ILogger<NotifyReleaser> logger,
-        NotifyEventRecorder? events = null)
+        NotifyEventRecorder? events = null,
+        NotifyMetrics? metrics = null)
     {
         this.queue = queue;
         this.outboxStore = outboxStore;
@@ -56,6 +58,7 @@ public sealed partial class NotifyReleaser : IDisposable
         this.zone = zone;
         this.logger = logger;
         this.events = events;
+        this.metrics = metrics;
     }
 
     /// <summary>One release pass; <paramref name="force"/> digests every queued item now ("Send digest now").</summary>
@@ -91,7 +94,8 @@ public sealed partial class NotifyReleaser : IDisposable
         var current = this.settings();
         var expired = 0;
         var due = new List<NotifyQueueRow>();
-        foreach (var row in await this.queue.ListQueuedNotificationsAsync(MaxBatch, cancellationToken).ConfigureAwait(false))
+        var queuedRows = await this.queue.ListQueuedNotificationsAsync(MaxBatch, cancellationToken).ConfigureAwait(false);
+        foreach (var row in queuedRows)
         {
             if (row.ExpiresAt <= now)
             {
@@ -114,6 +118,7 @@ public sealed partial class NotifyReleaser : IDisposable
         }
 
         await this.PruneAsync(now, current, cancellationToken).ConfigureAwait(false);
+        this.metrics?.Expired(expired);
         var items = new List<QueuedNotification>(due.Count);
         var included = new List<NotifyQueueRow>(due.Count);
         foreach (var row in due)
@@ -136,6 +141,7 @@ public sealed partial class NotifyReleaser : IDisposable
                 this.LogExpired(expired);
             }
 
+            this.metrics?.QueueDepth(queuedRows.Count - expired);
             return new NotifyReleaseResult(0, expired, null);
         }
 
@@ -162,6 +168,8 @@ public sealed partial class NotifyReleaser : IDisposable
         }
 
         this.LogDigested(digestId, included.Count, expired);
+        this.metrics?.Digest(included.Count);
+        this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - included.Count));
         return new NotifyReleaseResult(included.Count, expired, digestId);
     }
 
