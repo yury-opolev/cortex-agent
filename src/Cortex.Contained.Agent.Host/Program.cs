@@ -237,6 +237,41 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventLog>(sp =
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder, Cortex.Contained.Agent.Host.Events.ToolEventRecorder>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>();
+
+// --- Outbound gateway (docs/superpowers/specs/2026-11-29-outbox-reply-rule-design.md) ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.OutboxOptions.SectionName));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboundTransport>(sp =>
+{
+    var accessor = sp.GetRequiredService<BridgeClientAccessor>();
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.BridgeOutboundTransport(
+        () => accessor.Client, static () => false, () => outboxOptions.CurrentValue, sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.Outbox(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<MessageStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboundTransport>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Outbox>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
+builder.Services.AddHostedService(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.OutboxSweeper(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.OutboxSweeper>>(),
+        sp.GetRequiredService<IStorageState>());
+});
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryReportBuilder>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.EventRecallService>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventBackfillStore>(sp => sp.GetRequiredService<MessageStore>());
@@ -1000,7 +1035,8 @@ builder.Services.AddSingleton(sp =>
         historyTools: sp.GetRequiredService<Cortex.Contained.Agent.Host.History.HistoryToolsSwitch>(),
         ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
         stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>(),
-        digests: sp.GetRequiredService<IConversationDigestStore>()));
+        digests: sp.GetRequiredService<IConversationDigestStore>(),
+        outbox: sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes

@@ -118,6 +118,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// </summary>
     private readonly string? reasoningEffort;
     private readonly Events.DeliveryRecorder? deliveries;
+    private readonly Outbound.IOutbox outbox;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
@@ -201,7 +202,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         History.HistoryToolsSwitch? historyTools = null,
         OwnerClock? ownerClock = null,
         Context.StateSnapshotBuilder? stateSnapshots = null,
-        Context.Digest.IConversationDigestStore? digests = null)
+        Context.Digest.IConversationDigestStore? digests = null,
+        Outbound.IOutbox? outbox = null)
     {
         this.digests = digests ?? new Context.Digest.InMemoryConversationDigestStore();
         this.historyTools = historyTools;
@@ -231,6 +233,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         this.memoryService = memoryService;
         this.embeddingService = embeddingService;
         this.messageStore = messageStore ?? Storage.NullMessageStore.Instance;
+
+        // No durable outbox wired (tests, minimal hosts): today's send-then-persist behaviour.
+        this.outbox = outbox ?? new Outbound.PassthroughOutbox(
+            new Outbound.BridgeOutboundTransport(() => bridgeClientAccessor.Client, static () => false, static () => new Outbound.OutboxOptions(), TimeProvider.System),
+            this.messageStore,
+            TimeProvider.System,
+            deliveries);
         this.imageAgingOptions = imageAgingOptions;
         this.imageDescriber = imageDescriber;
         this.compactionOptions = compactionOptions;
@@ -769,24 +778,20 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 var client = this.bridgeClientAccessor.Client;
                 if (client is not null)
                 {
-                    await client.OnError(new AgentErrorMessage
-                    {
-                        ConversationId = message.ConversationId,
-                        ErrorCode = ErrorCodes.InternalError,
-                        Message = ex.Message,
-                        IsRetryable = true,
-                        CorrelationId = message.CorrelationId,
-                    }).ConfigureAwait(false);
-
-                    // Persist error response to history
-                    await this.messageStore.SaveMessageAsync(
-                        userId: "assistant",
-                        channelId: message.ChannelId,
-                        role: "assistant",
-                        content: $"Error: {ex.Message}",
-                        timestamp: DateTimeOffset.UtcNow,
-                        category: Contracts.Hub.MessageCategory.System,
-                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await this.outbox.SendAsync(
+                        new Outbound.OutboundRequest
+                        {
+                            Kind = Outbound.OutboundKind.Notice,
+                            ChannelId = message.ChannelId,
+                            ConversationId = message.ConversationId,
+                            IdempotencyKey = "notice:" + message.CorrelationId,
+                            Text = ex.Message,
+                            PersistText = $"Error: {ex.Message}",
+                            CorrelationId = message.CorrelationId,
+                            Category = Contracts.Hub.MessageCategory.System,
+                            Hints = new Outbound.OutboundHints { ErrorCode = ErrorCodes.InternalError, IsVoice = message.IsVoice },
+                        },
+                        cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception callbackEx)
@@ -911,7 +916,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string? finalText = null;
 
         var delivery = new TurnResponseDelivery(
-            client, this.messageStore, replyConversationId, channelId, correlationId, useProactiveDelivery, this.logger, this.deliveries);
+            client, this.messageStore, this.outbox,
+            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice),
+            this.logger);
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
         var latency = new TurnLatencyTracker(TimeProvider.System);
@@ -988,12 +995,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             }
 
             var messageId = Guid.NewGuid().ToString("N");
-            await delivery.DeliverFinalResponseAsync(
+            var finalResult = await delivery.DeliverFinalResponseAsync(
                 session, responseText, instructionText, streamed.Usage, streamed.SequenceNumber, messageId, cancellationToken).ConfigureAwait(false);
 
-            // The final response is delivered — confirm every subagent completion
-            // notification this turn consumed so none is ever re-announced.
-            this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+            // Confirm consumed subagent completions unless the send definitely or possibly failed (then the
+            // caller's finally releases them for redelivery, as before the outbox).
+            if (finalResult.State is not (Outbound.OutboxState.Ambiguous or Outbound.OutboxState.Failed))
+            {
+                this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+            }
 
             // The text the turn actually finished on. Only set here, so every early return above
             // reports "no clean finish" rather than leaving a caller to guess from history.
