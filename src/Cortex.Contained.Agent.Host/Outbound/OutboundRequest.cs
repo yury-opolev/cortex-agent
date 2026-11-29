@@ -53,6 +53,9 @@ public sealed record OutboundRequest
 
     /// <summary>Transport hints.</summary>
     public OutboundHints Hints { get; init; } = new();
+
+    /// <summary>Precomputed grounding labels (digests re-base their items' labels); in memory only.</summary>
+    public Events.Grounding.GroundingResult? Grounding { get; init; }
 }
 
 /// <summary>Per-kind transport details that do not belong in <c>Messages</c>.</summary>
