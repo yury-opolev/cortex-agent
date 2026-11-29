@@ -1,0 +1,131 @@
+using System.Globalization;
+
+namespace Cortex.Contained.Agent.Host.Memory;
+
+/// <summary>What a memory source reference points at.</summary>
+public enum MemorySourceKind
+{
+    /// <summary><c>msg:&lt;rowId&gt;</c>: a recorded message in <c>messages.db</c>.</summary>
+    Message,
+
+    /// <summary><c>inferred:msg:&lt;rowId&gt;</c>: a likely message found by the one-time backfill (not recorded).</summary>
+    InferredMessage,
+
+    /// <summary><c>owner-edit:&lt;yyyy-mm-dd&gt;</c>: the owner created or edited the memory in the Bridge.</summary>
+    OwnerEdit,
+
+    /// <summary><c>ev_&lt;id&gt;</c>: a tool result in the event log.</summary>
+    Event,
+
+    /// <summary>Anything else.</summary>
+    Unknown,
+}
+
+/// <summary>One parsed source reference.</summary>
+/// <param name="Reference">The stored string.</param>
+/// <param name="Kind">What it points at.</param>
+/// <param name="MessageId">The message row id for <see cref="MemorySourceKind.Message"/> and <see cref="MemorySourceKind.InferredMessage"/>.</param>
+/// <param name="Date">The date of an owner edit (<c>yyyy-mm-dd</c>).</param>
+public readonly record struct MemorySourceRef(string Reference, MemorySourceKind Kind, long? MessageId, string? Date);
+
+/// <summary>
+/// The meaning of a memory's <c>Sources</c> (memory-mcp stores them as opaque strings): reference formats,
+/// parsing, and the merge rule (deduplicated, at most <see cref="MaxSources"/>, oldest dropped first).
+/// References carry ids only, never text.
+/// </summary>
+public static class MemorySources
+{
+    /// <summary>Most references kept per memory.</summary>
+    public const int MaxSources = 20;
+
+    /// <summary>Prefix of a recorded message reference.</summary>
+    public const string MessagePrefix = "msg:";
+
+    /// <summary>Prefix of a backfilled (inferred) reference.</summary>
+    public const string InferredPrefix = "inferred:";
+
+    /// <summary>Prefix of an owner edit.</summary>
+    public const string OwnerEditPrefix = "owner-edit:";
+
+    /// <summary>Prefix of an event-log evidence id.</summary>
+    public const string EventPrefix = "ev_";
+
+    /// <summary>
+    /// The system-prompt rule (truthfulness): check a remembered fact's source before doubting or
+    /// retracting it.
+    /// </summary>
+    public const string TruthfulnessRule =
+        "\n\n## Truthfulness about remembered facts\n"
+        + "Before you doubt, correct or retract something you remembered, open its source (history_read with the message id, "
+        + "or event_get). Retract only if the source contradicts it; if the source is unknown, say you are not sure instead "
+        + "of apologising.";
+
+    /// <summary><c>msg:&lt;rowId&gt;</c>.</summary>
+    public static string Message(long rowId) => MessagePrefix + rowId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary><c>inferred:msg:&lt;rowId&gt;</c>.</summary>
+    public static string Inferred(long rowId) => InferredPrefix + Message(rowId);
+
+    /// <summary><c>owner-edit:&lt;yyyy-mm-dd&gt;</c> (UTC date).</summary>
+    public static string OwnerEdit(DateTimeOffset at) =>
+        OwnerEditPrefix + at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// <paramref name="existing"/> followed by the new references of <paramref name="added"/>, each once
+    /// (first position wins), blanks dropped, capped at <see cref="MaxSources"/> by dropping the oldest.
+    /// </summary>
+    public static IReadOnlyList<string> Merge(IEnumerable<string>? existing, IEnumerable<string>? added)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var merged = new List<string>();
+        foreach (var reference in (existing ?? []).Concat(added ?? []))
+        {
+            if (!string.IsNullOrWhiteSpace(reference) && seen.Add(reference))
+            {
+                merged.Add(reference);
+            }
+        }
+
+        return merged.Count > MaxSources ? merged.GetRange(merged.Count - MaxSources, MaxSources) : merged;
+    }
+
+    /// <summary>Classifies <paramref name="reference"/>.</summary>
+    public static MemorySourceRef Parse(string reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        if (reference.StartsWith(InferredPrefix + MessagePrefix, StringComparison.Ordinal))
+        {
+            return TryId(reference.AsSpan(InferredPrefix.Length + MessagePrefix.Length), out var inferred)
+                ? new MemorySourceRef(reference, MemorySourceKind.InferredMessage, inferred, null)
+                : Unknown(reference);
+        }
+
+        if (reference.StartsWith(MessagePrefix, StringComparison.Ordinal))
+        {
+            return TryId(reference.AsSpan(MessagePrefix.Length), out var id)
+                ? new MemorySourceRef(reference, MemorySourceKind.Message, id, null)
+                : Unknown(reference);
+        }
+
+        if (reference.StartsWith(OwnerEditPrefix, StringComparison.Ordinal))
+        {
+            return new MemorySourceRef(reference, MemorySourceKind.OwnerEdit, null, reference[OwnerEditPrefix.Length..]);
+        }
+
+        return reference.StartsWith(EventPrefix, StringComparison.Ordinal) && reference.Length > EventPrefix.Length
+            ? new MemorySourceRef(reference, MemorySourceKind.Event, null, null)
+            : Unknown(reference);
+    }
+
+    /// <summary>Row ids of the recorded (<c>msg:</c>) references, in order; inferred ones and other kinds are ignored.</summary>
+    public static IReadOnlyList<long> RecordedMessageIds(IEnumerable<string> sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        return sources.Select(Parse).Where(s => s.Kind == MemorySourceKind.Message).Select(s => s.MessageId!.Value).ToList();
+    }
+
+    private static bool TryId(ReadOnlySpan<char> text, out long id) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0;
+
+    private static MemorySourceRef Unknown(string reference) => new(reference, MemorySourceKind.Unknown, null, null);
+}
