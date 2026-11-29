@@ -112,6 +112,16 @@ Shared STT/TTS library used by Voice channel and Discord voice:
 8. Bridge routes response to originating channel
 9. Background: `MemoryExtractionService` extracts and stores new facts
 
+### Delivery acknowledgement
+
+Outbox rows are acknowledged by the Bridge. Bridge → agent hub methods `ReportDelivery` (fire-and-forget outcome of a
+reply, segment, notice or follow-up identified by `OutboxId`) and `ProvideBridgeCapabilities` (pushed on every connect;
+only a Bridge that advertises `SupportsDeliveryReports` is waited for). The outbound DTOs `ResponseCompleteMessage`,
+`AgentErrorMessage`, `ProactiveMessage` and `ScheduledTaskCompleteMessage` carry the optional `OutboxId`;
+`ProactiveMessageResult` gains `ErrorKind`. Version skew: an old Bridge stays in legacy ack mode (`sent` is terminal);
+an old agent without the hub methods makes the capabilities push fail per tenant, which is logged. Details:
+[event-log.md](event-log.md#bridge-acknowledgement-reports-handshake-ack-timeout).
+
 ### Credential flow
 
 ```

@@ -94,6 +94,13 @@ machine that never ran `Build-RerankerImage.ps1` sees no new build step, manifes
 - **Opting out.** `docker image rm cortex-reranker:latest cortex-reranker:<version>`: the next build
   no longer includes it.
 
+## Bridge / agent version skew
+
+Self-Update deploys the Bridge MSIX and the agent image together, but the two restart at different moments. The
+outbound-delivery contract is additive and negotiated: the Bridge advertises `SupportsDeliveryReports` on every connect,
+so a new agent talking to an old Bridge (or the reverse) falls back to legacy acknowledgement (`sent` is terminal)
+instead of timing out. See [event-log.md](event-log.md#bridge-acknowledgement-reports-handshake-ack-timeout).
+
 ## Why detached (do NOT deploy inline from coda)
 
 coda `serve` is a child of the Bridge, in a Windows Job Object with `KILL_ON_JOB_CLOSE`. Stopping the

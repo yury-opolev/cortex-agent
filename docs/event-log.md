@@ -77,6 +77,29 @@ reached the Bridge, legacy events, no rows), `ackTimeoutSeconds` 30, `replyExpir
 `proactiveExpirySeconds` 600, `voiceExpirySeconds` 60, `maxAttempts` 3, `retryBackoffSeconds` [2, 10, 30],
 `sweepIntervalSeconds` 5, `retentionDays` 30, plus the proactive policy below.
 
+### Bridge acknowledgement (reports, handshake, ack timeout)
+
+Reply, segment, notice and follow-up rows carry their `OutboxId` to the Bridge (`ResponseCompleteMessage`,
+`AgentErrorMessage`, `ProactiveMessage`, `ScheduledTaskCompleteMessage`; additive fields). After the channel send or
+`FinalizeStreamingAsync` finishes, the Bridge sends `ReportDelivery{OutboxId, Ok, ErrorKind}` (fire-and-forget over
+`SendAsync`: the report is raised from inside a client `On` handler, where awaiting an invocation result would block the
+receive loop). The agent settles the row `sent|sending|ambiguous → delivered|failed` with `ackMode: report` and records
+`delivery_acknowledged`; a reported failure is never retried (a reply may have partly streamed).
+
+- **Handshake.** The Bridge pushes `ProvideBridgeCapabilities{SupportsDeliveryReports}` on every connect (after the
+  reranker grant); `BridgeClientAccessor.SupportsDeliveryReports` is reset by every new connection. Only then does a
+  reply-like row end its inline dispatch at `sent` with `AckMode=report`; otherwise `sent` is terminal (`legacy`).
+- **Ack timeout.** A `report` row still `sent` after `ackTimeoutSeconds` becomes `ambiguous` +
+  `delivery_unknown{reason:timeout}`; it is never resent. A late report still settles it (`ambiguous → delivered|failed`).
+- **Bridge LRU.** The Bridge keeps definitive outcomes per `OutboxId` for 10 minutes (bounded LRU): a repeated id (an
+  agent retry after a reconnect) is answered from the cache — reported again, never sent twice.
+- **`ErrorKind`.** `Transient` only when the target channel is `Connecting`/`Reconnecting` (nothing was sent; the agent
+  retries with backoff); an unknown channel is `NotFound`; a failed send, an exception or a missing target is `Rejected`.
+  Transient results are not cached. `AgentErrorMessage` (the LLM-error notice) has no result channel, so it carries an
+  `OutboxId` too and is reported like a reply.
+- **Version skew.** An old Bridge never pushes capabilities → legacy ack mode. An old agent lacks the hub method: the
+  capabilities push fails per tenant and is logged; the Bridge ignores unknown `OutboxId` fields on its side.
+
 ### Proactive policy (`proactive`, `greeting`, `followup`)
 
 These kinds are policy-gated before a row is written; a refusal inserts a payload-less `suppressed` row (nothing
