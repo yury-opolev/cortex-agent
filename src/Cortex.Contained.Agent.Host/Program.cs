@@ -237,6 +237,14 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventLog>(sp =
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder, Cortex.Contained.Agent.Host.Events.ToolEventRecorder>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>();
+builder.Services.Configure<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions.SectionName));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>()));
 
 // --- Outbound gateway (docs/superpowers/specs/2026-11-29-outbox-reply-rule-design.md) ---
 builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>(

@@ -42,6 +42,9 @@ public static class EventTypes
     /// <summary>An outbound send was refused before reaching the Bridge (dedup, rate cap, breaker, expiry).</summary>
     public const string DeliverySuppressed = "delivery_suppressed";
 
+    /// <summary>The single outcome of a directed owner message (content-free; spec B4).</summary>
+    public const string ReplyOutcome = "reply_outcome";
+
     /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
     public const string DigestUpdated = "digest_updated";
 

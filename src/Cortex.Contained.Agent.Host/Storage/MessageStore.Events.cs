@@ -47,6 +47,16 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
         return await snapshot.ReadOperationEventsAsync(operationId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public async Task<string?> FindMessageEventIdAsync(long messageRowId, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT Id FROM Events WHERE MessageRowId = @id ORDER BY Seq LIMIT 1;";
+        cmd.Parameters.AddWithValue("@id", messageRowId);
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+    }
+
     /// <summary>Recent sends with their terminal state; see <see cref="IEventLog.ListRecentDeliveriesAsync"/>.</summary>
     internal const string RecentDeliveriesSql = """
         SELECT a.Id, a.Ts, a.ChannelId, a.AuthorKind, a.AuthorId, a.OperationId,

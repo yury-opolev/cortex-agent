@@ -21,6 +21,9 @@ public interface IEventLog
     /// <summary>Every event of send operation <paramref name="operationId"/>, oldest first.</summary>
     Task<IReadOnlyList<EventRecord>> ListOperationAsync(string operationId, CancellationToken cancellationToken);
 
+    /// <summary>The first event that describes stored message row <paramref name="messageRowId"/>, or null.</summary>
+    Task<string?> FindMessageEventIdAsync(long messageRowId, CancellationToken cancellationToken);
+
     /// <summary>
     /// Sends attempted at or after <paramref name="since"/>, newest first, at most <paramref name="limit"/>,
     /// excluding ordinary replies of the main agent (<c>via=reply</c> by <c>main</c>), which are already in history.
