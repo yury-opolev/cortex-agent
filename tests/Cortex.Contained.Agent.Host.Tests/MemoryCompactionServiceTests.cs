@@ -337,12 +337,12 @@ public class MemoryCompactionServiceTests : IDisposable
 
         Received.InOrder(() =>
         {
-            _memoryService.UpdateAsync("m-1", null, null, null, Arg.Is<IReadOnlyList<string>?>(s => s != null && s.SequenceEqual(SurvivorSources)), Arg.Any<CancellationToken>());
+            _memoryService.AddSourcesAsync("m-1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(SurvivorSources)), MemorySources.MaxSources, Arg.Any<CancellationToken>());
             _memoryService.DeleteAsync("m-2", Arg.Any<CancellationToken>());
         });
     }
 
-    private static readonly string[] SurvivorSources = ["msg:1", "msg:2", "msg:3"];
+    private static readonly string[] SurvivorSources = ["msg:2", "msg:3"];
 
     [Fact]
     public async Task CompactionSweep_UsesModelFromProvider()

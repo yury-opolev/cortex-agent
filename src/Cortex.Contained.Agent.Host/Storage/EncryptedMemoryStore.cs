@@ -102,6 +102,14 @@ public sealed partial class EncryptedMemoryStore : IMemoryStore, IMemoryAtRest, 
         await (await this.EnsureOpenAsync(cancellationToken).ConfigureAwait(false)).SetSourcesAsync(memoryId, sources, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
+    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        await (await this.EnsureOpenAsync(cancellationToken).ConfigureAwait(false)).AddSourcesAsync(memoryId, sources, maxCount, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public async Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
+        await (await this.EnsureOpenAsync(cancellationToken).ConfigureAwait(false)).RemoveSourcesAsync(memoryId, sources, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<string>> FindMemoryIdsWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
         await (await this.EnsureOpenAsync(cancellationToken).ConfigureAwait(false)).FindMemoryIdsWithAnySourceAsync(sources, cancellationToken).ConfigureAwait(false);
 

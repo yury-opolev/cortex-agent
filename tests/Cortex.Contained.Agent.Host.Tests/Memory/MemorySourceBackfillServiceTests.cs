@@ -30,11 +30,11 @@ public sealed class MemorySourceBackfillServiceTests : IDisposable
             Sources = this.sources[call.Arg<string>()].ToList(),
             CreatedAt = Created,
         });
-        this.memories.UpdateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
+        this.memories.AddSourcesAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                this.sources[call.ArgAt<string>(0)] = [.. call.ArgAt<IReadOnlyList<string>>(4)];
-                return (MemoryResult?)null;
+                this.sources[call.ArgAt<string>(0)] = [.. MemorySources.Merge(this.sources[call.ArgAt<string>(0)], call.ArgAt<IReadOnlyCollection<string>>(1))];
+                return true;
             });
         this.sut = new MemorySourceBackfillService(this.times, this.memories, this.matcher, this.consolidation, TimeProvider.System, NullLogger<MemorySourceBackfillService>.Instance);
     }

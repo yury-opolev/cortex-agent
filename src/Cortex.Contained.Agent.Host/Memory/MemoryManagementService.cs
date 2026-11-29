@@ -164,23 +164,22 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
     public Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default) =>
         this.UpdateAsync(memoryId, content, title, tags, addSources: null, cancellationToken);
 
-    /// <summary>Update an existing memory and add <paramref name="addSources"/> to its sources.</summary>
+    /// <summary>Update an existing memory and add <paramref name="addSources"/> to its sources (atomic union).</summary>
     public async Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? addSources, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<string>? sources = null;
-        if (addSources is { Count: > 0 })
+        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, null, cancellationToken).ConfigureAwait(false);
+        if (result is null)
         {
-            var existing = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false);
-            if (existing is null)
-            {
-                return null;
-            }
-
-            sources = MemorySources.Merge(existing.Sources, addSources);
+            return null;
         }
 
-        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, sources, cancellationToken).ConfigureAwait(false);
-        return result is null ? null : ToMemoryItem(result);
+        if (addSources is { Count: > 0 })
+        {
+            await this.memoryService.AddSourcesAsync(memoryId, addSources, MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
+            result = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false) ?? result;
+        }
+
+        return ToMemoryItem(result);
     }
 
     /// <summary>Delete a memory by ID.</summary>

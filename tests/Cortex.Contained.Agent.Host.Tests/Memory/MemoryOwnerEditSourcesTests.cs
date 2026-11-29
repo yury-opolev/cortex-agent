@@ -44,7 +44,7 @@ public sealed class MemoryOwnerEditSourcesTests
     }
 
     [Fact]
-    public async Task ManagementUpdateAsync_AddSources_UnionsWithExisting()
+    public async Task ManagementUpdateAsync_AddSources_AtomicUnionAfterUpdate()
     {
         var memories = Substitute.For<IMemoryService>();
         memories.GetAsync("m1", Arg.Any<CancellationToken>()).Returns(new MemoryResult { MemoryId = "m1", Content = "x", Sources = ["msg:4"] });
@@ -54,11 +54,14 @@ public sealed class MemoryOwnerEditSourcesTests
 
         await management.UpdateAsync("m1", "y", null, null, ["owner-edit:2026-01-02"], CancellationToken.None);
 
-        await memories.Received(1).UpdateAsync(
-            "m1", "y", null, null, Arg.Is<IReadOnlyList<string>?>(s => s != null && s.SequenceEqual(Expected)), Arg.Any<CancellationToken>());
+        Received.InOrder(() =>
+        {
+            memories.UpdateAsync("m1", "y", null, null, null, Arg.Any<CancellationToken>());
+            memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(Expected)), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+        });
     }
 
-    private static readonly string[] Expected = ["msg:4", "owner-edit:2026-01-02"];
+    private static readonly string[] Expected = ["owner-edit:2026-01-02"];
 
     private static AgentHub Hub(IMemoryManagementService management)
     {

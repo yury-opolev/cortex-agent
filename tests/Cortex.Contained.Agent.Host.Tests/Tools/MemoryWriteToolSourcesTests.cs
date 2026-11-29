@@ -57,7 +57,7 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
     }
 
     [Fact]
-    public async Task MemoryUpdate_UserTurn_AddsTurnMessageToExistingSources()
+    public async Task MemoryUpdate_UserTurn_AddsTurnMessageAtomically()
     {
         using (TurnFrom(42))
         {
@@ -65,7 +65,11 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
                 .ExecuteAsync("""{"id":"m1","title":"Invented title"}""", Context, CancellationToken.None);
         }
 
-        await this.memories.Received(1).UpdateAsync("m1", null, "Invented title", null, Sources("msg:3", "msg:42"), Arg.Any<CancellationToken>());
+        Received.InOrder(() =>
+        {
+            this.memories.UpdateAsync("m1", null, "Invented title", null, null, Arg.Any<CancellationToken>());
+            this.memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "msg:42"), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+        });
     }
 
     [Fact]
@@ -75,6 +79,7 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
             .ExecuteAsync("""{"id":"m1","title":"Invented title"}""", Context, CancellationToken.None);
 
         await this.memories.Received(1).UpdateAsync("m1", null, "Invented title", null, null, Arg.Any<CancellationToken>());
+        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default);
     }
 
     private static IDisposable TurnFrom(long rowId) =>

@@ -157,7 +157,7 @@ public sealed partial class MemorySourceBackfillService
                 return false;
             }
 
-            await this.memoryService.UpdateAsync(candidate.MemoryId, null, null, null, [MemorySources.Inferred(match.MessageId)], cancellationToken).ConfigureAwait(false);
+            await this.memoryService.AddSourcesAsync(candidate.MemoryId, [MemorySources.Inferred(match.MessageId)], MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
             return true;
         }
         finally

@@ -288,39 +288,16 @@ public sealed partial class MemoryConsolidationService : IDisposable
     // ── Decision execution ───────────────────────────────────────────────
 
     /// <summary>
-    /// Adds <paramref name="added"/> to memory <paramref name="memoryId"/>'s sources (union, at most
-    /// <see cref="MemorySources.MaxSources"/>, oldest dropped). Does not touch content or <c>UpdatedAt</c>.
-    /// Returns true when the list changed.
+    /// Adds <paramref name="added"/> to memory <paramref name="memoryId"/>'s sources in one atomic store update
+    /// (union, at most <see cref="MemorySources.MaxSources"/>, oldest dropped), so concurrent writers never lose an
+    /// addition. Does not touch content or <c>UpdatedAt</c>. Returns false when there is nothing to add or the
+    /// memory does not exist.
     /// </summary>
     public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyList<string> added, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(added);
-        var merged = await this.UnionSourcesAsync(memoryId, added, cancellationToken).ConfigureAwait(false);
-        if (merged is null)
-        {
-            return false;
-        }
-
-        await this.memoryService.UpdateAsync(memoryId, null, null, null, merged, cancellationToken).ConfigureAwait(false);
-        return true;
-    }
-
-    /// <summary>The union of the memory's sources and <paramref name="added"/>, or null when it would not change.</summary>
-    private async Task<IReadOnlyList<string>?> UnionSourcesAsync(string memoryId, IReadOnlyList<string> added, CancellationToken cancellationToken)
-    {
-        if (added.Count == 0)
-        {
-            return null;
-        }
-
-        var existing = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false);
-        if (existing is null)
-        {
-            return null;
-        }
-
-        var merged = MemorySources.Merge(existing.Sources, added);
-        return merged.SequenceEqual(existing.Sources, StringComparer.Ordinal) ? null : merged;
+        return added.Count > 0
+            && await this.memoryService.AddSourcesAsync(memoryId, added, MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -385,9 +362,10 @@ public sealed partial class MemoryConsolidationService : IDisposable
                     var content = !string.IsNullOrWhiteSpace(decision.MergedContent)
                         ? decision.MergedContent
                         : fact.Content;
-                    var mergedSources = await this.UnionSourcesAsync(decision.MemoryId, fact.Sources, cancellationToken).ConfigureAwait(false);
+                    // Content first (keeps the existing sources), then the new sources as an atomic union.
                     await this.memoryService.UpdateAsync(
-                        decision.MemoryId, content, null, null, mergedSources, cancellationToken).ConfigureAwait(false);
+                        decision.MemoryId, content, null, null, null, cancellationToken).ConfigureAwait(false);
+                    await this.AddSourcesAsync(decision.MemoryId, fact.Sources, cancellationToken).ConfigureAwait(false);
                     this.LogMemoryUpdated(conversationId, decision.MemoryId, content.Length);
 
                     // Update the batch entry if it exists, so subsequent facts see the merged content
