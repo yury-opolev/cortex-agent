@@ -55,6 +55,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     private readonly Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources;
     private readonly Outbound.IDeliveryReportSink? deliveryReportSink;
     private readonly Outbound.Governance.NotifyControlService? notify;
+    private readonly Consolidation.ConsolidationControlService? consolidationControl;
     private readonly Cortex.Contained.Agent.Host.Mcp.McpToolStore mcpToolStore;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly AgentMetrics metrics;
@@ -101,10 +102,12 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         MemorySourceBackfillService? memorySourceBackfill = null,
         Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources = null,
         Outbound.IDeliveryReportSink? deliveryReportSink = null,
-        Outbound.Governance.NotifyControlService? notify = null)
+        Outbound.Governance.NotifyControlService? notify = null,
+        Consolidation.ConsolidationControlService? consolidationControl = null)
     {
         this.deliveryReportSink = deliveryReportSink;
         this.notify = notify;
+        this.consolidationControl = consolidationControl;
         this.memorySourceBackfill = memorySourceBackfill;
         this.messageSources = messageSources;
         this.runtime = runtime;
