@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Outbound;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Contracts.Messages;
 
 namespace Cortex.Contained.Agent.Host.Tools;
@@ -40,13 +41,15 @@ internal interface IProactiveMessageDispatcher
     /// <see cref="OutboundKind.Proactive"/> (send_message) or <see cref="OutboundKind.Greeting"/> (transfer);
     /// decides the idempotency key and policy.
     /// </param>
+    /// <param name="notify">Governance hints (urgency, expiry); null = none.</param>
     Task<ProactiveDispatchResult> DispatchAsync(
         string channelId,
         string text,
         ToolExecutionContext? context,
         CancellationToken cancellationToken,
         IReadOnlyList<MediaAttachment>? attachments = null,
-        OutboundKind kind = OutboundKind.Proactive);
+        OutboundKind kind = OutboundKind.Proactive,
+        NotifyHints? notify = null);
 }
 
 /// <summary>Outcome of an <see cref="IProactiveMessageDispatcher.DispatchAsync"/> call.</summary>
@@ -70,4 +73,10 @@ internal sealed record ProactiveDispatchResult
 
     /// <summary>The send may have arrived but the Bridge did not confirm it (outbox state <c>ambiguous</c>).</summary>
     public bool Unconfirmed { get; init; }
+
+    /// <summary>
+    /// Governance text to return to the model instead of "Message sent" (queued, muted, expired, or an urgent send
+    /// governed as normal). A queued/muted/expired send is still <see cref="Success"/>: the producer must not retry.
+    /// </summary>
+    public string? Note { get; init; }
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Hubs;
 using Cortex.Contained.Agent.Host.Outbound;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -46,7 +47,8 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
         ToolExecutionContext? context,
         CancellationToken cancellationToken,
         IReadOnlyList<Contracts.Messages.MediaAttachment>? attachments = null,
-        OutboundKind kind = OutboundKind.Proactive)
+        OutboundKind kind = OutboundKind.Proactive,
+        NotifyHints? notify = null)
     {
         if (string.IsNullOrWhiteSpace(channelId))
         {
@@ -78,8 +80,18 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
                 CorrelationId = context?.CorrelationId ?? Guid.NewGuid().ToString("N"),
                 Category = MessageCategory.Proactive,
                 DedupScope = OutboundContent.ScopeFor(run),
+                Urgent = notify?.Urgent ?? false,
+                UrgentReason = notify?.UrgentReason,
+                NotifyExpiresAfter = notify?.ExpiresInMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
             },
             cancellationToken).ConfigureAwait(false);
+
+        if (result.Governance is not null)
+        {
+            // Queued for a digest, muted or expired: nothing to retry and nothing to inject (the owner has not seen it).
+            this.LogDispatchGoverned(channelId, result.Governance);
+            return new ProactiveDispatchResult { Success = true, Note = result.GovernanceNote };
+        }
 
         if (result.ReachedOrUnconfirmed && !result.Replayed)
         {
@@ -97,7 +109,7 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
         {
             case OutboxState.Sent or OutboxState.Delivered:
                 this.LogDispatchSucceeded(channelId, result.ConversationId);
-                return new ProactiveDispatchResult { Success = true, ConversationId = result.ConversationId };
+                return new ProactiveDispatchResult { Success = true, ConversationId = result.ConversationId, Note = result.GovernanceNote };
             case OutboxState.Ambiguous:
                 this.LogDispatchFailed(channelId, "unconfirmed");
                 return new ProactiveDispatchResult
@@ -134,6 +146,9 @@ internal sealed partial class ProactiveMessageDispatcher : IProactiveMessageDisp
 
     [LoggerMessage(Level = LogLevel.Information, Message = "proactive_dispatch succeeded: channel={ChannelId} conversation={ConversationId}")]
     private partial void LogDispatchSucceeded(string channelId, string? conversationId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "proactive_dispatch governed: channel={ChannelId} outcome={Outcome}")]
+    private partial void LogDispatchGoverned(string channelId, string outcome);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "proactive_dispatch failed: channel={ChannelId} reason={Reason}")]
     private partial void LogDispatchFailed(string channelId, string reason);

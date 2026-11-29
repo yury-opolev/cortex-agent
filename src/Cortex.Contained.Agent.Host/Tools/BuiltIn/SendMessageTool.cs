@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Hubs;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Messages;
@@ -17,6 +18,10 @@ internal sealed class SendMessageTool : IAgentTool
 {
     /// <summary>Maximum image attachments per message — keeps the SignalR payload bounded.</summary>
     private const int MaxAttachments = 4;
+
+    private const string GovernanceNote =
+        " Proactive messages are governed: outside the owner's active hours or over the notification budget they are queued for one digest (the result says so; never resend)."
+        + " Set urgent only when the owner asked to be told at that time, or it is time-critical or about safety.";
 
     private readonly ActiveChannelStore activeChannelStore;
     private readonly IProactiveMessageDispatcher dispatcher;
@@ -48,6 +53,7 @@ internal sealed class SendMessageTool : IAgentTool
                            "Can also send images: pass 'attachments' (image file paths within your data sandbox). " +
                            $"Available channels: {channelList}. " +
                            "You must specify the target channel.";
+                desc += GovernanceNote;
 
                 // Only add the voice-vs-discord-voice disambiguation when both
                 // are offered — otherwise it pollutes the description with
@@ -66,7 +72,8 @@ internal sealed class SendMessageTool : IAgentTool
             return "Send a message to the user proactively (without waiting for user input). " +
                    "Use this to send reminders, notifications, scheduled updates, or to initiate a conversation. " +
                    "You must specify the target channel (webchat, discord, discord-dm, discord-guild, discord-voice, voice). " +
-                   "Note: 'discord-voice' is the Discord voice channel (spoken aloud), 'voice' is the local PC speaker.";
+                   "Note: 'discord-voice' is the Discord voice channel (spoken aloud), 'voice' is the local PC speaker." +
+                   GovernanceNote;
         }
     }
 
@@ -93,6 +100,20 @@ internal sealed class SendMessageTool : IAgentTool
                       "type": "array",
                       "items": { "type": "string" },
                       "description": "Optional image file paths within your data sandbox to send (e.g. \"chart.png\"). Up to 4 images; png/jpg/jpeg/gif/webp, max 8 MB each."
+                                          },
+                                          "urgent": {
+                                            "type": "boolean",
+                                            "description": "Only when the owner asked to be told at this time, or it is time-critical or about safety: bypasses quiet hours and the budget (limited per day). Requires urgentReason."
+                                          },
+                                          "urgentReason": {
+                                            "type": "string",
+                                            "enum": ["owner_requested_time", "time_critical", "safety"]
+                                          },
+                                          "expiresInMinutes": {
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 1440,
+                                            "description": "Drop the message if it cannot be delivered within this many minutes (a cue that is useless later)."
                     }
                   },
                   "required": ["channel"]
@@ -153,6 +174,26 @@ internal sealed class SendMessageTool : IAgentTool
                     $"Too many attachments ({attachmentPaths.Count}); at most {MaxAttachments} allowed per message.");
             }
 
+            var urgent = root.TryGetProperty("urgent", out var urgentElement) && urgentElement.ValueKind == JsonValueKind.True;
+            var urgentReason = root.TryGetProperty("urgentReason", out var reasonElement) && reasonElement.ValueKind == JsonValueKind.String
+                ? reasonElement.GetString()
+                : null;
+            if (urgent && !UrgentReasons.IsValid(urgentReason))
+            {
+                return AgentToolResult.Fail("urgentReason is required when urgent is true: owner_requested_time, time_critical or safety.");
+            }
+
+            int? expiresInMinutes = null;
+            if (root.TryGetProperty("expiresInMinutes", out var expiresElement) && expiresElement.ValueKind != JsonValueKind.Null)
+            {
+                if (expiresElement.ValueKind != JsonValueKind.Number || !expiresElement.TryGetInt32(out var minutes) || minutes < 1 || minutes > 1440)
+                {
+                    return AgentToolResult.Fail("expiresInMinutes must be an integer between 1 and 1440.");
+                }
+
+                expiresInMinutes = minutes;
+            }
+
             var activeChannels = this.activeChannelStore.Get();
 
             // Resolve the channel name to a canonical channel ID.
@@ -209,12 +250,14 @@ internal sealed class SendMessageTool : IAgentTool
             // Delegate to the shared dispatcher (handles BridgeClient + MessageStore +
             // deferred-injection bookkeeping). Channel-name resolution and active-channel
             // validation stay here because they're send_message-specific UX concerns.
-            var dispatchResult = await this.dispatcher.DispatchAsync(channelId, text, context, cancellationToken, attachments).ConfigureAwait(false);
+            var dispatchResult = await this.dispatcher.DispatchAsync(
+                channelId, text, context, cancellationToken, attachments,
+                notify: new NotifyHints(urgent, urgent ? urgentReason : null, expiresInMinutes)).ConfigureAwait(false);
 
             if (dispatchResult.Success)
             {
-                return AgentToolResult.Ok("Message sent successfully" +
-                              (dispatchResult.ConversationId is not null ? $" (conversation: {dispatchResult.ConversationId})" : string.Empty));
+                return AgentToolResult.Ok(dispatchResult.Note ?? ("Message sent successfully" +
+                              (dispatchResult.ConversationId is not null ? $" (conversation: {dispatchResult.ConversationId})" : string.Empty)));
             }
 
             return AgentToolResult.Fail(dispatchResult.Error ?? "Failed to send message.");
