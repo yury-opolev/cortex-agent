@@ -247,7 +247,7 @@ Embedding-based pre-check before storing. If similarity to any existing memory e
 
 ### Compaction (periodic background sweep)
 
-`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline. A duplicate's sources are unioned into the surviving memory before the duplicate is deleted.
+`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline. A duplicate's sources are unioned into the surviving memory before the duplicate is deleted. While nightly consolidation is enabled the sweep's own timer is skipped and the night job runs it in the owner zone (see [consolidation.md](consolidation.md)).
 
 ### Memory sources
 
@@ -284,6 +284,15 @@ Web UI -> PUT /api/memory/settings -> Bridge -> SignalR UpdateMemoryConfig
   -> AgentHub -> MemorySettingsStore -> IOptionsMonitor invalidation
   -> MemoryService reads new CurrentValue on next call
 ```
+
+### Nightly consolidation
+
+`NightlyConsolidationService` runs one resumable, budgeted job in the owner's night window (default 03:30–06:00, owner
+zone): existing hooks (memory compaction, run purge, proposal expiry) → memory hygiene (contradicted/expired memories
+deleted under code guards, recorded as content-free `memory_invalidated` with source refs) → digest refresh for idle
+conversations → review of the day → line-level self-notes/skill **proposals** that the owner approves in Bridge
+Settings (low-risk auto-apply is opt-in). It pauses whenever the owner is active. Config `Agent:Consolidation`,
+overrides `<state>/consolidation-settings.json`. See [consolidation.md](consolidation.md).
 
 ## Task scheduler
 

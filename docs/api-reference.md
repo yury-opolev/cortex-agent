@@ -62,6 +62,12 @@
 | POST | `/api/tenants/{tenantId}/notify/mutes` | Yes | `{ keyType: task\|producer\|topic, keyValue, duration?: today\|week\|forever }` → the rule; `400` on invalid input |
 | DELETE | `/api/tenants/{tenantId}/notify/mutes/{ruleId}` | Yes | Removes a rule (`mr_` + 32 hex); `404` when unknown |
 | POST | `/api/tenants/{tenantId}/notify/release` | Yes | Sends every queued notification now as one digest → `{ digested, expired, digestOutboxId }` |
+| GET | `/api/tenants/{tenantId}/proposals?state=pending\|recent` | Yes | Pending rule-change proposals (default) or the last 20 decisions `[{ id, target, risk, skill, edit, modal, fundamental, external, rationale, state, createdAt, decidedAt, decidedBy, stale, opCount, diff[{kind, oldLine, newLine, text}], evidence[{ref, kind, messageId, channelId, role, deleted}] }]`. `503` while the agent is disconnected |
+| POST | `/api/tenants/{tenantId}/proposals/{proposalId}/approve` | Yes | Applies a pending proposal (`rp_` + 32 hex) → `{ proposalId, outcome }`; `409` `stale`/`not_pending`, `404` `not_found`, `500` `write_failed` |
+| POST | `/api/tenants/{tenantId}/proposals/{proposalId}/reject` | Yes | Rejects (remembered 90 days) → `{ proposalId, outcome }`; same error codes |
+| GET | `/api/tenants/{tenantId}/consolidation/settings` | Yes | `{ enabled, startTime, windowEnd, autoApplyLowRisk, maxLlmCalls, timeZone, pendingProposals, lastRun{targetDate, status, startedAt, finishedAt} }` |
+| PUT | `/api/tenants/{tenantId}/consolidation/settings` | Yes | Patch (null members unchanged; `resetToDefaults`). Persisted in the agent's `consolidation-settings.json` → `{ applied, errors[], settings }`; `400` when invalid |
+| POST | `/api/tenants/{tenantId}/consolidation/run` | Yes | Starts a manual nightly run → `{ started }`; `409` `{ started: false, reason: disabled\|already_running }` |
 | GET | `/api/tenants/{tenantId}/storage/status` | Yes | `{ connected, agent: StorageEncryptionStatusDto, bridge: { keyPresent, keyUnavailable, keyFingerprint, recoveryKitExportedAt }, bridgeStores: [{ id, label, state, detail }] }` (`503` with `connected: false` and the Bridge view while disconnected). Never returns key material |
 | POST | `/api/tenants/{tenantId}/storage/encryption/preview` | Yes | Changes nothing. `{ preview: { alreadyEnabled, keyFingerprint, willEncrypt[], willErase[], notCovered[], requiredFreeBytes, availableFreeBytes, requiredTempBytes, availableTempBytes, blockers[], warnings[] }, bridge }` |
 | POST | `/api/tenants/{tenantId}/storage/encryption/enable` | Yes + password | Body `{ password, confirm: "ENCRYPT", eraseEvaluationArtifacts = true, acceptNoRecoveryKit = false }`. `403` wrong password; `400` without the confirmation or without an exported kit (unless accepted); `409` when the agent holds encrypted data the Bridge has no key for, or refuses the key. Pushes the key, then `202` with `{ accepted, alreadyEnabled, restartScheduled, errors[] }` (one-way; the agent restarts) |
@@ -220,6 +226,13 @@ same workflow (always `review`).
 `GetNotifyStatus()` → `NotifyStatusDto`, `ListMuteRules()` → `MuteRuleDto[]`, `AddMuteRule(MuteRuleCreateDto)` →
 `MuteRuleDto` (invalid input → `HubException`), `RemoveMuteRule(ruleId)` → `bool`, `ReleaseNotifyQueue()` →
 `NotifyReleaseResultDto`. An agent without governance services answers every method with a `HubException`.
+
+#### Nightly consolidation (`IConsolidationHub`)
+
+`ListRuleProposals(state?)` → `RuleProposalDto[]`, `DecideRuleProposal(proposalId, approve|reject)` →
+`RuleProposalDecisionResultDto`, `GetConsolidationSettings()` → `ConsolidationSettingsDto`,
+`SetConsolidationSettings(ConsolidationSettingsPatchDto)` → `ConsolidationSettingsUpdateResultDto`,
+`RunConsolidationNow()` → `ConsolidationRunNowResultDto`. Invalid input or an agent without the service → `HubException`.
 
 #### Storage (`IStorageHub`)
 

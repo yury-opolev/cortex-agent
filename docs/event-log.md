@@ -234,6 +234,21 @@ Reply drop rate = (`fallback_text` + `fallback_notice` + `reply_failed`) / direc
 `Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true, `nudge` true, `fallbackNotice`,
 `voiceFallbackNotice` ("Done."). With the rule disabled the runtime behaves as before.
 
+## Nightly consolidation
+
+Author `system`, run id `nightly:{runId}`; payloads are ids, counts and labels only.
+
+| Type | Payload |
+|---|---|
+| `consolidation_run` | `runId`, `targetDate`, `status` (`completed`, `partial`, `paused`, `skipped_busy`), `steps` (`{name: {status, llmCalls, counts}}`) — one per run, at the end or pause |
+| `memory_invalidated` | `memoryId`, `reason` (`contradicted`, `expired`, `superseded`), `supersededBy?`, `sources` (the deleted memory's refs), `evidenceRefs` (the survivor's refs) |
+| `rule_proposed` | `proposalId`, `target`, `opCount`, `risk`, `flags` (`skill`, `edit`, `modal`, `fundamental`, `external`) |
+| `rule_proposal_decided` | `proposalId`, `decision` (`applied`, `auto_applied`, `rejected`, `expired`, `stale`), `by` (`owner`, `auto`, `expiry`, `stale`) |
+| `rule_applied` | `proposalId`, `target`, `auto` |
+
+Digest rewrites reuse `digest_updated` with `source=rewrite`. `memory_invalidated` and `rule_applied` are themselves
+review signals on later nights. See [consolidation.md](consolidation.md).
+
 ## `event_get`
 
 `event_get { id: "ev_…", includeInternal? }` returns the event, the current text of the message it
