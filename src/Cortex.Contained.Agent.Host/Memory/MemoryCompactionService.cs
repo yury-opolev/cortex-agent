@@ -26,6 +26,8 @@ public sealed partial class MemoryCompactionService : BackgroundService
     private readonly MemoryCompactionOptions options;
     private readonly ILogger<MemoryCompactionService> logger;
     private readonly MemoryQuarantine? quarantine;
+    private readonly TimeZoneInfo zone;
+    private readonly Func<bool>? deferredToNightly;
 
     /// <summary>Task name used for maintenance store tracking.</summary>
     internal const string TaskName = "memory-compaction";
@@ -49,7 +51,9 @@ public sealed partial class MemoryCompactionService : BackgroundService
         MemorySettingsStore memorySettingsStore,
         IOptions<MemoryCompactionOptions> options,
         ILogger<MemoryCompactionService> logger,
-        MemoryQuarantine? quarantine = null)
+        MemoryQuarantine? quarantine = null,
+        TimeZoneInfo? zone = null,
+        Func<bool>? deferredToNightly = null)
     {
         this.management = management;
         this.memoryService = memoryService;
@@ -61,7 +65,12 @@ public sealed partial class MemoryCompactionService : BackgroundService
         this.options = options.Value;
         this.logger = logger;
         this.quarantine = quarantine;
+        this.zone = zone ?? TimeZoneInfo.Local;
+        this.deferredToNightly = deferredToNightly;
     }
+
+    /// <summary>True while the nightly consolidation owns compaction (its hooks step runs it).</summary>
+    private bool IsDeferred => this.deferredToNightly?.Invoke() == true;
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -79,7 +88,7 @@ public sealed partial class MemoryCompactionService : BackgroundService
         await RunCatchUpAsync(stoppingToken).ConfigureAwait(false);
 
         var initialDelay = this.options.PreferredTimeOfDay is not null
-            ? NightlyTaskScheduler.CalculateDelayToNextTime(this.options.PreferredTimeOfDay, DateTimeOffset.Now)
+            ? NightlyTaskScheduler.CalculateDelayToNextTime(this.options.PreferredTimeOfDay, DateTimeOffset.UtcNow, this.zone)
             : FallbackInitialDelay;
         this.LogCompactionNextRun(initialDelay);
         await Task.Delay(initialDelay, stoppingToken).ConfigureAwait(false);
@@ -88,10 +97,17 @@ public sealed partial class MemoryCompactionService : BackgroundService
         {
             try
             {
-                await WaitForExtractionIdleAsync(stoppingToken).ConfigureAwait(false);
+                if (this.IsDeferred)
+                {
+                    this.LogCompactionDeferred();
+                }
+                else
+                {
+                    await WaitForExtractionIdleAsync(stoppingToken).ConfigureAwait(false);
 
-                var today = DateOnly.FromDateTime(DateTime.Now);
-                await RunTrackedCompactionAsync(today, stoppingToken).ConfigureAwait(false);
+                    var today = NightlyTaskScheduler.OwnerToday(DateTimeOffset.UtcNow, this.zone);
+                    await RunTrackedCompactionAsync(today, stoppingToken).ConfigureAwait(false);
+                }
             }
 #pragma warning disable CA1031 // Compaction loop must not crash
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -106,7 +122,7 @@ public sealed partial class MemoryCompactionService : BackgroundService
 
             // Wait for next run
             var nextDelay = this.options.PreferredTimeOfDay is not null
-                ? NightlyTaskScheduler.CalculateDelayToNextTime(this.options.PreferredTimeOfDay, DateTimeOffset.Now)
+                ? NightlyTaskScheduler.CalculateDelayToNextTime(this.options.PreferredTimeOfDay, DateTimeOffset.UtcNow, this.zone)
                 : interval;
             this.LogCompactionNextRun(nextDelay);
             await Task.Delay(nextDelay, stoppingToken).ConfigureAwait(false);
@@ -122,8 +138,14 @@ public sealed partial class MemoryCompactionService : BackgroundService
     /// </summary>
     private async Task RunCatchUpAsync(CancellationToken stoppingToken)
     {
+        if (this.IsDeferred)
+        {
+            this.LogCompactionDeferred();
+            return;
+        }
+
         var lastCompleted = this.maintenanceStore.GetLastCompletedDate(TaskName);
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = NightlyTaskScheduler.OwnerToday(DateTimeOffset.UtcNow, this.zone);
         var missedDates = NightlyTaskScheduler.GetMissedDates(lastCompleted, today);
 
         if (missedDates.Count == 0)
@@ -156,20 +178,31 @@ public sealed partial class MemoryCompactionService : BackgroundService
     /// <summary>
     /// Runs compaction and records the run in the maintenance store.
     /// </summary>
-    private async Task RunTrackedCompactionAsync(DateOnly targetDate, CancellationToken cancellationToken)
+    private async Task<(int Checked, int Merged)> RunTrackedCompactionAsync(DateOnly targetDate, CancellationToken cancellationToken)
     {
         var runId = this.maintenanceStore.RecordRunStart(TaskName, targetDate);
 
         try
         {
-            await RunCompactionAsync(cancellationToken).ConfigureAwait(false);
+            var result = await RunCompactionAsync(cancellationToken).ConfigureAwait(false);
             this.maintenanceStore.RecordRunSuccess(runId, TaskName, targetDate);
+            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             this.maintenanceStore.RecordRunFailure(runId, ex.Message);
             throw;
         }
+    }
+
+    /// <summary>
+    /// The nightly consolidation hook: waits for extraction to be idle, runs one sweep and records it as the
+    /// <see cref="TaskName"/> run of <paramref name="targetDate"/> (so catch-up logic and history stay unchanged).
+    /// </summary>
+    public async Task<(int Checked, int Merged)> RunTrackedAsync(DateOnly targetDate, CancellationToken cancellationToken)
+    {
+        await WaitForExtractionIdleAsync(cancellationToken).ConfigureAwait(false);
+        return await RunTrackedCompactionAsync(targetDate, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -333,6 +366,9 @@ public sealed partial class MemoryCompactionService : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Memory compaction service started (interval={Interval}, preferredTime={PreferredTime})")]
     private partial void LogCompactionServiceStarted(TimeSpan interval, string preferredTime);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Memory compaction skipped: the nightly consolidation runs it")]
+    private partial void LogCompactionDeferred();
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Memory compaction service disabled via configuration")]
     private partial void LogCompactionDisabled();

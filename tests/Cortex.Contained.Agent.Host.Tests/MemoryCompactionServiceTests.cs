@@ -454,4 +454,22 @@ public class MemoryCompactionServiceTests : IDisposable
         await _memoryService.DidNotReceive().FindSimilarAsync(
             "Content A duplicate", Arg.Any<int>(), 0.7f, Arg.Any<CancellationToken>());
     }
+
+    // ── Tracked on-demand run (nightly consolidation hook) ─────────────
+
+    [Fact]
+    public async Task RunTrackedAsync_RecordsTheRunForTheTargetDate()
+    {
+        SetupDefaultMocks();
+        _management.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryListResult { Items = [], TotalCount = 0 });
+        var service = CreateService();
+        var target = new DateOnly(2026, 11, 28);
+
+        var (checkedCount, merged) = await service.RunTrackedAsync(target, CancellationToken.None);
+
+        Assert.Equal(0, checkedCount);
+        Assert.Equal(0, merged);
+        Assert.Equal(target, _maintenanceStore.GetLastCompletedDate(MemoryCompactionService.TaskName));
+    }
 }
