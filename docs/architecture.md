@@ -215,7 +215,29 @@ Embedding-based pre-check before storing. If similarity to any existing memory e
 
 ### Compaction (periodic background sweep)
 
-`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline.
+`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline. A duplicate's sources are unioned into the surviving memory before the duplicate is deleted.
+
+### Memory sources
+
+Every memory carries `sources`: an ordered list (at most 20, oldest dropped first) of references to where it came from. memory-mcp stores them as opaque strings (a `Sources` JSON column on the chunk rows, like `Tags`, added on open); `MemorySources` gives them meaning:
+
+| Reference | Meaning | Written by |
+|---|---|---|
+| `msg:<rowId>` | a message in `messages.db` (open with `history_read aroundMessageId` or `event_get`) | extraction, `memory_ingest`/`memory_update` |
+| `ev_<id>` | a tool result in the event log | (reserved) |
+| `owner-edit:<yyyy-mm-dd>` | created or edited by the owner in the Bridge (UTC date) | `CreateMemory`/`UpdateMemory` |
+| `inferred:msg:<rowId>` | likely source found by the one-time backfill (not recorded) | Recall page backfill |
+
+An empty list means *unknown*. References carry ids only, never text; logs carry counts only.
+
+- **Extraction:** each `ExtractionEntry` carries `SourceRef` (the user message's row id from the inbound save, the reply's from `TurnResponseDelivery` via `AgentSession.LastAssistantRecordId`). The extraction prompt labels messages `[m1]`, `[m2]`, … and each fact returns `sources: ["m1", …]`, mapped back to `msg:` references; unknown or missing labels fall back to the batch's stored user messages.
+- **Consolidation:** ADD stores the fact's sources; UPDATE unions them with the memory's; DELETE+ADD gives the new memory only the new sources; NOOP adds them to the memory that already covers the fact. A sources-only change does not touch content or `UpdatedAt`.
+- **Tools:** `memory_ingest`/`memory_update` record the current turn's user message (`RunProvenance.UserMessageRowId`, scoped right after the inbound save). Scheduled tasks, timers and subagents have none.
+- **Rendering:** `memory_search` and `memory_get` show one `Source:` line per memory, resolved from `messages.db` (role, channel, date; assistant rows read as `you`): `Source: user, discord-dm, 2026-06-28 (msg:18233)`, `Source: inferred — user, …`, `Source: owner edit, 2026-11-28`, `Source: unknown`; at most two references plus `+N more`; a deleted row renders as `msg:<id> (deleted)`. A failing lookup never fails the search.
+- **Prompt rule:** the system prompt ends with *Truthfulness about remembered facts*: open a memory's source before doubting or retracting it; if the source is unknown, say you are not sure instead of apologising.
+- **Bridge:** the Memory page lists each memory's sources (date, channel, who) and links message sources to the channel History page (`?offset=&highlight=<rowId>`).
+- **Backfill:** the Recall page's **Find memory sources** (`POST /api/tenants/{id}/memories/source-backfill`) runs `MemorySourceBackfillService` once: for each memory without sources, a hybrid history search (reranked when on) for its title and content among messages before `CreatedAt` + 24 h; a top hit whose best dense similarity is ≥ 0.6 becomes `inferred:msg:<rowId>`. Keyword-only results never match. Idempotent.
+- **Purge:** see [history-locator.md](history-locator.md#memory-quarantine-d10) — recorded sources decide dependent memories.
 
 ### Image aging
 

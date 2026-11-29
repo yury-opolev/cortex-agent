@@ -38,6 +38,7 @@
 | DELETE | `/api/tenants/{tenantId}/channels/{channelId}/history` | Yes | Same for one channel (previously `204`; now returns the same body; same `dependentMemories` query) |
 | PUT | `/api/tenants/{tenantId}/history/recall-tools` | Yes | Body `{ enabled }`: show/hide `history_search` / recall-mode `history_read` at runtime (no effect unless `History:Enabled`) |
 | POST | `/api/tenants/{tenantId}/history/event-backfill` | Yes | Run the explicit event backfill (maintenance window). Returns `{ scanned, inserted, elapsedMs }`. Driven by `scripts/Invoke-HistoryBackfill.ps1` and the Recall page |
+| POST | `/api/tenants/{tenantId}/memories/source-backfill` | Yes | One-time memory source backfill: memories without sources get the history message they most likely came from as `inferred:msg:<id>`. Idempotent. Returns `{ scanned, matched, elapsedMs }`. Driven by the Recall page |
 | GET | `/api/tenants/{tenantId}/memories/quarantine` | Yes | Memories quarantined after a history deletion (D10), awaiting review |
 | POST | `/api/tenants/{tenantId}/memories/{memoryId}/keep` | Yes | Keep a quarantined memory (visible to the agent again) |
 | GET | `/api/tenants/{tenantId}/recall/settings` | Yes | Effective recall settings of the tenant's agent: `{ historyEnabled, historySearchMode, historyDenseEnabled, memorySearchMode, rerankHistoryTopN, rerankHistoryMaxDocChars, rerankMemoryTopN, rerankMemoryMaxDocChars, rerankTimeoutMs, overridden[] }`. `503` while the agent is disconnected |
@@ -172,10 +173,10 @@ Update memory settings at runtime. Takes effect immediately (no restart).
 
 | Method | Description |
 |--------|-------------|
-| `ListMemories(offset, limit)` | Paginated memory listing |
-| `GetMemory(memoryId)` | Get a specific memory |
-| `CreateMemory(request)` | Create a memory (title, content, tags) |
-| `UpdateMemory(request)` | Update a memory |
+| `ListMemories(offset, limit)` | Paginated memory listing; each `MemoryItem` has `sources[]` (`MemorySourceDto`: `ref`, `kind` = message/inferred/owner-edit/event/unknown, `messageId`, `role`, `channelId`, `timestamp`, `date`, `deleted`, `newerInChannel`; metadata only, never message text) |
+| `GetMemory(memoryId)` | Get a specific memory (with resolved `sources[]`) |
+| `CreateMemory(request)` | Create a memory (title, content, tags); records `owner-edit:<date>` as its source |
+| `UpdateMemory(request)` | Update a memory; adds `owner-edit:<date>` to its sources |
 | `DeleteMemory(memoryId)` | Delete a memory |
 | `SearchMemories(request)` | Semantic search (query, limit, minScore, tags) |
 | `ListQuarantinedMemories()` | Memories hidden by the D10 quarantine, awaiting review |
@@ -234,6 +235,12 @@ Show or hide the history recall tools at runtime; returns the effective state.
 #### `BackfillHistoryEvents()` -> `EventBackfillResultDto`
 
 `legacy_import` events for messages stored before the event log; idempotent.
+
+#### `BackfillMemorySources()` -> `MemorySourceBackfillResultDto`
+
+One-time memory source backfill (`{ scanned, matched, elapsedMs }`): for each memory without sources, a
+hybrid history search for its title and content before `CreatedAt` + 24 h; a confident top hit becomes
+`inferred:msg:<rowId>`. Idempotent; a second concurrent run is a `HubException`.
 
 #### `ProvideStorageKey(StorageKeyGrant)` -> `bool`
 
