@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent.Context;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Llm;
@@ -10,7 +11,9 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <summary>
 /// Assembles the per-call LLM message list for the main agent in cache-friendly order:
 /// <c>[0]</c> the static system prompt (personality, self-notes, skills, channel, voice, coding relay,
-/// static notes), then the conversation history (prepared and stamped copies), then — when a
+/// static notes), <c>[1]</c> the conversation digest when one exists (<see cref="DigestRenderer"/>; read by
+/// primary key on every build, with no cache, so a purge or reset is seen at once), then the conversation
+/// history (prepared and stamped copies), then — when a
 /// <see cref="StateSnapshotBuilder"/> is wired and enabled — the per-call state tail
 /// (<see cref="StateTailRenderer"/>), the only part that changes on every call.
 /// <para>
@@ -30,6 +33,7 @@ internal sealed partial class PromptAssembler
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
     private readonly StateSnapshotBuilder? stateSnapshots;
+    private readonly IConversationDigestStore? digests;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -51,8 +55,10 @@ internal sealed partial class PromptAssembler
         SystemPromptStore? systemPromptStore = null,
         History.HistoryToolsSwitch? historyTools = null,
         OwnerClock? ownerClock = null,
-        StateSnapshotBuilder? stateSnapshots = null)
+        StateSnapshotBuilder? stateSnapshots = null,
+        IConversationDigestStore? digests = null)
     {
+        this.digests = digests;
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
         this.stateSnapshots = stateSnapshots;
@@ -161,10 +167,18 @@ internal sealed partial class PromptAssembler
             stateTail = StateTailRenderer.Render(snapshot, clock);
         }
 
+        LlmMessage? digestMessage = null;
+        if (this.digests is not null
+            && await this.digests.GetDigestAsync(session.ConversationId, ct).ConfigureAwait(false) is { } digest)
+        {
+            digestMessage = DigestRenderer.Render(digest, (this.ownerClock ?? UtcClock).Zone);
+        }
+
         // Prune old tool results, strip media, and trim to fit within context window
         var contextWindow = this.modelProvider.ContextWindow > 0 ? this.modelProvider.ContextWindow : FallbackContextWindow;
         var reserveForResponse = TokenLimits.ResolveMaxOutput(this.modelProvider);
-        var reservedForInserts = stateTail is null ? 0 : TokenEstimator.EstimateTokens(stateTail);
+        var reservedForInserts = (stateTail is null ? 0 : TokenEstimator.EstimateTokens(stateTail))
+            + (digestMessage is null ? 0 : TokenEstimator.EstimateTokens(digestMessage));
         var historyCount = messages.Count - 1; // Exclude the system message we just added
         var estimatedTokens = TokenEstimator.EstimateTokens(messages);
         var prepared = await ContextManager.PrepareMessagesAsync(
@@ -181,6 +195,12 @@ internal sealed partial class PromptAssembler
         this.ownerClock?.StampUserMessages(prepared);
 
         this.LogBuildPrompt(session.ConversationId, historyCount, estimatedTokens, prepared.Count - 1, preparedTokens, contextWindow, reserveForResponse);
+
+        // Never trimmed (its tokens are reserved above); bytes change only when the digest version does.
+        if (digestMessage is not null)
+        {
+            prepared.Insert(prepared.Count > 0 && prepared[0].Role == "system" ? 1 : 0, digestMessage);
+        }
 
         if (stateTail is not null)
         {
