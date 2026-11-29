@@ -406,8 +406,11 @@ public static class FrozenCorpusBuilder
                 scanner.Scan(name + "/dataset.jsonl", line);
             }
 
-            scanner.Scan(name + "/analysis-plan.md", File.ReadAllText(Path.Combine(workspace, "analysis-plan.md")));
-            scanner.Scan(name + "/ablation.json", File.ReadAllText(Path.Combine(workspace, "ablation.json")));
+            // Copied unsanitised and written by the program (seeds such as 20261121 look like phone numbers): terms only.
+            foreach (var file in PlanFiles)
+            {
+                scanner.Scan(name + "/" + file, File.ReadAllText(Path.Combine(workspace, file)), termsOnly: true);
+            }
         }
     }
 
