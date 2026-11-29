@@ -4,8 +4,20 @@ using MemoryMcp.Core.Retrieval;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 
-/// <summary>A residual personal value in sanitised output: where and what kind, never the text.</summary>
-public sealed record LeakageFinding(string Location, string Kind, int Count);
+/// <summary>
+/// A residual personal value in sanitised output: where and what kind, never the text. <see cref="Shapes"/> holds up to
+/// five examples of what was matched with every letter written <c>a</c> and every digit <c>d</c> (see <see cref="LeakageScanner"/>).
+/// </summary>
+public sealed record LeakageFinding(string Location, string Kind, int Count)
+{
+    /// <summary>Up to five distinct shapes: the match in ⟦ ⟧ with 6 characters of context each side, letters → a, digits → d.</summary>
+    public IReadOnlyList<string> Shapes { get; init; } = [];
+
+    /// <summary>One report line: <c>messages.Content phone ×2 (shapes: «aaaa ⟦dd dd dd dd⟧ aaa»)</c>.</summary>
+    public string Describe() =>
+        $"{this.Location} {this.Kind} ×{this.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+        + (this.Shapes.Count == 0 ? string.Empty : " (shapes: " + string.Join(' ', this.Shapes.Select(s => "«" + s + "»")) + ")");
+}
 
 /// <summary>
 /// The fail-closed residual-leakage check of a sanitised corpus. Every sanitised text (messages, channel and user
@@ -13,14 +25,17 @@ public sealed record LeakageFinding(string Location, string Kind, int Count);
 /// scanned for: owner dictionary terms on the folded text (no case, no diacritics, so spelling variants the
 /// sanitiser missed are caught; same word and inflection rules as the sanitiser, <c>_</c> and digits are boundaries); the personal-identifier patterns of <see cref="SensitiveDataRedactor"/>; digit
 /// runs of 9 or more; <c>@handles</c>; URL hosts that are neither public nor pseudonyms. Produced pseudonyms are
-/// exempt. A single finding fails the freeze: the version is deleted, the report lists locations and kinds only.
+/// exempt (the non-dictionary rules are <see cref="ResidualRules"/>, which the sanitiser applies to its own output). A single
+/// finding fails the freeze: the version is deleted, the report lists locations, kinds and value shapes (no letter, no digit).
 /// </summary>
 public sealed partial class LeakageScanner
 {
     private readonly HashSet<string> pseudonyms;
     private readonly IReadOnlySet<string> publicHosts;
     private readonly Regex? terms;
-    private readonly Dictionary<(string Location, string Kind), int> findings = [];
+    private const int MaxShapes = 5;
+
+    private readonly Dictionary<(string Location, string Kind), Entry> findings = [];
     private readonly bool termsOnly;
 
     /// <param name="lexicon">The owner dictionary.</param>
@@ -43,9 +58,9 @@ public sealed partial class LeakageScanner
     /// <summary>True while nothing was found.</summary>
     public bool Passed => this.findings.Count == 0;
 
-    /// <summary>Findings by location and kind (counts only).</summary>
+    /// <summary>Findings by location and kind (counts and value shapes).</summary>
     public IReadOnlyList<LeakageFinding> Findings =>
-        this.findings.Select(f => new LeakageFinding(f.Key.Location, f.Key.Kind, f.Value)).OrderBy(f => f.Location, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
+        this.findings.Select(f => new LeakageFinding(f.Key.Location, f.Key.Kind, f.Value.Count) { Shapes = f.Value.Shapes.ToList() }).OrderBy(f => f.Location, StringComparer.Ordinal).ThenBy(f => f.Kind, StringComparer.Ordinal).ToList();
 
     /// <summary>Scans one sanitised text found at <paramref name="location"/> (e.g. <c>messages.Content</c>).</summary>
     public void Scan(string location, string? text)
@@ -61,7 +76,13 @@ public sealed partial class LeakageScanner
         if (this.terms is not null)
         {
             var foldedText = TextFolder.Fold(normalized);
-            this.Add(location, "dictionary-term", this.terms.Matches(foldedText).Count(m => !InsidePseudonymToken(foldedText, m)));
+            foreach (Match term in this.terms.Matches(foldedText))
+            {
+                if (!InsidePseudonymToken(foldedText, term))
+                {
+                    this.Add(location, "dictionary-term", foldedText, term.Index, term.Length);
+                }
+            }
         }
 
         if (this.termsOnly)
@@ -69,38 +90,9 @@ public sealed partial class LeakageScanner
             return;
         }
 
-        foreach (var match in SensitiveDataRedactor.FindPersonalIdentifiers(normalized))
+        foreach (var residual in ResidualRules.Find(normalized, this.pseudonyms.Contains, this.publicHosts))
         {
-            var value = normalized.Substring(match.Index, match.Length);
-            if (!this.IsPseudonym(value) && !this.InsidePseudonym(normalized, match.Index, match.Length))
-            {
-                this.Add(location, match.Kind);
-            }
-        }
-
-        foreach (Match number in LongNumberPattern().Matches(normalized))
-        {
-            if (!this.pseudonyms.Contains(number.Value))
-            {
-                this.Add(location, "number");
-            }
-        }
-
-        foreach (Match handle in HandlePattern().Matches(normalized))
-        {
-            if (!this.pseudonyms.Contains(handle.Groups["name"].Value))
-            {
-                this.Add(location, "handle");
-            }
-        }
-
-        foreach (Match host in HostPattern().Matches(normalized))
-        {
-            var name = host.Groups["host"].Value.ToLowerInvariant();
-            if (!this.publicHosts.Contains(name) && !this.pseudonyms.Contains(name))
-            {
-                this.Add(location, "url-host");
-            }
+            this.Add(location, residual.Kind, normalized, residual.Index, residual.Length);
         }
     }
 
@@ -122,41 +114,29 @@ public sealed partial class LeakageScanner
         return PseudonymMap.IsPseudonymToken(text.AsSpan(start, end - start));
     }
 
-    private bool IsPseudonym(string value) => this.pseudonyms.Contains(value);
-
-    // A pattern can match inside a pseudonym (e.g. the e-mail pattern inside mail…@example.invalid is the pseudonym itself).
-    private bool InsidePseudonym(string text, int index, int length)
+    private void Add(string location, string kind, string text, int index, int length)
     {
-        var start = index;
-        while (start > 0 && !char.IsWhiteSpace(text[start - 1]))
+        if (!this.findings.TryGetValue((location, kind), out var entry))
         {
-            start--;
+            entry = new Entry();
+            this.findings[(location, kind)] = entry;
         }
 
-        var end = index + length;
-        while (end < text.Length && !char.IsWhiteSpace(text[end]))
+        entry.Count++;
+        if (entry.Shapes.Count < MaxShapes)
         {
-            end++;
-        }
-
-        var word = text[start..end].Trim('<', '>', '(', ')', '[', ']', ',', ';', '.', '"', '\'', ':');
-        return this.pseudonyms.Contains(word);
-    }
-
-    private void Add(string location, string kind, int count = 1)
-    {
-        if (count > 0)
-        {
-            this.findings[(location, kind)] = this.findings.GetValueOrDefault((location, kind)) + count;
+            var shape = ResidualRules.Shape(text, index, length);
+            if (!entry.Shapes.Contains(shape))
+            {
+                entry.Shapes.Add(shape);
+            }
         }
     }
 
-    [GeneratedRegex(@"(?<![\p{L}\p{N}])\d{9,}(?![\p{L}\p{N}])", RegexOptions.CultureInvariant)]
-    private static partial Regex LongNumberPattern();
+    private sealed class Entry
+    {
+        public int Count { get; set; }
 
-    [GeneratedRegex(@"(?<![\p{L}\p{N}_@.])@(?<name>(?=[A-Za-z0-9_.]*[A-Za-z_])[A-Za-z0-9_.]{2,32})(?![\p{L}\p{N}_])", RegexOptions.CultureInvariant)]
-    private static partial Regex HandlePattern();
-
-    [GeneratedRegex(@"https?://(?<host>[A-Za-z0-9.\-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex HostPattern();
+        public List<string> Shapes { get; } = [];
+    }
 }

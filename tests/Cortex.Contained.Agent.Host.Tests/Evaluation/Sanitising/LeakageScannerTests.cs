@@ -43,7 +43,66 @@ public sealed class LeakageScannerTests
 
         Assert.False(scanner.Passed);
         var finding = Assert.Single(scanner.Findings);
-        Assert.Equal(new LeakageFinding("history.dataset.text", kind, 1), finding);
+        Assert.Equal(("history.dataset.text", kind, 1), (finding.Location, finding.Kind, finding.Count));
+    }
+
+    [Fact]
+    public void Scan_Finding_RecordsTheShapeWithoutDigitsOrLetters()
+    {
+        var scanner = new LeakageScanner(Lexicon, []);
+
+        scanner.Scan("messages.Content", "please call 12 34 56 78 now");
+
+        var finding = Assert.Single(scanner.Findings);
+        Assert.Equal([" aaaa ⟦dd dd dd dd⟧ aaa"], finding.Shapes);
+        Assert.Contains("(shapes: « aaaa ⟦dd dd dd dd⟧ aaa»)", finding.Describe(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scan_ManyFindings_AtMostFiveShapesWithoutDigitsOrLetters()
+    {
+        var scanner = new LeakageScanner(Lexicon, []);
+        var random = new Random(7);
+        for (var i = 0; i < 50; i++)
+        {
+            scanner.Scan("messages.Content", $"Øre{i} ✓ \"{random.Next(10_000_000, 99_999_999)}\" Ωx ⟨{new string('9', 9 + (i % 40))}⟩ @nick{i} Krollvik ﬁ");
+        }
+
+        Assert.NotEmpty(scanner.Findings);
+        foreach (var finding in scanner.Findings)
+        {
+            Assert.InRange(finding.Shapes.Count, 1, 5);
+            Assert.All(finding.Shapes, s => Assert.DoesNotContain(s, c => char.IsNumber(c) || (char.IsLetter(c) && c is not ('a' or 'd'))));
+            Assert.All(finding.Shapes, s => Assert.True(s.Length <= 6 + 1 + 40 + 1 + 1 + 6, s));
+        }
+    }
+
+    [Fact]
+    public void Scan_SanitisedToolCallsWithAQuotedDateInTheArguments_Passes()
+    {
+        // The default JSON encoder writes the quote as \u0022: "\u00222026-05-04" once looked like the phone 00222026.
+        var sanitiser = new TextSanitiser(Lexicon, new PseudonymMap(Secret));
+        var entries = new[]
+        {
+            new Cortex.Contained.Agent.Host.Storage.ToolCallSummaryEntry("history_search", sanitiser.Sanitise("""{"from":"2026-05-04","to":"20…"""), true, "before"),
+            new Cortex.Contained.Agent.Host.Storage.ToolCallSummaryEntry("send", sanitiser.Sanitise("""{"text":"+12345678 и 10 30 'ок'"}"""), true, "after"),
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(entries, System.Text.Json.JsonSerializerOptions.Web);
+        var scanner = new LeakageScanner(Lexicon, sanitiser.Pseudonyms);
+
+        scanner.Scan("messages.ToolCalls", json);
+
+        Assert.True(scanner.Passed, string.Join("; ", scanner.Findings.Select(f => f.Describe())));
+    }
+
+    [Fact]
+    public void Scan_EscapedDigitsInAJsonString_Found()
+    {
+        var scanner = new LeakageScanner(Lexicon, []);
+
+        scanner.Scan("memories.jsonl", """{"content":"ring \u0031\u0032\u0033\u0034\u0035\u0036\u0037\u0038"}""");
+
+        Assert.Equal("phone", Assert.Single(scanner.Findings).Kind);
     }
 
     private static readonly SanitiserLexicon InflectionLexicon = SanitiserLexicon.Parse(

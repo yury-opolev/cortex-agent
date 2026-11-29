@@ -36,14 +36,14 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
     }
 
     /// <summary>An encrypted live install with a registered history workspace and a sealed dictionary.</summary>
-    internal static async Task<FreezeSources> SeedAsync(string state, StorageKeyRing keys, EvalProtection protection, string extraText = "")
+    internal static async Task<FreezeSources> SeedAsync(string state, StorageKeyRing keys, EvalProtection protection, string extraText = "", string? toolCalls = null)
     {
         Directory.CreateDirectory(state);
         var messagesDb = Path.Combine(state, "messages.db");
         long train, invoice;
         await using (var store = new MessageStore(messagesDb, NullLogger<MessageStore>.Instance, new MessageStoreEncryption(keys, TimeSpan.FromSeconds(5))))
         {
-            train = await store.SaveMessageAsync("user-123456789012345678", "discord-dm-123456789012345678", "user", "Alvenia booked the railway journey to Krøllvik, mail a.person@example.com " + extraText, T0);
+            train = await store.SaveMessageAsync("user-123456789012345678", "discord-dm-123456789012345678", "user", "Alvenia booked the railway journey to Krøllvik, mail a.person@example.com " + extraText, T0, toolCalls: toolCalls);
             invoice = await store.SaveMessageAsync("user-123456789012345678", "discord-dm-123456789012345678", "user", "invoice INV2041 is paid", T0.AddHours(5));
         }
 
@@ -113,8 +113,23 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
         var result = await FrozenCorpusBuilder.FreezeAsync(sources, this.Store, this.protection, TimeProvider.System, CancellationToken.None);
 
         Assert.Null(result.Manifest);
-        Assert.Equal(new Cortex.Contained.Agent.Host.Evaluation.Sanitising.LeakageFinding("messages.Content", "dictionary-term", 1), Assert.Single(result.Findings));
+        var finding = Assert.Single(result.Findings);
+        Assert.Equal(("messages.Content", "dictionary-term", 1), (finding.Location, finding.Kind, finding.Count));
         Assert.Empty(Directory.EnumerateDirectories(this.Store.Root));
+    }
+
+    [Fact]
+    public async Task FreezeAsync_ToolCallArgumentsWithAQuotedDate_Passes()
+    {
+        // Re-serialised with the default encoder the quote becomes \u0022: "\u00222026-05-04" once read as the phone 00222026.
+        var toolCalls = System.Text.Json.JsonSerializer.Serialize(
+            new[] { new ToolCallSummaryEntry("history_search", """{"from":"2026-05-04","q":"Alvenia…""", true, "before") },
+            System.Text.Json.JsonSerializerOptions.Web);
+        var sources = await SeedAsync(this.State, this.keys, this.protection, toolCalls: toolCalls);
+
+        var result = await FrozenCorpusBuilder.FreezeAsync(sources, this.Store, this.protection, TimeProvider.System, CancellationToken.None);
+
+        Assert.True(result.Manifest is not null, string.Join("; ", result.Findings.Select(f => f.Describe())));
     }
 
     [Fact]
