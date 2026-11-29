@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
@@ -18,6 +19,9 @@ public sealed record EventRecallResult
 
     /// <summary>The causing event and the linked evidence, as far as they still exist.</summary>
     public IReadOnlyList<EventRecord> Linked { get; init; } = [];
+
+    /// <summary>The current text of the message a labelled delivery sent (resolves its grounding spans), or null.</summary>
+    public string? DeliveredText { get; init; }
 
     /// <summary>Why nothing is returned.</summary>
     public string? Error { get; init; }
@@ -90,12 +94,25 @@ public sealed class EventRecallService
             }
         }
 
+        // A labelled delivery names its payload row; its text resolves the spans (gone after a purge).
+        string? deliveredText = null;
+        if (record.Type == EventTypes.DeliveryAttempted
+            && record.Payload["grounding"] is not null
+            && record.Payload["messageRowId"] is JsonValue rowValue
+            && rowValue.TryGetValue<long>(out var deliveredRowId)
+            && await snapshot.ReadByIdAsync(deliveredRowId, cancellationToken).ConfigureAwait(false) is { } delivered
+            && (delivered.Category != MessageCategory.Internal || includeInternal))
+        {
+            deliveredText = delivered.Content;
+        }
+
         return new EventRecallResult
         {
             Event = record,
             Message = row,
             MessageDeleted = record.MessageRowId is not null && row is null,
             Linked = linked,
+            DeliveredText = deliveredText,
         };
     }
 }

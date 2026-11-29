@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.History;
@@ -125,4 +126,53 @@ public sealed class EventGetToolTests : IAsyncDisposable
         Assert.False((await this.GetAsync(id)).Success);
         Assert.Contains("event_get", new HistoryToolsGate(this.toolsSwitch).GetHiddenTools("ch"));
     }
+
+    [Fact]
+    public async Task ExecuteAsync_LabelledDelivery_ResolvesGroundingFromTheDeliveredMessage()
+    {
+        const string text = "You slept 7h47m, score 92%";
+        var rowId = await this.h.SayAsync(text, 0, role: "assistant");
+        var deliveryId = await this.AppendLabelledDeliveryAsync(text, rowId);
+
+        var result = await this.GetAsync(deliveryId);
+
+        Assert.Contains("grounding: (checked by the system against that run's tool results): grounded: \"7h47m\" (ev_fit)", result.Content, StringComparison.Ordinal);
+        Assert.Contains("not found in that run's data: \"92%\"", result.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LabelledDelivery_MessageGone_ShowsCountsOnly()
+    {
+        var deliveryId = await this.AppendLabelledDeliveryAsync("You slept 7h47m, score 92%", messageRowId: 999_999);
+
+        var result = await this.GetAsync(deliveryId);
+
+        Assert.Contains("grounding: 1 grounded, 0 from the owner, 1 not found — the delivered message is no longer stored", result.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("7h47m", result.Content, StringComparison.Ordinal);
+    }
+
+    private Task<string> AppendLabelledDeliveryAsync(string text, long messageRowId) =>
+        this.h.Store.AppendAsync(
+            new EventDraft(EventTypes.DeliveryAttempted, AuthorKinds.ScheduledTask)
+            {
+                RunId = "run_g",
+                ChannelId = "ch",
+                Payload = new JsonObject
+                {
+                    ["evidence"] = new JsonArray(),
+                    ["messageRowId"] = messageRowId,
+                    ["grounding"] = GroundingSpanCodec.Encode(new GroundingResult
+                    {
+                        Spans =
+                        [
+                            new GroundingSpan(10, 5, GroundingValueKind.Duration, GroundingStatus.Grounded, "ev_fit"),
+                            new GroundingSpan(23, 3, GroundingValueKind.Percent, GroundingStatus.Ungrounded, null),
+                        ],
+                        TextSha = GroundingResult.ShaOf(text),
+                        Grounded = 1,
+                        Ungrounded = 1,
+                    }),
+                },
+            },
+            CancellationToken.None);
 }
