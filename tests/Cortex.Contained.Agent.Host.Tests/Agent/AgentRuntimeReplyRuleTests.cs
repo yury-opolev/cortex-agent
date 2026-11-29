@@ -34,6 +34,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     private readonly TaskCompletionSource gateEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource gateRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ReplyRuleOptions options = new();
+    private readonly AgentMessageChannel queue = new();
     private readonly AgentRuntime runtime;
 
     public AgentRuntimeReplyRuleTests()
@@ -77,7 +78,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         imageAging.CurrentValue.Returns(new ImageAgingConfig());
         this.runtime = new AgentRuntime(
             sessions, this.llm, new ToolRegistry([new NoReplyTool(), this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
-            new AgentMessageChannel(), accessor, activeChannels, Substitute.For<IHttpClientFactory>(), Path.GetTempPath(), this.dir,
+            this.queue, accessor, activeChannels, Substitute.For<IHttpClientFactory>(), Path.GetTempPath(), this.dir,
             NullLogger<AgentRuntime>.Instance, new ModelProvider(), imageAging,
             messageStore: this.store, deliveries: recorder, outbox: outbox,
             replyRuleOptions: replyOptions,
@@ -182,6 +183,91 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
 
     private static string? Outcome(EventRecord e) => (string?)e.Payload["outcome"];
 
+
+    private static async IAsyncEnumerable<LlmStreamChunk> Calls(string? text, params (string Tool, string Arguments)[] calls)
+    {
+        await Task.CompletedTask;
+        if (text is not null)
+        {
+            yield return new LlmStreamChunk { ContentDelta = text };
+        }
+
+        yield return new LlmStreamChunk
+        {
+            ToolCallDeltas = [.. calls.Select((c, i) => new LlmToolCallDelta { Index = i, Id = $"call_{i}", Name = c.Tool, ArgumentsDelta = c.Arguments })],
+        };
+        yield return new LlmStreamChunk { IsComplete = true, FinishReason = "tool_calls" };
+    }
+
+    private async Task WaitForPendingAsync()
+    {
+        var session = this.runtime.GetOrCreateSessionForTest(Conversation);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (session.PendingMessageCount == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+    }
+
+    private int AssistantRows() => this.store.GetMessagesAsync(Conversation, visibility: MessageVisibility.All).GetAwaiter().GetResult()
+        .Count(m => m.Role == "assistant");
+
+    [Fact]
+    public async Task TextWithNoReply_ThenMergedDirectedMessage_BothAnswersSent()
+    {
+        this.Script(
+            () => Calls("Sure, noted.", ("gate", "{}"), ("no_reply", """{"reason":"ack_only"}""")),
+            () => Text("Second answer."));
+
+        await this.SendAsync("n1");
+        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await this.SendAsync("n2");
+        await this.WaitForPendingAsync();
+        this.gateRelease.TrySetResult();
+
+        Assert.Equal(ReplyOutcomes.Replied, Outcome(await this.OutcomeAsync("n1")));
+        Assert.Equal(ReplyOutcomes.Merged, Outcome(await this.OutcomeAsync("n2")));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (this.Completes().Count(c => !c.IsThinking) < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(["Sure, noted.", "Second answer."], this.Completes().Where(c => !c.IsThinking).Select(c => c.FullText).ToArray());
+        Assert.Equal(2, this.AssistantRows());
+    }
+
+    [Fact]
+    public async Task DirectedMessageMergedIntoSubagentTurn_UpgradesToReplyWithOutcome()
+    {
+        this.Script(
+            () => Calls(null, ("gate", "{}")),
+            () => Text("Answer for the owner."));
+
+        await this.queue.EnqueueAsync(new AgentMessage
+        {
+            ConversationId = Conversation,
+            ChannelId = Conversation,
+            Text = "worker finished",
+            Source = AgentMessageSource.SubagentCompletion,
+            CorrelationId = "s1",
+        }, CancellationToken.None);
+        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await this.SendAsync("d1");
+        await this.WaitForPendingAsync();
+        this.gateRelease.TrySetResult();
+
+        var outcome = await this.OutcomeAsync("d1");
+        Assert.Equal(ReplyOutcomes.Replied, Outcome(outcome));
+        var sent = Assert.Single(this.Completes());
+        Assert.Equal("Answer for the owner.", sent.FullText);
+        var events = await this.store.ListOperationAsync(await this.OperationOfAsync((string)outcome.Payload["outboxId"]!), CancellationToken.None);
+        var row = Assert.Single(events, e => e.Type == EventTypes.DeliveryAttempted);
+        Assert.Equal("reply", (string?)row.Payload["kind"]);
+    }
+
+    private async Task<string> OperationOfAsync(string outboxId) =>
+        (await this.store.GetOutboxAsync(outboxId, CancellationToken.None))!.OperationId;
     // ── tests ───────────────────────────────────────────────────────
 
     [Fact]

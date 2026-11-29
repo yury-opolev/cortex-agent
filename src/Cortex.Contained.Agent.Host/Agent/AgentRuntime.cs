@@ -1078,7 +1078,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 break;
             }
 
-            if (followupSourceId is not null && responseText.Length == 0)
+            if (followupSourceId is not null && !reply.Required && responseText.Length == 0)
             {
                 // The agent chose silence on a follow-up: nothing to send and nothing to redeliver.
                 this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
@@ -1093,7 +1093,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // A written follow-up row owns delivery (retries, expiry), so it is confirmed in any state — releasing
             // it would redeliver into the same idempotency key forever. Without a row (passthrough) and for
             // replies, a send that definitely or possibly failed is released for redelivery, as before the outbox.
-            if ((followupSourceId is not null && finalResult.OutboxId is not null)
+            if ((followupSourceId is not null && !reply.Required && finalResult.OutboxId is not null)
                 || finalResult.State is not (Outbound.OutboxState.Ambiguous or Outbound.OutboxState.Failed))
             {
                 this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
@@ -1220,6 +1220,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             return;
         }
+
+        // An upgraded turn (a directed message merged into a subagent turn) records under that message's id.
+        correlationId = reply.OutcomeCorrelationId ?? correlationId;
 
         var result = sent ?? reply.Reply;
         await this.replyOutcomes.RecordAsync(
@@ -1516,8 +1519,23 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 if (pendingBehavior.RequiresReplyOutcome)
                 {
-                    // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
-                    turnContext.Reply.AddMerged(pending.CorrelationId);
+                    if (turnContext.Reply.CanUpgrade)
+                    {
+                        // A directed message landed in a turn with no obligation (subagent completion): the turn now owes it a reply.
+                        turnContext.Reply.UpgradeToDirected(pending.CorrelationId);
+                        delivery.AnswerMerged(pending.CorrelationId);
+                    }
+                    else
+                    {
+                        // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
+                        turnContext.Reply.AddMerged(pending.CorrelationId);
+                        if (turnContext.Reply.Reply is not null)
+                        {
+                            // The turn already replied (text overrode no_reply): the next answer is this message's own reply.
+                            delivery.AnswerMerged(pending.CorrelationId);
+                        }
+                    }
+
                     mergedDirected = true;
                 }
 

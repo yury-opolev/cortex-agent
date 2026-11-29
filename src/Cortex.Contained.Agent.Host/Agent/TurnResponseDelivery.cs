@@ -30,7 +30,7 @@ internal sealed partial class TurnResponseDelivery
     private readonly IAgentHubClient client;
     private readonly IMessageStore messageStore;
     private readonly IOutbox outbox;
-    private readonly TurnDeliveryTarget target;
+    private TurnDeliveryTarget target;
     private readonly ILogger logger;
     private readonly ToolCallAttributor attributor = new();
     private int segmentCount;
@@ -110,6 +110,14 @@ internal sealed partial class TurnResponseDelivery
     /// <see cref="DeliverFinalResponseAsync"/>: a proactive turn never streams its own text to a channel, so its
     /// narration is internal.
     /// </summary>
+    /// <summary>
+    /// The turn's final sends now answer directed message <paramref name="correlationId"/>: a plain <c>reply</c> keyed by
+    /// it, so it can neither collide with an earlier reply of the turn nor be gated as a follow-up.
+    /// </summary>
+    /// <param name="correlationId">The directed message being answered.</param>
+    public void AnswerMerged(string correlationId)
+        => this.target = this.target with { FinalKind = OutboundKind.Reply, FinalCorrelationId = correlationId, FollowupSourceId = null };
+
     public async Task<long?> DeliverPreToolTextAsync(string? assistantContent, CancellationToken cancellationToken)
     {
         if (assistantContent is not { Length: > 0 })
@@ -284,7 +292,7 @@ internal sealed partial class TurnResponseDelivery
         ConversationId = this.target.ReplyConversationId,
         IdempotencyKey = this.target.FinalKind == OutboundKind.Followup
             ? "followup:" + (this.target.FollowupSourceId ?? this.target.CorrelationId)
-            : "reply:" + this.target.CorrelationId,
+            : "reply:" + (this.target.FinalCorrelationId ?? this.target.CorrelationId),
         Text = responseText,
         PersistText = ChooseAssistantContent(session, responseText),
         CorrelationId = this.target.CorrelationId,

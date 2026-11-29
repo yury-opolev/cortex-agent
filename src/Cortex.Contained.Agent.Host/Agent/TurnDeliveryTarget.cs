@@ -10,6 +10,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <param name="IsVoice">Voice turn: voice expiry, never retried.</param>
 /// <param name="FinalKind"><see cref="OutboundKind.Reply"/> or <see cref="OutboundKind.Followup"/>.</param>
 /// <param name="FollowupSourceId">Subagent task id (or correlation id) a follow-up answers.</param>
+/// <param name="FinalCorrelationId">Correlation id keying the final reply when it answers a merged directed message.</param>
 internal sealed record TurnDeliveryTarget(
     string ReplyConversationId,
     string ChannelId,
@@ -17,4 +18,5 @@ internal sealed record TurnDeliveryTarget(
     bool UseProactiveDelivery,
     bool IsVoice = false,
     OutboundKind FinalKind = OutboundKind.Reply,
-    string? FollowupSourceId = null);
+    string? FollowupSourceId = null,
+    string? FinalCorrelationId = null);
