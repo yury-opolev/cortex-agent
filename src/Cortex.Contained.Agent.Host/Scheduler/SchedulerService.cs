@@ -11,7 +11,7 @@ namespace Cortex.Contained.Agent.Host.Scheduler;
 /// processing queue when tasks are due. The agent processes these messages
 /// through the LLM like any other user message.
 /// </summary>
-public sealed partial class SchedulerService : IDisposable
+public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
 {
     private readonly AgentMessageChannel messageQueue;
     private readonly SqliteTaskStore store;
@@ -87,6 +87,12 @@ public sealed partial class SchedulerService : IDisposable
     public IReadOnlyList<ScheduledTask> GetActive()
     {
         return this.store.GetActive();
+    }
+
+    /// <summary>Tasks that last fired at or after <paramref name="since"/>, newest first.</summary>
+    public IReadOnlyList<ScheduledTask> GetRecentlyExecuted(DateTimeOffset since)
+    {
+        return this.store.GetRecentlyExecuted(since);
     }
 
     /// <summary>Get a task by ID, or null if not found.</summary>

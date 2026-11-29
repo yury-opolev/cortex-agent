@@ -123,6 +123,22 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
         }
     }
 
+    /// <summary>Tasks whose last execution is at or after <paramref name="since"/>, newest first.</summary>
+    public List<ScheduledTask> GetRecentlyExecuted(DateTimeOffset since)
+    {
+        lock (this.syncLock)
+        {
+            using var cmd = this.Connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT * FROM tasks
+                WHERE last_executed_at_utc IS NOT NULL AND last_executed_at_utc >= $since
+                ORDER BY last_executed_at_utc DESC
+                """;
+            cmd.Parameters.AddWithValue("$since", FormatDto(since));
+            return ReadTasks(cmd);
+        }
+    }
+
     /// <summary>Get all tasks (including completed/cancelled), ordered by next execution.</summary>
     public List<ScheduledTask> GetAll()
     {
