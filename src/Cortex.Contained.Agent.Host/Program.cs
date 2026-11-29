@@ -235,7 +235,57 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Reranking.IRerankStage
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.KnownSecrets>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventLog>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>();
-builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder, Cortex.Contained.Agent.Host.Events.ToolEventRecorder>();
+
+// --- Evidence grounding (docs/superpowers/specs/2026-11-29-evidence-grounding-design.md): in-memory evidence values,
+// labels computed at send time, content-free spans on delivery_attempted ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions.SectionName));
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceValueCache(
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.GroundingChecker(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.Grounding.GroundingChecker>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder>(sp => new Cortex.Contained.Agent.Host.Events.ToolEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.ToolEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>();
 builder.Services.Configure<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>(
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions.SectionName));
@@ -284,7 +334,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Outbox>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundPolicy>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
 });
 // --- Proactivity governance (docs/superpowers/specs/2026-11-29-proactivity-governance-design.md): quiet hours,
 // budgets, urgency and digests in front of the outbox. Producers get the governed IOutbox; the digest release and the
@@ -361,7 +412,8 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
 });
 builder.Services.AddSingleton(sp =>
 {
@@ -1369,7 +1421,8 @@ builder.Services.AddSingleton(sp =>
         replyOutcomes: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>(),
         notificationsGoverned: () =>
             sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>().Current.Enabled
-            && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled));
+            && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled,
+        evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
