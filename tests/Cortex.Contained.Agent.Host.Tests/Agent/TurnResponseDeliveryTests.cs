@@ -1,5 +1,9 @@
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
+using Cortex.Contained.Agent.Host.Tests.Outbound;
+using Cortex.Contained.Contracts;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -247,5 +251,73 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable
         Assert.Contains(saved, m => m.Content == "partial spoken…");
         Assert.DoesNotContain(saved, m => m.Content == "the full unspoken answer");
         Assert.Null(session.InterruptedPlayedText); // cleared
+    }
+
+    private static TurnResponseDelivery Durable(OutboxHarness h, bool proactive = false, bool isVoice = false) =>
+        new(Substitute.For<IAgentHubClient>(), h.Store, h.Outbox, new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", proactive, isVoice), NullLogger.Instance);
+
+    [Fact]
+    public async Task DeliverFinalResponse_Durable_OneReplyPerCorrelation()
+    {
+        await using var h = new OutboxHarness();
+        var delivery = Durable(h);
+
+        var first = await delivery.DeliverFinalResponseAsync(new AgentSession("conv-x"), "answer", null, null, 3, "m1", CancellationToken.None);
+        var second = await delivery.DeliverFinalResponseAsync(new AgentSession("conv-x"), "answer again", null, null, 4, "m2", CancellationToken.None);
+
+        Assert.Equal(OutboundKind.Reply, Assert.Single(h.Transport.Sent).Kind);
+        Assert.True(second.Replayed);
+        Assert.Equal("reply:corr-1", (await h.Store.GetOutboxAsync(first.OutboxId!, CancellationToken.None))!.IdempotencyKey);
+        Assert.Equal(3, h.Transport.Sent[0].Extra.SequenceNumber);
+    }
+
+    [Fact]
+    public async Task DeliverPreToolText_Durable_SegmentsAreNumberedAndExposeLastSegment()
+    {
+        await using var h = new OutboxHarness();
+        var delivery = Durable(h);
+
+        await delivery.DeliverPreToolTextAsync("one", CancellationToken.None);
+        var rowId = await delivery.DeliverPreToolTextAsync("two", CancellationToken.None);
+
+        Assert.NotNull(await h.Store.GetOutboxByKeyAsync("segment:corr-1:0", CancellationToken.None));
+        Assert.NotNull(await h.Store.GetOutboxByKeyAsync("segment:corr-1:1", CancellationToken.None));
+        Assert.Equal(rowId, delivery.LastSegment!.MessageRowId);
+        Assert.All(h.Transport.Sent, e => Assert.True(e.Extra.IsThinking));
+    }
+
+    [Fact]
+    public async Task PersistLlmError_Durable_NoticeViaOnErrorStoredAsSystem()
+    {
+        await using var h = new OutboxHarness();
+        var delivery = Durable(h);
+
+        var result = await delivery.PersistLlmErrorAsync("HTTP 400: raw", CancellationToken.None);
+
+        var envelope = Assert.Single(h.Transport.Sent);
+        Assert.Equal(OutboundKind.Notice, envelope.Kind);
+        Assert.Equal(ErrorCodes.LlmError, envelope.Extra.ErrorCode);
+        Assert.Equal("HTTP 400: raw", envelope.ErrorDetail);
+        var stored = await h.MessageAsync("chan-1", result.MessageRowId!.Value);
+        Assert.Equal(MessageCategory.System, stored.Category);
+        Assert.StartsWith("LLM Error: ", stored.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("raw", (await h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None))!.ExtraJson ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DeliverFinalResponse_DurableProactiveMode_TaskRecordKeyedByRun()
+    {
+        await using var h = new OutboxHarness();
+        var delivery = Durable(h, proactive: true);
+
+        using (RunScope.Begin(new RunProvenance("run_t1", AuthorKinds.ScheduledTask, "t1", "scheduled", null)))
+        {
+            await delivery.DeliverFinalResponseAsync(new AgentSession("scheduled-t1"), "report", "do it", null, 0, "m1", CancellationToken.None);
+        }
+
+        var envelope = Assert.Single(h.Transport.Sent);
+        Assert.Equal(OutboundKind.TaskRecord, envelope.Kind);
+        Assert.Equal("do it", envelope.Extra.InstructionText);
+        Assert.NotNull(await h.Store.GetOutboxByKeyAsync("task:run_t1", CancellationToken.None));
     }
 }

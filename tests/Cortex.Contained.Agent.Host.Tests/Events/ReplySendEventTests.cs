@@ -55,13 +55,13 @@ public sealed class ReplySendEventTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task DeliverFinalResponseAsync_TransportFails_RecordsUnknownAndRethrows()
+    public async Task DeliverFinalResponseAsync_TransportFails_RecordsUnknownAndReturnsAmbiguous()
     {
         this.client.OnResponseComplete(Arg.Any<ResponseCompleteMessage>()).ThrowsAsync(new IOException("socket closed"));
 
-        await Assert.ThrowsAsync<IOException>(() =>
-            this.delivery.DeliverFinalResponseAsync(new AgentSession("chan-1"), "hello", null, null, 1, "m1", CancellationToken.None));
+        var result = await this.delivery.DeliverFinalResponseAsync(new AgentSession("chan-1"), "hello", null, null, 1, "m1", CancellationToken.None);
 
+        Assert.Equal(Cortex.Contained.Agent.Host.Outbound.OutboxState.Ambiguous, result.State);
         Assert.Equal([EventTypes.DeliveryAttempted, EventTypes.DeliveryUnknown], (await this.DeliveryEventsAsync()).Select(e => e.Type));
     }
 }
