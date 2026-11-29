@@ -71,6 +71,13 @@ public static class MemorySources
         OwnerEditPrefix + at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// The current turn's user message (<c>msg:&lt;rowId&gt;</c>) when the running turn started from one,
+    /// else empty (scheduled tasks, timers, subagents).
+    /// </summary>
+    public static IReadOnlyList<string> CurrentTurn() =>
+        Events.RunScope.Current?.UserMessageRowId is { } rowId && rowId > 0 ? [Message(rowId)] : [];
+
+    /// <summary>
     /// <paramref name="existing"/> followed by the new references of <paramref name="added"/>, each once
     /// (first position wins), blanks dropped, capped at <see cref="MaxSources"/> by dropping the oldest.
     /// </summary>

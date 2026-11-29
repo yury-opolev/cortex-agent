@@ -92,7 +92,15 @@ internal sealed class MemoryUpdateTool : IAgentTool
                 }
             }
 
-            var result = await this.memoryService.UpdateAsync(id, content, title, tags, cancellationToken).ConfigureAwait(false);
+            // The current user message is (another) source of the edited memory.
+            IReadOnlyList<string>? sources = null;
+            var turn = Memory.MemorySources.CurrentTurn();
+            if (turn.Count > 0 && await this.memoryService.GetAsync(id, cancellationToken).ConfigureAwait(false) is { } existing)
+            {
+                sources = Memory.MemorySources.Merge(existing.Sources, turn);
+            }
+
+            var result = await this.memoryService.UpdateAsync(id, content, title, tags, sources, cancellationToken).ConfigureAwait(false);
 
             if (result is null)
             {

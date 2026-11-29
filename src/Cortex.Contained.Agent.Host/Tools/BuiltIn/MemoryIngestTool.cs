@@ -94,6 +94,7 @@ internal sealed class MemoryIngestTool : IAgentTool
                 Content = content,
                 Title = title,
                 Tags = tags,
+                Sources = MemorySources.CurrentTurn(),
             };
 
             await this.consolidation.AcquireConsolidationLockAsync(cancellationToken).ConfigureAwait(false);
