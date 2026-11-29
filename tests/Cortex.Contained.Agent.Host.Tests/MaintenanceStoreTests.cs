@@ -138,6 +138,64 @@ public class MaintenanceStoreTests : IDisposable
         Assert.Equal(0, purged);
     }
 
+    // ── Steps (nightly consolidation) ──────────────────────────────────
+
+    [Fact]
+    public void UpsertStep_SameStepTwice_UpdatesTheRow()
+    {
+        var runId = _store.RecordRunStart("nightly-consolidation", new DateOnly(2026, 11, 29));
+
+        _store.UpsertStep(runId, "review", MaintenanceStatuses.Running, null, 0, null);
+        _store.UpsertStep(runId, "review", MaintenanceStatuses.Paused, "2026-11-29|2", 4, "{\"lessons\":3}");
+
+        var step = Assert.Single(_store.ListSteps(runId));
+        Assert.Equal(MaintenanceStatuses.Paused, step.Status);
+        Assert.Equal("2026-11-29|2", step.Cursor);
+        Assert.Equal(4, step.LlmCalls);
+        Assert.Equal("{\"lessons\":3}", step.CountsJson);
+    }
+
+    [Fact]
+    public void GetLatestStep_ReturnsTheNewestRunsRow()
+    {
+        var first = _store.RecordRunStart("nightly-consolidation", new DateOnly(2026, 11, 28));
+        var second = _store.RecordRunStart("nightly-consolidation", new DateOnly(2026, 11, 29));
+        _store.UpsertStep(first, "digests", MaintenanceStatuses.Done, null, 1, null);
+        _store.UpsertStep(second, "digests", MaintenanceStatuses.BudgetExhausted, "conv-9", 15, null);
+
+        var latest = _store.GetLatestStep("digests");
+
+        Assert.NotNull(latest);
+        Assert.Equal(second, latest.RunId);
+        Assert.Null(_store.GetLatestStep("curate"));
+    }
+
+    [Fact]
+    public void SetRunStatus_PausedThenCompleted()
+    {
+        var runId = _store.RecordRunStart("nightly-consolidation", new DateOnly(2026, 11, 29));
+
+        _store.SetRunStatus(runId, MaintenanceStatuses.Paused, finished: false);
+        Assert.Null(_store.GetLatestRun("nightly-consolidation")!.FinishedAtUtc);
+
+        _store.SetRunStatus(runId, MaintenanceStatuses.Partial, finished: true);
+        var run = _store.GetLatestRun("nightly-consolidation");
+        Assert.Equal(MaintenanceStatuses.Partial, run!.Status);
+        Assert.NotNull(run.FinishedAtUtc);
+    }
+
+    [Fact]
+    public void PurgeOldRuns_AlsoRemovesTheirSteps()
+    {
+        var runId = _store.RecordRunStart("nightly-consolidation", new DateOnly(2026, 11, 29));
+        _store.UpsertStep(runId, "hooks", MaintenanceStatuses.Done, null, 0, null);
+        _store.RecordRunSuccess(runId, "nightly-consolidation", new DateOnly(2026, 11, 29));
+
+        _store.PurgeOldRuns(keepDays: 0);
+
+        Assert.Empty(_store.ListSteps(runId));
+    }
+
     // ── Persistence across instances ───────────────────────────────────
 
     [Fact]
