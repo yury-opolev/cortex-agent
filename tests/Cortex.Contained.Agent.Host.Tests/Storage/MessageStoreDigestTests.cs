@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
+using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tests.Agent.Context.Digest;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -87,6 +88,26 @@ public sealed class MessageStoreDigestTests : IAsyncDisposable
         Assert.False(await this.store.DeleteDigestAsync("conv-1", CancellationToken.None));
         Assert.Equal(1, await this.store.DeleteAllDigestsAsync(CancellationToken.None));
         Assert.Null(await this.store.GetDigestAsync("conv-2", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("conv-1", null, null, true)]
+    [InlineData("other", null, null, false)]
+    [InlineData("conv-1", 30, null, true)]
+    [InlineData("conv-1", 90, null, false)]
+    [InlineData("conv-1", null, -10, false)]
+    [InlineData(null, null, null, true)]
+    public async Task PurgeAsync_DeletesDigestsWhoseCoverageOverlapsTheScope(string? channel, int? fromMinutes, int? olderThanMinutes, bool deleted)
+    {
+        await this.store.TryWriteDigestAsync(DigestTestContent.Digest(from: T0, through: T0.AddMinutes(60)), 0, CancellationToken.None);
+        var scope = new HistoryPurgeScope(
+            channel,
+            olderThanMinutes is { } o ? T0.AddMinutes(o) : null,
+            fromMinutes is { } f ? T0.AddMinutes(f) : null);
+
+        await this.store.PurgeAsync(new MessagePurgeRequest(scope), CancellationToken.None);
+
+        Assert.Equal(deleted, await this.store.GetDigestAsync("conv-1", CancellationToken.None) is null);
     }
 
     [Fact]

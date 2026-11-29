@@ -265,6 +265,7 @@ public sealed partial class MessageStore
 
                 this.FaultInjector?.Invoke("after-purge-delete");
                 var (deletedEvents, spillFiles) = await this.DeleteEventsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+                await this.DeleteOverlappingDigestsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
                 var purgeGeneration = await this.BumpPurgeGenerationAsync(transaction, cancellationToken).ConfigureAwait(false);
                 await this.AppendPurgeAsync(transaction, request.Scope, purgeGeneration, cancellationToken).ConfigureAwait(false);
                 await this.InsertEventAsync(

@@ -107,6 +107,39 @@ public sealed partial class MessageStore : IConversationDigestStore
             },
             cancellationToken);
 
+    /// <summary>
+    /// Deletes, inside the purge transaction, every digest of the scope's channel (or all channels) whose
+    /// coverage overlaps the purged time range. A digest cannot be partially un-merged, so it is deleted
+    /// rather than edited (privacy over continuity; the next compaction rebuilds it from the recent window).
+    /// </summary>
+    private async Task DeleteOverlappingDigestsAsync(SqliteTransaction transaction, HistoryPurgeScope scope, CancellationToken cancellationToken)
+    {
+        await using var cmd = this.WriterCommand(transaction, """
+            DELETE FROM ConversationDigests
+            WHERE (@channelId IS NULL OR ChannelId = @channelId)
+              AND (@from IS NULL OR CoversThroughTs >= @from)
+              AND (@olderThan IS NULL OR CoversFromTs IS NULL OR CoversFromTs < @olderThan)
+            RETURNING ConversationId;
+            """);
+        cmd.Parameters.AddWithValue("@channelId", (object?)scope.ChannelId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@from", scope.From is { } from ? SqliteDateTimeText.Format(from) : DBNull.Value);
+        cmd.Parameters.AddWithValue("@olderThan", scope.OlderThan is { } olderThan ? SqliteDateTimeText.Format(olderThan) : DBNull.Value);
+
+        var deleted = new List<string>();
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                deleted.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var conversationId in deleted)
+        {
+            this.LogDigestDeleted(conversationId, "purge");
+        }
+    }
+
     private void InitializeDigestSchema()
     {
         using var cmd = this.writer.CreateCommand();
@@ -161,4 +194,7 @@ public sealed partial class MessageStore : IConversationDigestStore
         Source = reader.GetString(10),
         UpdatedAt = SqliteDateTimeText.Parse(reader.GetString(11)),
     };
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[digest] {ConversationId} deleted ({Reason})")]
+    private partial void LogDigestDeleted(string conversationId, string reason);
 }

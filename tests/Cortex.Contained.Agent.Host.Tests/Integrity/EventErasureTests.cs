@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Tests.History;
@@ -77,6 +78,37 @@ public sealed class EventErasureTests : IAsyncDisposable
         Assert.False(this.AnyFileContains("zqdigestmarker"));
         Assert.False(this.AnyFileContains("zqspillmarker"));
         Assert.True(File.Exists(Path.Combine(this.toolOutput, "20261121-other.txt")));
+        await IntegrityAssertions.AssertEventLogConsistentAsync(this.h.Store);
+    }
+
+    [Fact]
+    public async Task ChannelPurge_ErasesTheOverlappingConversationDigest()
+    {
+        await this.h.SayAsync("first words", 0, channel: "secret");
+        await this.h.Store.TryWriteDigestAsync(
+            new ConversationDigest
+            {
+                ConversationId = "secret",
+                ChannelId = "secret",
+                Version = 1,
+                Content = "zqdigestbodymarker",
+                CoversFromTs = HistoryHarness.T0,
+                CoversThroughTs = HistoryHarness.T0.AddMinutes(1),
+                Source = DigestSources.Merge,
+                UpdatedAt = HistoryHarness.T0.AddMinutes(2),
+            },
+            0,
+            CancellationToken.None);
+        await this.h.SayAsync("keep words", 0, channel: "other");
+        await this.h.Projector.InitializeAsync(CancellationToken.None);
+        await this.h.CatchUpAsync();
+        Assert.True(this.AnyFileContains("zqdigestbodymarker"));
+
+        var result = await this.purge.PurgeAsync(new HistoryPurgeScope("secret", null), null, CancellationToken.None);
+
+        Assert.True(result.ErasureComplete);
+        Assert.Null(await this.h.Store.GetDigestAsync("secret", CancellationToken.None));
+        Assert.False(this.AnyFileContains("zqdigestbodymarker"));
         await IntegrityAssertions.AssertEventLogConsistentAsync(this.h.Store);
     }
 
