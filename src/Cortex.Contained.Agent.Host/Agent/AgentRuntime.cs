@@ -635,6 +635,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // live conversation only ever receives whatever the agent decides to say.
         AgentSession? liveConversation = null;
         AgentSession? composerSession = null;
+        long userRowId = 0;
         if (behavior.UsesFocusedComposer)
         {
             liveConversation = session;
@@ -663,7 +664,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var inboundCategory = isInternal
                 ? Contracts.Hub.MessageCategory.Internal
                 : Contracts.Hub.MessageCategory.Normal;
-            await this.messageStore.SaveMessageAsync(
+            userRowId = await this.messageStore.SaveMessageAsync(
                 userId: message.SenderIdHash ?? "unknown",
                 channelId: message.ChannelId,
                 role: "user",
@@ -672,6 +673,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 category: inboundCategory,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+
+        // A real user message is the source of whatever this turn remembers (memory_ingest/update,
+        // extraction). Scheduled-task instructions are internal and are nobody's words.
+        var userMessageSource = !isInternal && userRowId > 0 ? userRowId : 0;
+        using var turnScope = userMessageSource > 0 && Events.RunScope.Current is { } turnRun
+            ? Events.RunScope.Begin(turnRun with { UserMessageRowId = userMessageSource })
+            : null;
 
         // Reset compaction flag so it can trigger again in this new turn
         session.LastCompactionRound = -1;
@@ -727,12 +735,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                         Role = "user",
                         Content = sanitizedText,
                         Timestamp = message.Timestamp,
+                        SourceRef = userMessageSource > 0 ? Memory.MemorySources.Message(userMessageSource) : null,
                     });
+                    var assistantRowId = session.LastAssistantRecordId;
                     session.AppendToExtractionBuffer(new ExtractionEntry
                     {
                         Role = "assistant",
                         Content = lastAssistant.Content,
                         Timestamp = DateTimeOffset.UtcNow,
+                        SourceRef = assistantRowId > 0 ? Memory.MemorySources.Message(assistantRowId) : null,
                     });
                 }
             }

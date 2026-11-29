@@ -19,6 +19,12 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
 {
     private const string ScheduledConversationPrefix = "scheduled-";
 
+    /// <summary>
+    /// Row id of the user message that started this turn, once it is stored; null for runs without one
+    /// (scheduled tasks, timers, subagents, completions). Memory tools record it as the memory's source.
+    /// </summary>
+    public long? UserMessageRowId { get; init; }
+
     /// <summary>The run that processes <paramref name="message"/>.</summary>
     public static RunProvenance ForMessage(AgentMessage message)
     {
