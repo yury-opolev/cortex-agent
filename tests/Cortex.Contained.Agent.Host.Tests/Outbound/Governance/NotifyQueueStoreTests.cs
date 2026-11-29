@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Data.Sqlite;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Outbound;
@@ -162,5 +164,37 @@ public sealed class NotifyQueueStoreTests : IAsyncDisposable
         Assert.Equal(1, pruned);
         Assert.Null(await this.h.Store.GetNotificationAsync(digested.Row.Id, CancellationToken.None));
         Assert.NotNull(await this.h.Store.GetNotificationAsync(queued.Row.Id, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task OlderDatabase_GainsTheGroundingColumn()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nq-migrate-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "messages.db");
+        using (var connection = new SqliteConnection($"Data Source={path}"))
+        {
+            connection.Open();
+            using var create = connection.CreateCommand();
+            create.CommandText = "CREATE TABLE NotifyQueue (Id TEXT PRIMARY KEY, IdempotencyKey TEXT NOT NULL UNIQUE, MessageRowId INTEGER NOT NULL, Kind TEXT NOT NULL, ChannelId TEXT NOT NULL, ProducerKey TEXT NOT NULL, ProducerKind TEXT NOT NULL, ProducerLabel TEXT NULL, RunId TEXT NULL, Reason TEXT NOT NULL, ReleaseAt TEXT NOT NULL, ExpiresAt TEXT NOT NULL, State TEXT NOT NULL, AttachmentsJson TEXT NULL, DigestOutboxId TEXT NULL, CreatedAt TEXT NOT NULL, UpdatedAt TEXT NOT NULL);";
+            create.ExecuteNonQuery();
+        }
+
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            await using var store = new MessageStore(path, NullLogger<MessageStore>.Instance);
+            var inserted = await store.EnqueueNotificationAsync(
+                Row("k1", NotifyTestKit.Winter(23), NotifyTestKit.Winter(8, 0, day: 30)) with { GroundingJson = "{\"v\":1}" },
+                Payload("Rain", NotifyTestKit.Winter(23)),
+                CancellationToken.None);
+
+            Assert.Equal("{\"v\":1}", (await store.GetNotificationAsync(inserted.Row.Id, CancellationToken.None))!.GroundingJson);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

@@ -50,6 +50,9 @@ public sealed record NotifyQueueRow
     /// <summary>Serialized images (cleared when the row settles).</summary>
     public string? AttachmentsJson { get; init; }
 
+    /// <summary>Grounding labels of the item's text (<c>GroundingSpanCodec</c> JSON; content-free), or null.</summary>
+    public string? GroundingJson { get; init; }
+
     /// <summary>The digest outbox row that delivered it.</summary>
     public string? DigestOutboxId { get; init; }
 

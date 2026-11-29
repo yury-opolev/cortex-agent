@@ -14,10 +14,10 @@ namespace Cortex.Contained.Agent.Host.Storage;
 public sealed partial class MessageStore : INotifyQueueStore
 {
     private const string NotifyQueueColumns =
-        "Id, IdempotencyKey, MessageRowId, Kind, ChannelId, ProducerKey, ProducerKind, ProducerLabel, RunId, Reason, ReleaseAt, ExpiresAt, State, AttachmentsJson, DigestOutboxId, CreatedAt, UpdatedAt";
+        "Id, IdempotencyKey, MessageRowId, Kind, ChannelId, ProducerKey, ProducerKind, ProducerLabel, RunId, Reason, ReleaseAt, ExpiresAt, State, AttachmentsJson, DigestOutboxId, CreatedAt, UpdatedAt, GroundingJson";
 
     private const string NotifyQueueValues =
-        "@id, @key, @messageRowId, @kind, @channelId, @producerKey, @producerKind, @producerLabel, @runId, @reason, @releaseAt, @expiresAt, @state, @attachments, @digest, @created, @updated";
+        "@id, @key, @messageRowId, @kind, @channelId, @producerKey, @producerKind, @producerLabel, @runId, @reason, @releaseAt, @expiresAt, @state, @attachments, @digest, @created, @updated, @grounding";
 
     private const string BudgetKinds = "('proactive', 'followup', 'digest')";
 
@@ -251,12 +251,21 @@ public sealed partial class MessageStore : INotifyQueueStore
                 AttachmentsJson TEXT    NULL,
                 DigestOutboxId  TEXT    NULL,
                 CreatedAt       TEXT    NOT NULL,
-                UpdatedAt       TEXT    NOT NULL
+                UpdatedAt       TEXT    NOT NULL,
+                GroundingJson   TEXT    NULL
             );
             CREATE INDEX IF NOT EXISTS ix_nq_state   ON NotifyQueue (State, ReleaseAt);
             CREATE INDEX IF NOT EXISTS ix_nq_message ON NotifyQueue (MessageRowId);
             """;
         cmd.ExecuteNonQuery();
+
+        // Added by evidence grounding; older databases get the column in place (nullable, no backfill).
+        if (!this.ColumnExists("NotifyQueue", "GroundingJson"))
+        {
+            using var alter = this.writer.CreateCommand();
+            alter.CommandText = "ALTER TABLE NotifyQueue ADD COLUMN GroundingJson TEXT NULL;";
+            alter.ExecuteNonQuery();
+        }
     }
 
     private async Task<NotifyQueueRow?> ReadOneNotificationAsync(string where, string value, CancellationToken cancellationToken)
@@ -288,6 +297,7 @@ public sealed partial class MessageStore : INotifyQueueStore
         cmd.Parameters.AddWithValue("@digest", (object?)row.DigestOutboxId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@created", SqliteDateTimeText.Format(row.CreatedAt));
         cmd.Parameters.AddWithValue("@updated", SqliteDateTimeText.Format(row.UpdatedAt));
+        cmd.Parameters.AddWithValue("@grounding", (object?)row.GroundingJson ?? DBNull.Value);
     }
 
     private static NotifyQueueRow ReadNotifyQueue(SqliteDataReader reader) => new()
@@ -309,5 +319,6 @@ public sealed partial class MessageStore : INotifyQueueStore
         DigestOutboxId = reader.IsDBNull(14) ? null : reader.GetString(14),
         CreatedAt = SqliteDateTimeText.Parse(reader.GetString(15)),
         UpdatedAt = SqliteDateTimeText.Parse(reader.GetString(16)),
+        GroundingJson = reader.IsDBNull(17) ? null : reader.GetString(17),
     };
 }
