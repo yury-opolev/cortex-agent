@@ -80,6 +80,45 @@ internal sealed class FakeActivity : IAgentActivity, IDisposable
     public void Dispose() => this.interrupt.Dispose();
 }
 
+/// <summary>A step whose results come from <c>script(context, callNumber)</c> (call numbers start at 1).</summary>
+internal sealed class ScriptedStep : IConsolidationStep
+{
+    public static readonly IReadOnlyDictionary<string, int> NoCounts = new Dictionary<string, int>();
+
+    private readonly Func<StepContext, int, StepResult> script;
+
+    public ScriptedStep(string name, Func<StepContext, int, StepResult>? script = null)
+    {
+        this.Name = name;
+        this.script = script ?? ((_, _) => StepResult.Done(NoCounts));
+    }
+
+    public string Name { get; }
+
+    public List<StepContext> Calls { get; } = [];
+
+    public Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken)
+    {
+        this.Calls.Add(context);
+        return Task.FromResult(this.script(context, this.Calls.Count));
+    }
+}
+
+/// <summary>Moves a <see cref="FakeTimeProvider"/> forward one minute at a time until a task completes.</summary>
+internal static class ClockDriver
+{
+    public static async Task<T> RunAsync<T>(FakeTimeProvider time, Task<T> task)
+    {
+        for (var minute = 0; minute < 24 * 60 && !task.IsCompleted; minute++)
+        {
+            await Task.Delay(1);
+            time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        return await task;
+    }
+}
+
 /// <summary>A scripted <see cref="ILlmClient"/>: every request is recorded; unscripted calls fail.</summary>
 internal sealed class ScriptedLlm : ILlmClient
 {
