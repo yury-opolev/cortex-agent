@@ -43,7 +43,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <see cref="Storage.NullMessageStore"/>, letting persistence call sites run unconditionally.
 /// </para>
 /// </remarks>
-public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
+public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore, Consolidation.ITurnActivitySource
 {
     private readonly AgentSessionStore sessions;
     private readonly ILlmClient llmClient;
@@ -105,6 +105,27 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// draining pending messages and processing them sequentially.
     /// </summary>
     private readonly ConcurrentDictionary<string, Task> sessionLoops = new();
+
+    /// <summary>Messages currently inside <see cref="ProcessQueuedMessageAsync"/> (nightly consolidation busy signal).</summary>
+    private int turnsInFlight;
+
+    /// <summary>Invoked when a message is dispatched to a session; interrupts nightly LLM calls.</summary>
+    private Action? messageArrived;
+
+    /// <inheritdoc />
+    public int TurnsInFlight => Volatile.Read(ref this.turnsInFlight);
+
+    /// <inheritdoc />
+    public int PendingMessages => this.sessions.GetAll().Sum(s => s.PendingMessageCount);
+
+    /// <inheritdoc />
+    public DateTimeOffset? LastVoiceActivityAt => this.sessions.GetAll()
+        .Where(s => ConversationResolver.ParseConversationId(s.ConversationId).ChannelId is "voice-default" or "discord-voice")
+        .Select(s => (DateTimeOffset?)s.LastMessageAt)
+        .Max();
+
+    /// <inheritdoc />
+    public void SetMessageArrivedCallback(Action callback) => this.messageArrived = callback;
 
     private string defaultModel => modelProvider.DefaultModel;
     private int maxTokens = 8192;
@@ -433,6 +454,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 var session = this.sessions.GetOrCreate(message.ConversationId);
                 session.EnqueuePending(message);
+                this.messageArrived?.Invoke();
 
                 // Ensure a processing loop is running for this session
                 this.EnsureSessionLoop(session, cancellationToken);
@@ -517,6 +539,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.EnqueuePending(messages[i]);
             }
 
+            Interlocked.Increment(ref this.turnsInFlight);
             try
             {
                 await this.ProcessQueuedMessageAsync(firstMessage, cancellationToken).ConfigureAwait(false);
@@ -526,6 +549,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 #pragma warning restore CA1031
             {
                 this.LogConsumerMessageError(session.ConversationId, firstMessage.CorrelationId, ex.Message);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref this.turnsInFlight);
             }
         }
     }
