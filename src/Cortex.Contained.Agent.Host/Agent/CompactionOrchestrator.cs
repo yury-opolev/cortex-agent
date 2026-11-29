@@ -134,8 +134,34 @@ internal sealed partial class CompactionOrchestrator
     /// remarks). No-op for short conversations (fewer than 6 messages or fewer than 4 evictable messages).
     /// Never throws for storage or provider failures.
     /// </summary>
-    public Task CompactConversationAsync(AgentSession session, CancellationToken cancellationToken) =>
-        this.CompactCoreAsync(session, emergency: false, cancellationToken);
+    public async Task CompactConversationAsync(AgentSession session, CancellationToken cancellationToken) =>
+        await this.CompactCoreAsync(session, emergency: false, MinSegmentMessages, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Nightly maintenance compaction (background consolidation, spec §2.5): the same flow as
+    /// <see cref="CompactConversationAsync"/>, but only when at least <paramref name="minSegmentMessages"/> (never fewer
+    /// than 4) messages lie beyond the recent window. The extraction buffer is flushed first, as at every trigger site.
+    /// </summary>
+    public Task<MaintenanceCompactionOutcome> CompactForMaintenanceAsync(AgentSession session, int minSegmentMessages, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (this.memoryExtraction is not null)
+        {
+            this.FlushExtractionBuffer(session, session.ConversationId);
+        }
+
+        return this.CompactCoreAsync(session, emergency: false, Math.Max(MinSegmentMessages, minSegmentMessages), cancellationToken);
+    }
+
+    /// <summary>How many messages a compaction would evict now (beyond the recent window).</summary>
+    public int CountEvictable(AgentSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var conversation = session.GetHistory().SkipWhile(m => m.Role == "system").ToList();
+        var config = this.compactionOptions?.CurrentValue ?? new ConversationCompactionConfig();
+        var (segment, _) = EvictionSplitter.Split(conversation, config.PreserveRecentTurns, (int)(this.ContextWindow * config.PreserveBudgetRatio));
+        return segment.Count;
+    }
 
     /// <summary>
     /// Emergency compaction triggered by a context overflow error from the LLM.
@@ -177,17 +203,17 @@ internal sealed partial class CompactionOrchestrator
             return;
         }
 
-        await this.CompactCoreAsync(session, emergency: true, cancellationToken).ConfigureAwait(false);
+        await this.CompactCoreAsync(session, emergency: true, 1, cancellationToken).ConfigureAwait(false);
 
         this.LogEmergencyCompactionCompleted(session.ConversationId, session.MessageCount);
     }
 
-    private async Task CompactCoreAsync(AgentSession session, bool emergency, CancellationToken cancellationToken)
+    private async Task<MaintenanceCompactionOutcome> CompactCoreAsync(AgentSession session, bool emergency, int minSegmentMessages, CancellationToken cancellationToken)
     {
         var (history, epoch) = session.GetHistoryWithEpoch();
         if (!emergency && history.Count < 6)
         {
-            return;
+            return MaintenanceCompactionOutcome.TooShort;
         }
 
         // System messages are never kept: PromptAssembler builds the system prompt fresh each call.
@@ -199,9 +225,9 @@ internal sealed partial class CompactionOrchestrator
             conversation,
             config.PreserveRecentTurns,
             (int)(contextWindow * config.PreserveBudgetRatio));
-        if (segment.Count < (emergency ? 1 : MinSegmentMessages))
+        if (segment.Count < minSegmentMessages)
         {
-            return;
+            return MaintenanceCompactionOutcome.TooShort;
         }
 
         var conversationId = session.ConversationId;
@@ -216,7 +242,7 @@ internal sealed partial class CompactionOrchestrator
                 this.LogCompactionShape(conversationId, window.Count);
             }
 
-            return;
+            return MaintenanceCompactionOutcome.NotPersisted;
         }
 
         var started = Stopwatch.GetTimestamp();
@@ -234,7 +260,7 @@ internal sealed partial class CompactionOrchestrator
                 || await this.digests.ReadPurgeGenerationAsync(cancellationToken).ConfigureAwait(false) != purgeGeneration)
             {
                 this.LogCompactionSuperseded(conversationId);
-                return;
+                return MaintenanceCompactionOutcome.Superseded;
             }
 
             var now = this.clock.UtcNow;
@@ -257,7 +283,7 @@ internal sealed partial class CompactionOrchestrator
             if (!await this.digests.TryWriteDigestAsync(next, previous?.Version ?? 0, cancellationToken).ConfigureAwait(false))
             {
                 this.LogDigestConflict(conversationId, previous?.Version ?? 0);
-                return;
+                return MaintenanceCompactionOutcome.Conflict;
             }
 
             // Drop only the evicted prefix: messages appended or glued meanwhile (a proactive delivery) stay.
@@ -269,8 +295,9 @@ internal sealed partial class CompactionOrchestrator
                 // A reset or purge slipped in after the check: the digest just written must not outlive it.
                 await this.digests.DeleteDigestAsync(conversationId, cancellationToken).ConfigureAwait(false);
                 this.LogCompactionSuperseded(conversationId);
-                return;
+                return MaintenanceCompactionOutcome.Superseded;
             }
+
             if (merge.Success)
             {
                 var elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -282,14 +309,17 @@ internal sealed partial class CompactionOrchestrator
             }
 
             this.LogCompactionShape(conversationId, window.Count);
+            return merge.Success ? MaintenanceCompactionOutcome.Merged : MaintenanceCompactionOutcome.Fallback;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The caller gave up (abort, shutdown): history and digest stay as they were.
+            // The caller gave up (abort, shutdown, an arriving message): history and digest stay as they were.
+            return MaintenanceCompactionOutcome.Cancelled;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             this.LogCompactionFailed(conversationId, ex.GetType().Name);
+            return MaintenanceCompactionOutcome.Failed;
         }
     }
 
