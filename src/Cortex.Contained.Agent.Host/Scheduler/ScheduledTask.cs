@@ -69,6 +69,12 @@ public sealed class ScheduledTask
     public string? OriginChannelId { get; init; }
 
     /// <summary>
+    /// The owner asked to be told at exactly this time: sends from this task's runs are urgent
+    /// (<c>owner_requested_time</c>) and bypass quiet hours and the notification budget (never mutes).
+    /// </summary>
+    public bool Urgent { get; set; }
+
+    /// <summary>
     /// Whether this task uses cron-based recurrence.
     /// </summary>
     internal bool IsRecurring => !string.IsNullOrWhiteSpace(CronExpression);
