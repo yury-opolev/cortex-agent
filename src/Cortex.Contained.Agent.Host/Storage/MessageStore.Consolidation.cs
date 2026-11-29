@@ -5,8 +5,33 @@ using Cortex.Contained.Agent.Host.Events;
 namespace Cortex.Contained.Agent.Host.Storage;
 
 /// <summary>Reads used by the nightly consolidation (no writes; text only where a consumer needs it).</summary>
-public sealed partial class MessageStore : IEventQuery, IOwnerMessageClock
+public sealed partial class MessageStore : IEventQuery, IOwnerMessageClock, IReviewSource
 {
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<MessageRecord>> ListConversationMessagesAsync(DateTimeOffset rangeStart, DateTimeOffset rangeEnd, int limit, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls
+            FROM Messages
+            WHERE Timestamp >= @from AND Timestamp < @to AND Role IN ('user', 'assistant') AND Category IN (0, 3)
+            ORDER BY ChannelId, Id
+            LIMIT @limit;
+            """;
+        cmd.Parameters.AddWithValue("@from", SqliteDateTimeText.Format(rangeStart));
+        cmd.Parameters.AddWithValue("@to", SqliteDateTimeText.Format(rangeEnd));
+        cmd.Parameters.AddWithValue("@limit", limit);
+        var result = new List<MessageRecord>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            result.Add(ReadRecord(reader));
+        }
+
+        return result;
+    }
+
     /// <inheritdoc />
     public async Task<IReadOnlyList<EventRecord>> ListByTypesAsync(IReadOnlyCollection<string> types, DateTimeOffset rangeStart, DateTimeOffset rangeEnd, int limit, CancellationToken cancellationToken)
     {

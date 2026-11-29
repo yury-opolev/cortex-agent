@@ -52,4 +52,18 @@ public sealed class ConsolidationQueriesTests : IAsyncDisposable
 
         Assert.Equal(ConsolidationTestKit.Local(29, 9), await this.db.Store.GetLastOwnerMessageAtAsync(CancellationToken.None));
     }
+
+    [Fact]
+    public async Task ConversationMessages_OfTheDay_AreOwnerAndAssistantRows_ByChannel()
+    {
+        await this.db.Store.SaveMessageAsync("owner", "webchat-default", "user", "in range", ConsolidationTestKit.Local(29, 9));
+        await this.db.Store.SaveMessageAsync("assistant", "webchat-default", "assistant", "reply", ConsolidationTestKit.Local(29, 9, 1));
+        await this.db.Store.SaveMessageAsync("owner", "discord-dm", "user", "dm", ConsolidationTestKit.Local(29, 10));
+        await this.db.Store.SaveMessageAsync("scheduler", "webchat-default", "user", "internal", ConsolidationTestKit.Local(29, 11), category: MessageCategory.Internal);
+        await this.db.Store.SaveMessageAsync("owner", "webchat-default", "user", "next day", ConsolidationTestKit.Local(30, 9));
+
+        var messages = await this.db.Store.ListConversationMessagesAsync(ConsolidationTestKit.Local(29, 0), ConsolidationTestKit.Local(30, 0), 100, CancellationToken.None);
+
+        Assert.Equal(["dm", "in range", "reply"], messages.Select(m => m.Content));
+    }
 }
