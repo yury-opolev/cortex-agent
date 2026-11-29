@@ -43,7 +43,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <see cref="Storage.NullMessageStore"/>, letting persistence call sites run unconditionally.
 /// </para>
 /// </remarks>
-public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore, Consolidation.ITurnActivitySource
+public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore, Consolidation.ITurnActivitySource, Consolidation.IConversationMaintenance
 {
     private readonly AgentSessionStore sessions;
     private readonly ILlmClient llmClient;
@@ -1930,6 +1930,42 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             MessagesBefore = beforeCount,
             MessagesAfter = session.MessageCount,
         };
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> ListIdleConversations(DateTimeOffset idleBefore) =>
+        [.. this.sessions.GetAll()
+            .Where(s => s.PersistsDigest
+                && s.MessageCount > 0
+                && !s.IsGenerating
+                && s.LastMessageAt <= idleBefore
+                && !SubagentConversationIds.IsSubagentConversation(s.ConversationId))
+            .Select(s => s.ConversationId)
+            .Order(StringComparer.Ordinal)];
+
+    /// <inheritdoc />
+    public int CountEvictableMessages(string conversationId) =>
+        this.sessions.TryGet(conversationId, out var session) && session is not null ? this.compaction.CountEvictable(session) : 0;
+
+    /// <inheritdoc />
+    public async Task<MaintenanceCompactionOutcome> CompactForMaintenanceAsync(string conversationId, int minSegmentMessages, CancellationToken cancellationToken)
+    {
+        if (!this.sessions.TryGet(conversationId, out var session) || session is null)
+        {
+            return MaintenanceCompactionOutcome.NoSession;
+        }
+
+        if (!session.PersistsDigest)
+        {
+            return MaintenanceCompactionOutcome.NotPersisted;
+        }
+
+        if (session.IsGenerating || session.PendingMessageCount > 0)
+        {
+            return MaintenanceCompactionOutcome.Busy;
+        }
+
+        return await this.compaction.CompactForMaintenanceAsync(session, minSegmentMessages, cancellationToken).ConfigureAwait(false);
     }
 
     // ── Conversation compaction helper (pure; used by CompactionOrchestrator + tests) ──
