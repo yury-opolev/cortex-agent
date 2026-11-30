@@ -48,7 +48,7 @@ necessarily wrong** (computed or recalled values land here). Names are only grou
 or change a send.
 
 - **Capture.** `ToolEventRecorder` extracts values from the **full** tool body (before context truncation) of every
-  successful result except `send_message`/`no_reply`/`transfer_session`/`revert_transfer`, into an in-memory
+  successful result except `send_message`/`transfer_session`/`revert_transfer`, into an in-memory
   `EvidenceValueCache` (≤ 500 values/result, ≤ 2,000/run, TTL `cacheTtlHours`, LRU `cacheMaxRuns`). Values are never
   written to disk.
 - **Check.** `DeliveryGrounding` checks the stored text when the outbox enqueues the send, inside the sending run
@@ -147,7 +147,7 @@ for later.
   `firing:{runId}` for scheduled-task and timer runs (a repeated cue in the next firing is legitimate); follow-ups
   use `conversation`.
 - **Rate caps** (counted over `Outbox.CreatedAt`, so they survive restart): `proactivePerRun` 3 (rows of the run in
-  the last 24 h), `proactivePerChannelPerHour` 12, `proactiveGlobalPerHour` 30 — `reason: rate`.
+  the last 24 h) — `reason: rate`. There are no hourly caps: volume per minute/day is governed by `burstPerMinute` and `dailyBudget` (see below).
 - **Circuit breaker** (per channel, in memory, `breaker.failureThreshold` 5, `openSeconds` 120, `maxOpenSeconds`
   1800): consecutive `failed`/`ambiguous` outcomes (replies included) open it; after the cool-down exactly one probe
   is let through (half-open) and a failed probe doubles the cool-down. A probe that ends neither way (still
@@ -174,12 +174,17 @@ decision (`NotifyGovernor`, pure) runs **before** dedup/caps; first match wins:
 
 1. `notify.enabled=false` (or `Agent:Outbox:Enabled=false`) → send.
 2. An active mute rule matches → suppressed (`muted`), nothing stored but the event; the rule's hit count grows.
-3. Urgent and the urgent quota (`urgentPerDay`, 6) is left → send (counts toward the daily budget). Urgent =
-   `send_message urgent` (+ `urgentReason`), a run of a scheduled task created with `urgent: true`, or a session
-   timer run. Over quota → governed as normal, and the tool result says so. Urgent never bypasses mutes.
-4. Outside active hours (default 08:00–22:00, owner zone) → queued until the next window start.
-5. `hourlyBudget` (4, rolling 60 min) used → queued until the next full hour, moved into active hours.
-6. `dailyBudget` (12, owner-local day) used → queued until tomorrow's window start.
+3. A send the owner asked for — a reply in a directed owner turn, or a **session-timer run** (a timer the owner set) —
+   → send, bypassing the caps, quiet hours and the urgent quota. A directed reply also ignores mutes; a timer send
+   does not (rule 2 applies to it).
+4. Urgent and the urgent quota (`urgentPerDay`, 6) is left → send. Urgent = `send_message urgent` (+ `urgentReason`)
+   or a run of a scheduled task created with `urgent: true`. Over quota → governed as normal, and the tool result
+   says so. Urgent never bypasses mutes. The quota only matters in quiet hours.
+5. Outside active hours (default 08:00–22:00, owner zone) → queued until the next window start.
+6. `burstPerMinute` (12, rolling 60 s) or `dailyBudget` (240, owner-local day) used → **rejected**: not sent, not
+   queued. `send_message` gets an immediate error (`Not sent: notification burst limit reached (12 per minute).
+   Combine messages or try again shortly.` / `Not sent: daily notification limit reached (240 per day).`); a follow-up
+   turn (no model to tell) is dropped and logged (metric `notify.decisions{decision=reject,reason}`).
 7. Otherwise → sent.
 
 The budget counts `Outbox` rows of kinds `proactive|followup|digest` in states
@@ -224,7 +229,7 @@ The digest's own outbox row records the usual `delivery_*` events; queued items 
 `notify.digest_items`, `notify.expired`, `notify.mute_hits{keyType}`, `notify.urgent{reason}`.
 
 Configuration `Agent:Notify` (YAML `agent.notify`): `enabled` (true), `activeHours.start`/`end` ("08:00"/"22:00"),
-`dailyBudget` 12, `hourlyBudget` 4 (≤ daily), `urgentPerDay` 6, `queueTtlHours` 18, `digestItemChars` 400,
+`dailyBudget` 240, `burstPerMinute` 12 (≤ daily; both 1–1000), `urgentPerDay` 6, `queueTtlHours` 18, `digestItemChars` 400,
 `digestMaxChars` 3000, `defaultChannel` (null = most recent), `releaseTickSeconds` 60, `retentionDays` 30. The
 Bridge card overrides `enabled`, the window, the budgets, the urgent quota and the digest channel
 (`<state>/notify-settings.json`). Rollback: `enabled:false` — the next tick sends everything queued as one digest.
@@ -237,37 +242,30 @@ timers, subagent completions and coding-agent injections carry no obligation: an
 simply not sent. Slash commands (`/compact`, `/context`) and rejected empty messages never reach the LLM and record no
 outcome.
 
-**`no_reply`** (built-in, always registered on the main runtime so the tool list stays cache-stable; excluded from
-subagents): `{reason: ack_only|handled_by_action|owner_asked_silence|duplicate|other, note?: ≤120}`. The round runs, then
-the turn ends with no further LLM call and nothing is sent. If the same assistant message also has text, the text wins
-(it is delivered as the reply, outcome `replied`, `no_reply_overridden` is logged). On a turn without an enforced
-obligation (non-directed, or the rule disabled) it is a no-op returning "Nothing to deliver". The note is never stored
-or logged. When a directed message was merged into the same round, the turn does not end.
+There is no `no_reply` tool and no nudge or fallback: a turn that ends with empty final text sends nothing. A doom loop
+(three identical tool calls) in a turn that does not answer a directed owner message (timer, scheduled task,
+follow-up) stops the turn quietly — a warning log only — instead of sending the "stuck in a loop" apology; directed
+turns still send it.
 
 **Turn-end decision** (`ReplyRule.Decide`, applied by `AgentRuntime`):
 
 1. A reply row exists → `replied`, or `reply_failed` when the inline result is `failed` (an `ambiguous` row is still
    `replied` with `delivery: ambiguous`; a later failure report shows only in `delivery_acknowledged`).
-2. Cancelled before any reply → `cancelled` (no nudge). LLM error or doom loop → `error_notice`.
-3. `no_reply` called → `no_reply`.
-4. Otherwise (empty text, tool-only ending, empty completion) — **one nudge**: an ephemeral user-role
-   `<harness>…</harness>` note inserted into the built prompt just before a trailing state tail (never stored in
-   history or the snapshot) and one more LLM call with the same tool list. In that round only `no_reply` runs; other
-   calls get a `skipped: reply required` tool result and the round's text is kept as undelivered text. If the nudge also
-   yields nothing: a delivered segment → `segment_only` (nothing more is sent); undelivered text → sent as the reply,
-   `fallback_text`; else `fallbackNotice` (voice: `voiceFallbackNotice`) as a `notice`, `fallback_notice`. An exhausted
-   tool-round budget goes straight to the fallback (no nudge).
+2. Cancelled before any reply → `cancelled`. LLM error or doom loop → `error_notice`.
+3. Otherwise (empty text, tool-only ending, empty completion, exhausted round budget) nothing is sent and one
+   Information log line (conversation and correlation ids) is written; the outcome is `segment_only` when a pre-tool
+   segment reached the owner, else `empty`.
 
-**`reply_outcome` payload** (content-free): `outcome`, `nudged`, `rounds`, optionally `reason` (the `no_reply` enum
-value), `outboxId`, `delivery` (`pending|sent|delivered|ambiguous|failed`), `into`. `CausationId` is the directed
+**`reply_outcome` payload** (content-free): `outcome`, `rounds`, optionally `outboxId`, `delivery`
+(`pending|sent|delivered|ambiguous|failed`), `into`. Older events may also carry `nudged` and `reason`, and the
+retired outcomes `no_reply`, `fallback_text`, `fallback_notice`. `CausationId` is the directed
 `user_message` event; the idempotency key `reply_outcome:{correlationId}` makes it one event per directed message. A
 directed message merged into another turn gets `reply_outcome{outcome: merged, into: <corr>}`.
 
-Reply drop rate = (`fallback_text` + `fallback_notice` + `reply_failed`) / directed turns, computed from
-`reply_outcome` events; the meter also counts outcomes and nudges (`ReplyOutcomeRecorder`).
+Reply drop rate = (`empty` + `reply_failed`; `segment_only` is not a drop) / directed turns, computed from `reply_outcome` events; the meter counts
+outcomes (`reply.outcome`, `ReplyOutcomeRecorder`).
 
-`Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true, `nudge` true, `fallbackNotice`,
-`voiceFallbackNotice` ("Done."). With the rule disabled the runtime behaves as before.
+`Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true. With the rule disabled no outcome is recorded.
 
 ## Nightly consolidation
 

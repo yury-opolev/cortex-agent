@@ -31,7 +31,6 @@ public sealed class EvidenceCaptureTests
 
     [Theory]
     [InlineData("send_message")]
-    [InlineData("no_reply")]
     public void CaptureResult_EchoTools_AreNotEvidence(string tool)
     {
         this.capture.CaptureResult(Run, "ev_1", tool, "Message sent: 92%");

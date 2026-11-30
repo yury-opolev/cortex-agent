@@ -83,10 +83,6 @@ Personality is edited exclusively through the per-tenant settings page.
 
 ## System prompt customization
 
-> When the reply rule is enabled (`Agent:ReplyRule`), `PromptAssembler` appends one static line after the rendered main
-> template: answer the owner in plain text, or call `no_reply(reason)` when a message needs no answer. It is added in code
-> (like the truthfulness rule), so stored custom templates get it without editing.
-
 Beyond the personality text, the rest of the system prompt's *shape* — the section order,
 the operational-state blocks, and a handful of long prose segments — is also user-editable,
 independent of `personality.md`.

@@ -101,16 +101,21 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
         var run = RunScope.Current;
         var producer = NotifyProducer.For(run, request.Kind, NotifyProducer.FollowupSource(request.IdempotencyKey));
         var (urgent, urgentReason) = this.Urgency(request, run);
-        var counts = await this.queue.CountNotifyBudgetAsync(ActiveHours.DayStart(now, this.zone), now.AddHours(-1), cancellationToken).ConfigureAwait(false);
+        var counts = await this.queue.CountNotifyBudgetAsync(ActiveHours.DayStart(now, this.zone), now.AddSeconds(-60), cancellationToken).ConfigureAwait(false);
         var activeMutes = await this.LoadMutesAsync(now, cancellationToken).ConfigureAwait(false);
+
+        // A session timer is something the owner asked for: it bypasses caps and quiet hours, but mutes still apply.
+        var timer = run is { AuthorKind: AuthorKinds.Timer };
         var decision = NotifyGovernor.Decide(
-            new NotifyRequest(request.Kind.ToWire(), request.ChannelId, request.Text, producer.Key, producer.TaskId, urgent, urgentReason, request.NotifyExpiresAfter is { } after ? now + after : null, request.OwnerRequested),
-            new NotifyContext(now, this.zone, current, counts.SentToday, counts.SentLastHour, counts.UrgentToday, activeMutes));
+            new NotifyRequest(request.Kind.ToWire(), request.ChannelId, request.Text, producer.Key, producer.TaskId, urgent, urgentReason, request.NotifyExpiresAfter is { } after ? now + after : null, request.OwnerRequested || timer, MutesApply: timer && !request.OwnerRequested),
+            new NotifyContext(now, this.zone, current, counts.SentToday, counts.SentLastMinute, counts.UrgentToday, activeMutes));
 
         switch (decision)
         {
             case QueueForDigest queued:
                 return await this.QueueAsync(request, producer, run, queued, current, now, cancellationToken).ConfigureAwait(false);
+            case RejectNotification rejected:
+                return this.Reject(request, rejected, current, counts, now);
             case SuppressNotification suppressed:
                 return await this.SuppressAsync(request, suppressed, activeMutes, now).ConfigureAwait(false);
             default:
@@ -154,11 +159,6 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
         if (request.Urgent)
         {
             return (true, request.UrgentReason ?? UrgentReasons.TimeCritical);
-        }
-
-        if (run is { AuthorKind: AuthorKinds.Timer })
-        {
-            return (true, UrgentReasons.OwnerRequestedTime);
         }
 
         return run is { AuthorKind: AuthorKinds.ScheduledTask, AuthorId: { } taskId } && this.isUrgentTask(taskId)
@@ -212,6 +212,19 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
         return QueuedResult(inserted.Row, note, replayed: !inserted.Created, now);
     }
 
+    private OutboxResult Reject(OutboundRequest request, RejectNotification rejected, NotifySettings current, NotifyBudgetCounts counts, DateTimeOffset now)
+    {
+        this.LogRejected(request.Kind, rejected.Reason, counts.SentLastMinute, counts.SentToday);
+        this.metrics?.Decision("reject", rejected.Reason);
+
+        // No Governance outcome: the producer must see a failure (tool error) or drop it (follow-up), never "queued".
+        return new OutboxResult(null, OutboxState.Suppressed, null)
+        {
+            Rejection = NotifyMessages.Rejected(rejected, current),
+            AttemptedAt = now,
+        };
+    }
+
     private async Task<OutboxResult> SuppressAsync(OutboundRequest request, SuppressNotification suppressed, IReadOnlyList<MuteRule> activeMutes, DateTimeOffset now)
     {
         var rule = suppressed.RuleId is null ? null : activeMutes.FirstOrDefault(m => string.Equals(m.Id, suppressed.RuleId, StringComparison.Ordinal));
@@ -248,6 +261,9 @@ public sealed partial class GovernedOutbox : IOutbox, IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "notify: {Kind} queued as {QueueId} ({Reason})")]
     private partial void LogQueued(string queueId, OutboundKind kind, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "notify: {Kind} rejected ({Reason}; sentLastMinute={SentLastMinute}, sentToday={SentToday})")]
+    private partial void LogRejected(OutboundKind kind, string reason, int sentLastMinute, int sentToday);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "notify: {Kind} suppressed ({Reason})")]
     private partial void LogSuppressed(OutboundKind kind, string reason);

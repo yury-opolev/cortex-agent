@@ -43,7 +43,7 @@ function tenantSettingsPage() {
         selfNotesStatus: "",
 
         // Notifications (proactivity governance)
-        notify: { enabled: true, activeStart: "08:00", activeEnd: "22:00", dailyBudget: 12, hourlyBudget: 4, urgentPerDay: 6, defaultChannel: "", timeZone: "" },
+        notify: { enabled: true, activeStart: "08:00", activeEnd: "22:00", dailyBudget: 240, burstPerMinute: 12, urgentPerDay: 6, defaultChannel: "", timeZone: "" },
         notifyStatus: null,
         notifyMutes: [],
         notifyError: "",
@@ -512,7 +512,7 @@ function tenantSettingsPage() {
                     activeStart: this.notify.activeStart,
                     activeEnd: this.notify.activeEnd,
                     dailyBudget: Number(this.notify.dailyBudget),
-                    hourlyBudget: Number(this.notify.hourlyBudget),
+                    burstPerMinute: Number(this.notify.burstPerMinute),
                     urgentPerDay: Number(this.notify.urgentPerDay),
                     defaultChannel: this.notify.defaultChannel || "",
                 });

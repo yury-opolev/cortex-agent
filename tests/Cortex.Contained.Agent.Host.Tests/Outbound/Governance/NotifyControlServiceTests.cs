@@ -69,11 +69,11 @@ public sealed class NotifyControlServiceTests : IAsyncDisposable
     [Fact]
     public void Update_Invalid_ErrorsAndUnchanged()
     {
-        var result = this.control.Update(new NotifySettingsPatchDto { HourlyBudget = 50 });
+        var result = this.control.Update(new NotifySettingsPatchDto { BurstPerMinute = 500 });
 
         Assert.False(result.Applied);
-        Assert.Contains("hourlyBudget must not exceed dailyBudget.", result.Errors);
-        Assert.Equal(4, result.Settings.HourlyBudget);
+        Assert.Contains("burstPerMinute must not exceed dailyBudget.", result.Errors);
+        Assert.Equal(12, result.Settings.BurstPerMinute);
     }
 
     [Fact]

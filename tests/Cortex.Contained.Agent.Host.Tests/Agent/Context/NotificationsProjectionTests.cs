@@ -11,7 +11,7 @@ public sealed class NotificationsProjectionTests
     private static NotifyStatus Status(bool enabled = true, bool quiet = true, int queued = 3) => new(
         enabled, quiet, new TimeOnly(8, 0), new TimeOnly(22, 0), queued,
         queued > 0 ? new DateTimeOffset(2026, 11, 30, 7, 0, 0, TimeSpan.Zero) : null,
-        SentToday: 7, DailyBudget: 12, SentLastHour: 1, HourlyBudget: 4, UrgentToday: 1, UrgentPerDay: 6, ActiveMutes: 2);
+        SentToday: 7, DailyBudget: 240, SentLastMinute: 1, BurstPerMinute: 12, UrgentToday: 1, UrgentPerDay: 6, ActiveMutes: 2);
 
     [Fact]
     public async Task Render_QuietWithQueue_OneLine()
@@ -21,7 +21,7 @@ public sealed class NotificationsProjectionTests
         var section = await new NotificationsProjection(this.source).RenderAsync(StateTestKit.Context(), 250, CancellationToken.None);
 
         Assert.Equal("notifications", section!.Name);
-        Assert.Equal("quiet hours now (22:00–08:00) · 3 queued → digest Mon 08:00 · budget 7/12 today · urgent 1/6 · mutes 2", section.Body);
+        Assert.Equal("quiet hours now (22:00–08:00) · 3 queued → digest Mon 08:00 · budget 7/240 today · urgent 1/6 · mutes 2", section.Body);
     }
 
     [Fact]
@@ -31,7 +31,7 @@ public sealed class NotificationsProjectionTests
 
         var section = await new NotificationsProjection(this.source).RenderAsync(StateTestKit.Context(), 250, CancellationToken.None);
 
-        Assert.Equal("active hours (08:00–22:00) · budget 7/12 today · urgent 1/6 · mutes 2", section!.Body);
+        Assert.Equal("active hours (08:00–22:00) · budget 7/240 today · urgent 1/6 · mutes 2", section!.Body);
     }
 
     [Fact]

@@ -77,7 +77,6 @@ public sealed partial class SubagentRunner : IDisposable
             "send_message",    // subagent must not message user directly
             "schedule_task",   // subagent should not create scheduled tasks
             "session_timer",   // timers fire back into the parent conversation, not a subagent
-            "no_reply",        // a subagent has no owner to answer
             "notify_mute",     // owner preferences are set by the owner, never by a worker
             "notify_unmute",
         ], StringComparer.OrdinalIgnoreCase);

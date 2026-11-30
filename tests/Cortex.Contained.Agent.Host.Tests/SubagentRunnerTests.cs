@@ -18,7 +18,7 @@ public class SubagentRunnerTests
     // ── Reply rule: a subagent has no owner to answer ──────────────────
 
     [Fact]
-    public async Task RunAsync_EmptyFinalText_IsNeverNudgedAndOffersNoNoReplyTool()
+    public async Task RunAsync_EmptyFinalText_IsNeverNudged()
     {
         var requests = new List<LlmCompletionRequest>();
         _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
@@ -34,8 +34,6 @@ public class SubagentRunnerTests
 
         Assert.Single(requests);
         Assert.DoesNotContain(requests[0].Messages, m => m.Content?.Contains("without replying to the owner", StringComparison.Ordinal) == true);
-        Assert.DoesNotContain(requests[0].Tools ?? [], t => t.Name == ReplyRule.NoReplyToolName);
-        Assert.DoesNotContain(requests[0].Messages, m => m.Content?.Contains(ReplyRule.SystemPromptNote.Trim(), StringComparison.Ordinal) == true);
     }
 
     [Fact]

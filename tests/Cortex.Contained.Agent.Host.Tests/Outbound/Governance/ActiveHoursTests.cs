@@ -75,18 +75,6 @@ public sealed class ActiveHoursTests
     }
 
     [Fact]
-    public void NextFullHourWithin_InsideWindow_IsNextHour()
-    {
-        Assert.Equal(NotifyTestKit.Winter(11), ActiveHours.NextFullHourWithin(NotifyTestKit.Winter(10, 20), Paris, Eight, TwentyTwo));
-    }
-
-    [Fact]
-    public void NextFullHourWithin_LastHour_ClampsToNextStart()
-    {
-        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), ActiveHours.NextFullHourWithin(NotifyTestKit.Winter(21, 30), Paris, Eight, TwentyTwo));
-    }
-
-    [Fact]
     public void DayStart_IsLocalMidnight()
     {
         Assert.Equal(NotifyTestKit.Winter(0), ActiveHours.DayStart(NotifyTestKit.Winter(15), Paris));

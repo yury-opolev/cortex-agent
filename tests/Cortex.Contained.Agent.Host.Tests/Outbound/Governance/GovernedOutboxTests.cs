@@ -3,6 +3,7 @@ using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Tests.Outbound;
+using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -17,18 +18,20 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 
-    private GovernedOutbox Governed() => new(
-        this.h.Outbox,
-        this.h.Store,
-        this.h.Store,
+    private GovernedOutbox Governed() => this.Governed(this.h);
+
+    private GovernedOutbox Governed(OutboxHarness harness) => new(
+        harness.Outbox,
+        harness.Store,
+        harness.Store,
         () => this.settings,
         () => this.outboxEnabled,
-        this.h.Time,
+        harness.Time,
         NotifyTestKit.Paris,
         this.urgentTasks.Contains,
         NullLogger<GovernedOutbox>.Instance,
-        new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance),
-        mutes: this.h.Store);
+        new NotifyEventRecorder(harness.Store, harness.Time, NullLogger<NotifyEventRecorder>.Instance),
+        mutes: harness.Store);
 
     private void At(DateTimeOffset instant) => this.h.Time.SetUtcNow(instant);
 
@@ -86,22 +89,54 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task SendAsync_HourlyBudgetUsed_QueuedUntilNextHour()
+    public async Task SendAsync_BurstCapUsed_RejectedNotQueuedNorSent()
     {
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 12; i++)
         {
             Assert.Null((await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"))).Governance);
         }
 
-        var fifth = await this.SendAsync(OutboxHarness.Proactive("k4", "update 4"));
+        var thirteenth = await this.SendAsync(OutboxHarness.Proactive("k12", "update 12"));
 
-        Assert.Equal("queued", fifth.Governance);
-        Assert.Equal(NotifyTestKit.Winter(11), fifth.ReleaseAt);
-        Assert.Contains("hourly notification budget of 4 used", fifth.GovernanceNote, StringComparison.Ordinal);
+        Assert.Equal(OutboxState.Suppressed, thirteenth.State);
+        Assert.Null(thirteenth.Governance);
+        Assert.Equal("Not sent: notification burst limit reached (12 per minute). Combine messages or try again shortly.", thirteenth.Rejection);
+        Assert.Equal(12, this.h.Transport.Sent.Count);
+        Assert.Equal(0, await this.h.Store.CountQueuedNotificationsAsync(CancellationToken.None));
     }
 
     [Fact]
-    public async Task SendAsync_Concurrent_NeverExceedsTheHourlyBudget()
+    public async Task SendAsync_BurstWindowPassed_SendsAgain()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"));
+        }
+
+        this.h.Time.Advance(TimeSpan.FromSeconds(61));
+        var next = await this.SendAsync(OutboxHarness.Proactive("k12", "update 12"));
+
+        Assert.NotNull(next.OutboxId);
+    }
+
+    [Fact]
+    public async Task SendAsync_DailyBudgetUsed_RejectedWithDailyMessage()
+    {
+        this.settings = NotifySettings.Default with { DailyBudget = 2, BurstPerMinute = 2 };
+        for (var i = 0; i < 2; i++)
+        {
+            await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"));
+            this.h.Time.Advance(TimeSpan.FromMinutes(5));
+        }
+
+        var third = await this.SendAsync(OutboxHarness.Proactive("k2", "update 2"));
+
+        Assert.Equal("Not sent: daily notification limit reached (2 per day).", third.Rejection);
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+    }
+
+    [Fact]
+    public async Task SendAsync_Concurrent_NeverExceedsTheBurstCap()
     {
         // A slow inner outbox widens the count-then-insert window the decorator must close.
         var slow = Substitute.For<IOutbox>();
@@ -112,44 +147,45 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
         });
         var governed = new GovernedOutbox(slow, this.h.Store, this.h.Store, () => this.settings, () => true, this.h.Time, NotifyTestKit.Paris, this.urgentTasks.Contains, NullLogger<GovernedOutbox>.Instance);
 
-        var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(async i =>
+        var results = await Task.WhenAll(Enumerable.Range(0, 20).Select(async i =>
         {
             using var run = TaskRun();
             return await governed.SendAsync(OutboxHarness.Proactive($"c{i}", $"update {i}"), CancellationToken.None);
         }));
 
-        Assert.Equal(4, results.Count(r => r.Governance is null));
-        Assert.Equal(8, results.Count(r => r.Governance == "queued"));
-        Assert.Equal(4, this.h.Transport.Sent.Count);
+        Assert.Equal(12, results.Count(r => r.OutboxId is not null));
+        Assert.Equal(8, results.Count(r => r.Rejection is not null));
+        Assert.Equal(12, this.h.Transport.Sent.Count);
     }
 
     [Fact]
     public async Task SendAsync_FailedRows_DoNotCountTowardTheBudget()
     {
         this.h.Transport.Default = new TransportOutcome(TransportResult.Rejected) { ErrorClass = "rejected" };
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 12; i++)
         {
             await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"));
         }
 
-        var fifth = await this.SendAsync(OutboxHarness.Proactive("k4", "update 4"));
+        var next = await this.SendAsync(OutboxHarness.Proactive("k12", "update 12"));
 
-        Assert.Null(fifth.Governance);
-        Assert.Equal(5, this.h.Transport.Sent.Count);
+        Assert.Null(next.Governance);
+        Assert.Null(next.Rejection);
+        Assert.Equal(13, this.h.Transport.Sent.Count);
     }
 
     [Fact]
     public async Task SendAsync_NewInstance_StillSeesTheBudgetSpent()
     {
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 12; i++)
         {
             await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"));
         }
 
         using var run = TaskRun();
-        var afterRestart = await this.Governed().SendAsync(OutboxHarness.Proactive("k4", "update 4"), CancellationToken.None);
+        var afterRestart = await this.Governed().SendAsync(OutboxHarness.Proactive("k12", "update 12"), CancellationToken.None);
 
-        Assert.Equal("queued", afterRestart.Governance);
+        Assert.NotNull(afterRestart.Rejection);
     }
 
     [Fact]
@@ -190,7 +226,7 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task SendAsync_TimerRun_UrgentWithoutAsking()
+    public async Task SendAsync_TimerRun_SentInQuietHoursWithoutUsingTheUrgentQuota()
     {
         this.At(NotifyTestKit.Winter(23));
         using var run = RunScope.Begin(new RunProvenance("run_tm", AuthorKinds.Timer, null, "discord-dm", "timer x1"));
@@ -199,6 +235,93 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
 
         Assert.Null(result.Governance);
         Assert.Single(this.h.Transport.Sent);
+        Assert.False(OutboxExtra.Deserialize((await this.h.Store.GetOutboxAsync(result.OutboxId!, CancellationToken.None))!.ExtraJson).Urgent);
+    }
+
+    [Fact]
+    public async Task SendAsync_GymSessionTimers_AllSentThroughQuietHoursAndPastTheCaps()
+    {
+        await using var prod = new OutboxHarness(withPolicy: true);
+        prod.Time.SetUtcNow(NotifyTestKit.Winter(6, 50, day: 30));
+        var dispatcher = new ProactiveMessageDispatcher(this.Governed(prod), NullLogger<ProactiveMessageDispatcher>.Instance);
+        var results = new List<ProactiveDispatchResult>();
+
+        for (var i = 0; i < 25; i++)
+        {
+            using var run = RunScope.Begin(new RunProvenance($"run_tm{i}", AuthorKinds.Timer, null, "discord-dm", $"timer x{i}"));
+            results.Add(await dispatcher.DispatchAsync("discord-dm", $"Rest over, set {i}", null, CancellationToken.None));
+            prod.Time.Advance(TimeSpan.FromSeconds(144));
+        }
+
+        Assert.All(results, r => Assert.True(r.Success, r.Error));
+        Assert.Equal(25, prod.Transport.Sent.Count);
+        Assert.Equal(0, await prod.Store.CountQueuedNotificationsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SendAsync_ProactiveSendsSpreadOverAnHour_AllGoOutWithTheProductionPolicy()
+    {
+        await using var prod = new OutboxHarness(withPolicy: true);
+        var dispatcher = new ProactiveMessageDispatcher(this.Governed(prod), NullLogger<ProactiveMessageDispatcher>.Instance);
+        var results = new List<ProactiveDispatchResult>();
+
+        for (var i = 0; i < 20; i++)
+        {
+            using var run = TaskRun($"t{i}");
+            results.Add(await dispatcher.DispatchAsync("discord-dm", $"update {i}", null, CancellationToken.None));
+            prod.Time.Advance(TimeSpan.FromMinutes(2));
+        }
+
+        Assert.All(results, r => Assert.True(r.Success, r.Error));
+        Assert.Equal(20, prod.Transport.Sent.Count);
+    }
+
+    [Fact]
+    public async Task SendAsync_TimerRunWithTimerMute_Suppressed()
+    {
+        await this.h.Store.AddMuteRuleAsync(new MuteRule(EventIds.NewMuteRuleId(), MuteKeyTypes.Producer, "timer") { CreatedAt = NotifyTestKit.Winter(9) }, CancellationToken.None);
+        using var run = RunScope.Begin(new RunProvenance("run_tm", AuthorKinds.Timer, null, "discord-dm", "timer x1"));
+
+        var result = await this.Governed().SendAsync(OutboxHarness.Proactive("k1", "Next set"), CancellationToken.None);
+
+        Assert.Equal(NotifyReasons.Muted, result.Governance);
+        Assert.Empty(this.h.Transport.Sent);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_ThirteenProactiveSendsInAMinute_ThirteenthFailsWithATruthfulError()
+    {
+        var dispatcher = new ProactiveMessageDispatcher(this.Governed(), NullLogger<ProactiveMessageDispatcher>.Instance);
+        var results = new List<ProactiveDispatchResult>();
+
+        for (var i = 0; i < 13; i++)
+        {
+            using var run = TaskRun();
+            results.Add(await dispatcher.DispatchAsync("discord-dm", $"update {i}", null, CancellationToken.None));
+        }
+
+        Assert.All(results.Take(12), r => Assert.True(r.Success));
+        Assert.False(results[12].Success);
+        Assert.Equal("Not sent: notification burst limit reached (12 per minute). Combine messages or try again shortly.", results[12].Error);
+        Assert.Equal(12, this.h.Transport.Sent.Count);
+    }
+
+    [Fact]
+    public async Task SendAsync_FollowupOverTheBurstCap_DroppedNotSentNorQueued()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await this.SendAsync(OutboxHarness.Proactive($"k{i}", $"update {i}"));
+        }
+
+        var followup = OutboxHarness.Proactive("followup:s9", "Gate changed to B12") with { Kind = OutboundKind.Followup };
+        using var run = RunScope.Begin(new RunProvenance("run_f", AuthorKinds.Main, null, "discord-dm", "completion of subagent s9"));
+        var result = await this.Governed().SendAsync(followup, CancellationToken.None);
+
+        Assert.Equal(OutboxState.Suppressed, result.State);
+        Assert.Null(result.OutboxId);
+        Assert.Equal(12, this.h.Transport.Sent.Count);
+        Assert.Equal(0, await this.h.Store.CountQueuedNotificationsAsync(CancellationToken.None));
     }
 
     [Fact]

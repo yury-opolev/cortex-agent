@@ -11,12 +11,6 @@ namespace Cortex.Contained.Agent.Host.Events;
 /// <param name="Outcome">A <see cref="ReplyOutcomes"/> value.</param>
 public sealed record ReplyOutcomeEvent(string CorrelationId, string ChannelId, string Outcome)
 {
-    /// <summary><c>no_reply</c> reason enum value.</summary>
-    public string? Reason { get; init; }
-
-    /// <summary>The nudge was used.</summary>
-    public bool Nudged { get; init; }
-
     /// <summary>LLM calls of the turn.</summary>
     public int Rounds { get; init; }
 
@@ -60,7 +54,7 @@ public sealed partial class ReplyOutcomeRecorder
         ArgumentNullException.ThrowIfNull(outcome);
         if (!string.Equals(outcome.Outcome, ReplyOutcomes.Merged, StringComparison.Ordinal))
         {
-            this.metrics?.ReplyOutcome(outcome.Outcome, outcome.Nudged);
+            this.metrics?.ReplyOutcome(outcome.Outcome);
         }
 
         if (this.storage is { CanServeWithoutWaiting: false })
@@ -74,12 +68,7 @@ public sealed partial class ReplyOutcomeRecorder
             var causation = outcome.UserMessageRowId > 0
                 ? await this.log.FindMessageEventIdAsync(outcome.UserMessageRowId, cancellationToken).ConfigureAwait(false)
                 : null;
-            var payload = new JsonObject { ["outcome"] = outcome.Outcome, ["nudged"] = outcome.Nudged, ["rounds"] = outcome.Rounds };
-            if (outcome.Reason is { } reason)
-            {
-                payload["reason"] = reason;
-            }
-
+            var payload = new JsonObject { ["outcome"] = outcome.Outcome, ["rounds"] = outcome.Rounds };
             if (outcome.OutboxId is { } outboxId)
             {
                 payload["outboxId"] = outboxId;

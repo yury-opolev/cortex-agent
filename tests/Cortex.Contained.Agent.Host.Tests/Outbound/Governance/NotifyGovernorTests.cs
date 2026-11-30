@@ -7,8 +7,8 @@ public sealed class NotifyGovernorTests
     private static NotifyRequest Request(bool urgent = false, string text = "Rain from 07:00", DateTimeOffset? expiresAt = null) =>
         new("proactive", "discord-dm", text, "task:t1", "t1", urgent, urgent ? UrgentReasons.TimeCritical : null, expiresAt);
 
-    private static NotifyContext Context(DateTimeOffset now, int today = 0, int lastHour = 0, int urgentToday = 0, NotifySettings? settings = null, params MuteRule[] mutes) =>
-        new(now, NotifyTestKit.Paris, settings ?? NotifySettings.Default, today, lastHour, urgentToday, mutes);
+    private static NotifyContext Context(DateTimeOffset now, int today = 0, int lastMinute = 0, int urgentToday = 0, NotifySettings? settings = null, params MuteRule[] mutes) =>
+        new(now, NotifyTestKit.Paris, settings ?? NotifySettings.Default, today, lastMinute, urgentToday, mutes);
 
     [Fact]
     public void Decide_ActiveHoursWithinBudget_Sends()
@@ -54,7 +54,7 @@ public sealed class NotifyGovernorTests
         var mute = new MuteRule("mr_1", MuteKeyTypes.Topic, "rain");
         var request = Request() with { OwnerRequested = true };
 
-        var decision = NotifyGovernor.Decide(request, Context(NotifyTestKit.Winter(23), today: 12, lastHour: 4, urgentToday: 6, mutes: mute));
+        var decision = NotifyGovernor.Decide(request, Context(NotifyTestKit.Winter(23), today: 240, lastMinute: 12, urgentToday: 6, mutes: mute));
 
         var send = Assert.IsType<SendNow>(decision);
         Assert.False(send.Urgent);
@@ -91,38 +91,56 @@ public sealed class NotifyGovernorTests
     }
 
     [Fact]
-    public void Decide_HourlyBudgetUsed_QueuesUntilNextHour()
+    public void Decide_BurstCapUsed_RejectsInsteadOfQueueing()
     {
-        var queued = Assert.IsType<QueueForDigest>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(10, 20), today: 4, lastHour: 4)));
+        var decision = NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(10, 20), today: 12, lastMinute: 12));
 
-        Assert.Equal(NotifyReasons.HourlyBudget, queued.Reason);
-        Assert.Equal(NotifyTestKit.Winter(11), queued.ReleaseAt);
+        Assert.Equal(NotifyReasons.BurstLimit, Assert.IsType<RejectNotification>(decision).Reason);
     }
 
     [Fact]
-    public void Decide_HourlyBudgetUsedInLastHour_ClampedIntoActiveHours()
+    public void Decide_BelowBurstCap_Sends()
     {
-        var queued = Assert.IsType<QueueForDigest>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(21, 30), today: 4, lastHour: 4)));
-
-        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
+        Assert.IsType<SendNow>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(10, 20), today: 11, lastMinute: 11)));
     }
 
     [Fact]
-    public void Decide_DailyBudgetUsed_QueuesUntilTomorrowsStart()
+    public void Decide_DailyBudgetUsed_RejectsInsteadOfQueueing()
     {
-        var queued = Assert.IsType<QueueForDigest>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(15), today: 12, lastHour: 1)));
+        var decision = NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(15), today: 240, lastMinute: 1));
 
-        Assert.Equal(NotifyReasons.DailyBudget, queued.Reason);
-        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
+        Assert.Equal(NotifyReasons.DailyBudget, Assert.IsType<RejectNotification>(decision).Reason);
     }
 
     [Fact]
-    public void Decide_DailyBudgetUsedMidMorning_QueuedNotExpiredByTheDefaultTtl()
+    public void Decide_QuietHoursOverCaps_StillQueuesForTheDigest()
     {
-        var queued = Assert.IsType<QueueForDigest>(NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(10), today: 12, lastHour: 1)));
+        var decision = NotifyGovernor.Decide(Request(), Context(NotifyTestKit.Winter(23), today: 240, lastMinute: 12));
 
-        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30), queued.ReleaseAt);
-        Assert.Equal(NotifyTestKit.Winter(8, 0, day: 30).AddHours(18), queued.ExpiresAt);
+        Assert.Equal(NotifyReasons.QuietHours, Assert.IsType<QueueForDigest>(decision).Reason);
+    }
+
+    [Fact]
+    public void Decide_TimerRequest_SendsOverCapsAndInQuietHoursWithoutUrgentQuota()
+    {
+        var request = Request() with { OwnerRequested = true, MutesApply = true };
+
+        var decision = NotifyGovernor.Decide(request, Context(NotifyTestKit.Winter(23), today: 240, lastMinute: 12, urgentToday: 6));
+
+        var send = Assert.IsType<SendNow>(decision);
+        Assert.False(send.Urgent);
+        Assert.Equal(NotifyReasons.OwnerRequested, send.Reason);
+    }
+
+    [Fact]
+    public void Decide_MutedTimerRequest_Suppressed()
+    {
+        var mute = new MuteRule("mr_1", MuteKeyTypes.Task, "t1");
+        var request = Request() with { OwnerRequested = true, MutesApply = true };
+
+        var decision = NotifyGovernor.Decide(request, Context(NotifyTestKit.Winter(10), mutes: mute));
+
+        Assert.Equal(NotifyReasons.Muted, Assert.IsType<SuppressNotification>(decision).Reason);
     }
 
     [Fact]

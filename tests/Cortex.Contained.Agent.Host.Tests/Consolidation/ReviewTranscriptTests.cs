@@ -60,11 +60,11 @@ public sealed class ReviewTranscriptTests
     public void Signals_ComeFirst_AsContentFreeLines()
     {
         var signal = new EventRecord(1, "ev_a", ConsolidationTestKit.Local(29, 10), EventTypes.ReplyOutcome, AuthorKinds.Main, null, "webchat-default", null, null, null, null,
-            new JsonObject { ["outcome"] = "fallback_notice", ["nudged"] = true, ["rounds"] = 2 });
+            new JsonObject { ["outcome"] = "empty", ["rounds"] = 2 });
 
         var chunk = Assert.Single(ReviewTranscript.Build([Message(11, "user", "hello?", 10, 1)], [signal], ConsolidationTestKit.Paris));
 
-        Assert.StartsWith("[ev_a signal reply_outcome 10:00] outcome=fallback_notice\n", chunk.Text, StringComparison.Ordinal);
+        Assert.StartsWith("[ev_a signal reply_outcome 10:00] outcome=empty\n", chunk.Text, StringComparison.Ordinal);
         Assert.Equal("ev_a", chunk.Refs[0]);
     }
 

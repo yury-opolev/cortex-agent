@@ -35,15 +35,6 @@ public static class ActiveHours
         return candidate > now ? candidate : ToInstant(today.AddDays(1), start, zone);
     }
 
-    /// <summary>The next full owner-local hour, moved to the next window start when it falls outside the window.</summary>
-    public static DateTimeOffset NextFullHourWithin(DateTimeOffset now, TimeZoneInfo zone, TimeOnly start, TimeOnly end)
-    {
-        ArgumentNullException.ThrowIfNull(zone);
-        var local = TimeZoneInfo.ConvertTime(now, zone);
-        var nextHour = new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset).AddHours(1);
-        return NextStart(nextHour, zone, start, end);
-    }
-
     /// <summary>Owner-local midnight that starts the day of <paramref name="now"/>.</summary>
     public static DateTimeOffset DayStart(DateTimeOffset now, TimeZoneInfo zone) => ToInstant(LocalDate(now, zone), TimeOnly.MinValue, zone);
 

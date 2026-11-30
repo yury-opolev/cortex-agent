@@ -16,14 +16,12 @@ public sealed class NotifyMessagesTests
         Assert.Equal("Not sent now (quiet hours 22:00–08:00). Queued as nq_1 for the Mon 08:00 digest. Do not resend.", text);
     }
 
-    [Fact]
-    public void Queued_HourlyBudgetToday_UsesTodayClock()
+    [Theory]
+    [InlineData(NotifyReasons.BurstLimit, "Not sent: notification burst limit reached (12 per minute). Combine messages or try again shortly.")]
+    [InlineData(NotifyReasons.DailyBudget, "Not sent: daily notification limit reached (240 per day).")]
+    public void Rejected_NamesTheLimit(string reason, string expected)
     {
-        var queued = new QueueForDigest(NotifyTestKit.Winter(11), NotifyReasons.HourlyBudget, NotifyTestKit.Winter(23));
-
-        var text = NotifyMessages.Queued(queued, "nq_2", NotifySettings.Default, NotifyTestKit.Winter(10, 20), Paris);
-
-        Assert.Equal("Not sent now (hourly notification budget of 4 used). Queued as nq_2 for the 11:00 digest. Do not resend.", text);
+        Assert.Equal(expected, NotifyMessages.Rejected(new RejectNotification(reason), NotifySettings.Default));
     }
 
     [Fact]

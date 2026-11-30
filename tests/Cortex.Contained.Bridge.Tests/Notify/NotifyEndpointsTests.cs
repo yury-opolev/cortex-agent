@@ -56,12 +56,12 @@ public sealed class NotifyEndpointsTests
     public async Task UpdateSettings_RejectedByAgent_Returns400WithErrors()
     {
         this.agent.UpdateSettingsAsync(Arg.Any<NotifySettingsPatchDto>(), Arg.Any<CancellationToken>())
-            .Returns(new NotifySettingsUpdateResultDto { Applied = false, Errors = ["hourlyBudget must not exceed dailyBudget."], Settings = new NotifySettingsDto() });
+            .Returns(new NotifySettingsUpdateResultDto { Applied = false, Errors = ["burstPerMinute must not exceed dailyBudget."], Settings = new NotifySettingsDto() });
 
-        var result = await NotifyEndpoints.UpdateSettingsAsync(this.agent, new NotifySettingsPatchDto { HourlyBudget = 50 }, CancellationToken.None);
+        var result = await NotifyEndpoints.UpdateSettingsAsync(this.agent, new NotifySettingsPatchDto { BurstPerMinute = 500 }, CancellationToken.None);
 
         Assert.Equal(400, StatusOf(result));
-        Assert.Equal("hourlyBudget must not exceed dailyBudget.", BodyOf(result).GetProperty("errors")[0].GetString());
+        Assert.Equal("burstPerMinute must not exceed dailyBudget.", BodyOf(result).GetProperty("errors")[0].GetString());
     }
 
     [Fact]

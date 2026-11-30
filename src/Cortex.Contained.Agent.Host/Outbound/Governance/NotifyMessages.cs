@@ -11,14 +11,19 @@ public static class NotifyMessages
     {
         ArgumentNullException.ThrowIfNull(queued);
         ArgumentNullException.ThrowIfNull(settings);
-        var why = queued.Reason switch
-        {
-            NotifyReasons.QuietHours => "quiet hours " + settings.QuietWindowText,
-            NotifyReasons.HourlyBudget => string.Create(CultureInfo.InvariantCulture, $"hourly notification budget of {settings.HourlyBudget} used"),
-            _ => string.Create(CultureInfo.InvariantCulture, $"daily notification budget of {settings.DailyBudget} used"),
-        };
+        var why = "quiet hours " + settings.QuietWindowText;
         var text = $"Not sent now ({why}). Queued as {queueId} for the {StateTime.Clock(queued.ReleaseAt, now, zone)} digest. Do not resend.";
         return queued.UrgentQuotaExceeded ? UrgentPrefix(settings) + "governed as a normal notification: " + text : text;
+    }
+
+    /// <summary>The burst or daily cap rejected the send (nothing queued).</summary>
+    public static string Rejected(RejectNotification rejected, NotifySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(rejected);
+        ArgumentNullException.ThrowIfNull(settings);
+        return rejected.Reason == NotifyReasons.BurstLimit
+            ? string.Create(CultureInfo.InvariantCulture, $"Not sent: notification burst limit reached ({settings.BurstPerMinute} per minute). Combine messages or try again shortly.")
+            : string.Create(CultureInfo.InvariantCulture, $"Not sent: daily notification limit reached ({settings.DailyBudget} per day).");
     }
 
     /// <summary>A mute rule suppressed the send.</summary>

@@ -183,11 +183,10 @@ public sealed partial class MessageStore : IOutboxStore
         cmd.CommandText = $"""
             SELECT COUNT(*) FROM Outbox
             WHERE Kind IN {PolicyGatedKinds} AND State <> 'suppressed' AND CreatedAt >= @since
-              AND (@runId IS NULL OR RunId = @runId) AND (@channelId IS NULL OR ChannelId = @channelId);
+              AND (@runId IS NULL OR RunId = @runId);
             """;
         cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(since));
         cmd.Parameters.AddWithValue("@runId", (object?)scope.RunId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@channelId", (object?)scope.ChannelId ?? DBNull.Value);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
     }
 

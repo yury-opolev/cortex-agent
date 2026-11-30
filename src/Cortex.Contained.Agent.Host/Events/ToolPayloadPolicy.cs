@@ -51,7 +51,7 @@ public static class ToolPayloadPolicy
     private static readonly FrozenSet<string> metadataOnly = FrozenSet.ToFrozenSet(
     [
         "file_read", "file_write", "file_edit", "file_delete", "grep", "run_command",
-        "send_message", "transfer_session", "revert_transfer", "no_reply",
+        "send_message", "transfer_session", "revert_transfer",
         "self_notes_read", "self_notes_write", "context_bootstrap_update",
         "memory_ingest", "memory_update", "memory_delete", "todos_delete",
         "sub_agent_send", "sub_agent_stop", "sub_agent_set_goal",

@@ -74,20 +74,6 @@ public sealed class OutboundPolicyTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Evaluate_PerChannelAndGlobalHourlyCaps()
-    {
-        var options = new OutboxOptions { ProactivePerRun = 100, ProactivePerChannelPerHour = 2, ProactiveGlobalPerHour = 3 };
-        await this.SeedAsync("a", "a");
-        await this.SeedAsync("b", "b");
-
-        Assert.Contains("to discord-dm", (await this.Policy(options).EvaluateAsync(this.Candidate("c"), CancellationToken.None)).Message, StringComparison.Ordinal);
-
-        await this.SeedAsync("v", "v", channel: "voice-default");
-        var other = this.Candidate("d") with { ChannelId = "webchat-default", ContentHash = OutboundContent.Hash("webchat-default", "d") };
-        Assert.Contains("per hour; not sent", (await this.Policy(options).EvaluateAsync(other, CancellationToken.None)).Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Breaker_OpensAtThreshold_HalfOpenAllowsOneProbe_FailedProbeDoublesCooldown()
     {
         var breaker = this.Breaker(threshold: 5);

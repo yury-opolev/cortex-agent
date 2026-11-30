@@ -28,7 +28,7 @@ public sealed class ReplyObligation
     /// <summary>The turn answers a directed owner message.</summary>
     public bool Directed { get; private set; }
 
-    /// <summary>Directed and the reply rule is on: nudge, fallback and outcome recording apply.</summary>
+    /// <summary>Directed and the reply rule is on: outcome recording applies.</summary>
     public bool Required { get; private set; }
 
     /// <summary>The directed message the outcome is recorded under when it differs from the turn's own (an upgraded turn); null otherwise.</summary>
@@ -52,24 +52,6 @@ public sealed class ReplyObligation
     /// <summary>Stored row of the directed message; 0 when none.</summary>
     public long UserMessageRowId { get; }
 
-    /// <summary><c>no_reply</c> was called.</summary>
-    public bool NoReplyRequested { get; private set; }
-
-    /// <summary>The <c>no_reply</c> reason (enum value only, never the note).</summary>
-    public string? NoReplyReason { get; private set; }
-
-    /// <summary>Text accompanied <c>no_reply</c> and was delivered instead.</summary>
-    public bool NoReplyOverridden { get; private set; }
-
-    /// <summary>A pre-tool segment reached (or may have reached) the owner.</summary>
-    public bool SegmentDelivered { get; private set; }
-
-    /// <summary>The nudge was used.</summary>
-    public bool Nudged { get; private set; }
-
-    /// <summary>Assistant text that was never delivered (nudge-round text that came with skipped tool calls).</summary>
-    public string? UndeliveredText { get; private set; }
-
     /// <summary>The turn's reply send, once made.</summary>
     public OutboxResult? Reply { get; private set; }
 
@@ -78,27 +60,6 @@ public sealed class ReplyObligation
 
     /// <summary>Correlation ids of directed messages merged into this turn mid-flight.</summary>
     public IReadOnlyList<string> MergedCorrelationIds => this.merged;
-
-    /// <summary>Records a <c>no_reply</c> call.</summary>
-    /// <param name="reason">The enum reason.</param>
-    public void RequestNoReply(string reason)
-    {
-        this.NoReplyRequested = true;
-        this.NoReplyReason = reason;
-    }
-
-    /// <summary>Text won over <c>no_reply</c>.</summary>
-    public void MarkNoReplyOverridden() => this.NoReplyOverridden = true;
-
-    /// <summary>A segment reached the owner.</summary>
-    public void MarkSegmentDelivered() => this.SegmentDelivered = true;
-
-    /// <summary>The nudge was spent.</summary>
-    public void MarkNudged() => this.Nudged = true;
-
-    /// <summary>Keeps undelivered assistant text for the fallback.</summary>
-    /// <param name="text">The text.</param>
-    public void RecordUndeliveredText(string text) => this.UndeliveredText = text;
 
     /// <summary>Records the reply send.</summary>
     /// <param name="result">The send result.</param>

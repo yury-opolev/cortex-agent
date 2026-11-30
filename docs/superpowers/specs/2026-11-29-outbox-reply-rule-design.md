@@ -270,3 +270,11 @@ Integration tests (real SQLite `MessageStore`, one run with encryption on):
 - **Persist-before-send** changes the chat UI (undelivered rows appear, greyed) and the re-seed filter. `Undelivered` must be excluded everywhere `Proactive` is read.
 - **Breaker state in memory** resets on restart (accepted). The sliding caps are durable.
 - **Cross-source duplicates** between a task firing and a conversation in different dedup scopes remain possible (accepted for v1).
+
+## Amendment 2026-11-30
+
+The per-channel (12/h) and global (30/h) hourly proactive caps were removed; the governance burst and daily caps are the only volume limits. The per-run cap remains.
+
+## Amendment 2026-11-30 (reply rule)
+
+The `no_reply` tool and the nudge/fallback mechanism (`segment_only`, `fallback_text`, `fallback_notice`, `fallbackNotice`/`voiceFallbackNotice`, the `nudge` option, the static `no_reply` system-prompt line) were removed. Evidence: only about 1 of 500 directed replies in 10 days ended empty, while `no_reply` being a no-op on turns without an obligation (timers, scheduled tasks, follow-ups) made the model repeat it until the doom-loop guard spoke a canned apology to the owner. A directed turn that ends with empty text now sends nothing and records `reply_outcome{outcome: empty}`; `replied`, `reply_failed`, `error_notice`, `cancelled` and `merged` and the one-reply-per-correlation idempotency are unchanged. In background turns a doom loop stops quietly.

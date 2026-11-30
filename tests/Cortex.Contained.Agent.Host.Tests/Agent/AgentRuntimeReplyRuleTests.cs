@@ -36,6 +36,8 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     private readonly ReplyRuleOptions options = new();
     private readonly AgentMessageChannel queue = new();
     private readonly AgentRuntime runtime;
+    private readonly SubagentSessionStore subagents;
+    private bool rejectFollowups;
 
     public AgentRuntimeReplyRuleTests()
     {
@@ -71,16 +73,19 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         accessor.SetConnectionId("conn");
         var recorder = new DeliveryRecorder(this.store, TimeProvider.System, NullLogger<DeliveryRecorder>.Instance);
         var transport = new BridgeOutboundTransport(() => accessor.Client, static () => false, static () => new OutboxOptions(), TimeProvider.System);
-        var outbox = new Outbox(this.store, this.store, transport, static () => new OutboxOptions(), TimeProvider.System, NullLogger<Outbox>.Instance, recorder);
+        var inner = new Outbox(this.store, this.store, transport, static () => new OutboxOptions(), TimeProvider.System, NullLogger<Outbox>.Instance, recorder);
+        var outbox = new FollowupRejectingOutbox(inner, () => this.rejectFollowups);
+        Directory.CreateDirectory(this.dir);
+        this.subagents = new SubagentSessionStore(this.dir, NullLogger<SubagentSessionStore>.Instance);
         var replyOptions = Substitute.For<IOptionsMonitor<ReplyRuleOptions>>();
         replyOptions.CurrentValue.Returns(this.options);
         var imageAging = Substitute.For<IOptionsMonitor<ImageAgingConfig>>();
         imageAging.CurrentValue.Returns(new ImageAgingConfig());
         this.runtime = new AgentRuntime(
-            sessions, this.llm, new ToolRegistry([new NoReplyTool(), this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
+            sessions, this.llm, new ToolRegistry([this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
             this.queue, accessor, activeChannels, Substitute.For<IHttpClientFactory>(), Path.GetTempPath(), this.dir,
             NullLogger<AgentRuntime>.Instance, new ModelProvider(), imageAging,
-            messageStore: this.store, deliveries: recorder, outbox: outbox,
+            messageStore: this.store, deliveries: recorder, outbox: outbox, subagentStore: this.subagents,
             replyRuleOptions: replyOptions,
             replyOutcomes: new ReplyOutcomeRecorder(this.store, TimeProvider.System, NullLogger<ReplyOutcomeRecorder>.Instance));
     }
@@ -92,6 +97,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         this.gateRelease.TrySetResult();
         await this.runtime.StopProcessingAsync(CancellationToken.None);
         await this.store.DisposeAsync();
+        this.subagents.Dispose();
         SqliteConnection.ClearAllPools();
         try { Directory.Delete(this.dir, recursive: true); } catch { /* best effort */ }
     }
@@ -213,31 +219,6 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         .Count(m => m.Role == "assistant");
 
     [Fact]
-    public async Task TextWithNoReply_ThenMergedDirectedMessage_BothAnswersSent()
-    {
-        this.Script(
-            () => Calls("Sure, noted.", ("gate", "{}"), ("no_reply", """{"reason":"ack_only"}""")),
-            () => Text("Second answer."));
-
-        await this.SendAsync("n1");
-        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await this.SendAsync("n2");
-        await this.WaitForPendingAsync();
-        this.gateRelease.TrySetResult();
-
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(await this.OutcomeAsync("n1")));
-        Assert.Equal(ReplyOutcomes.Merged, Outcome(await this.OutcomeAsync("n2")));
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (this.Completes().Count(c => !c.IsThinking) < 2 && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.Equal(["Sure, noted.", "Second answer."], this.Completes().Where(c => !c.IsThinking).Select(c => c.FullText).ToArray());
-        Assert.Equal(2, this.AssistantRows());
-    }
-
-    [Fact]
     public async Task DirectedMessageMergedIntoSubagentTurn_UpgradesToReplyWithOutcome()
     {
         this.Script(
@@ -266,12 +247,182 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         Assert.Equal("reply", (string?)row.Payload["kind"]);
     }
 
+    // Stands in for the governance burst/daily rejection: nothing sent, nothing stored, no outbox row.
+    private sealed class FollowupRejectingOutbox(IOutbox inner, Func<bool> reject) : IOutbox
+    {
+        public Task<OutboxResult> SendAsync(OutboundRequest request, CancellationToken cancellationToken) =>
+            request.Kind == OutboundKind.Followup && reject()
+                ? Task.FromResult(new OutboxResult(null, OutboxState.Suppressed, null) { Rejection = "Not sent: notification burst limit reached (12 per minute). Combine messages or try again shortly." })
+                : inner.SendAsync(request, cancellationToken);
+    }
+
+    [Fact]
+    public async Task Followup_RejectedByGovernance_StillConfirmsTheSubagentNotification()
+    {
+        this.rejectFollowups = true;
+        this.subagents.Create(new SubagentTask
+        {
+            TaskId = "sa-1",
+            ParentConversation = Conversation,
+            ParentChannel = Conversation,
+            Description = "worker",
+            Prompt = "do it",
+            State = SubagentTaskState.Running,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        this.subagents.TrySetTerminalResult("sa-1", new SubagentExecutionResult(SubagentTaskState.Completed, "done"));
+        this.Script(() => Text("The worker finished."));
+
+        await this.queue.EnqueueAsync(new AgentMessage
+        {
+            ConversationId = Conversation,
+            ChannelId = Conversation,
+            Text = "worker finished",
+            Source = AgentMessageSource.SubagentCompletion,
+            CorrelationId = "sa-1",
+            SubagentTaskId = "sa-1",
+        }, CancellationToken.None);
+        await this.WaitForRequestsAsync(1);
+
+        Assert.Empty(this.Completes());
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-1")!.NotificationState);
+    }
+
+    private async Task EnqueueBackgroundAsync() => await this.queue.EnqueueAsync(new AgentMessage
+    {
+        ConversationId = Conversation,
+        ChannelId = Conversation,
+        Text = "worker finished",
+        Source = AgentMessageSource.SubagentCompletion,
+        CorrelationId = "bg1",
+    }, CancellationToken.None);
+
+    private async Task WaitForRequestsAsync(int count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (this.requests)
+            {
+                if (this.requests.Count >= count)
+                {
+                    break;
+                }
+            }
+
+            await Task.Delay(10);
+        }
+
+        // Room for an unwanted extra LLM call or delivery to show up.
+        await Task.Delay(500);
+    }
+
+    [Fact]
+    public async Task DoomLoop_InBackgroundTurn_StopsQuietlyWithoutSpeakingToTheOwner()
+    {
+        this.Script(
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Text("must not be asked for"));
+
+        await this.EnqueueBackgroundAsync();
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Equal(3, this.requests.Count);
+        Assert.Empty(this.Completes());
+        var history = this.runtime.GetOrCreateSessionForTest(Conversation).GetHistory();
+        var answered = history.Where(m => m.Role == "tool").GroupBy(m => m.ToolCallId).ToDictionary(g => g.Key!, g => g.Count());
+        foreach (var call in history.Where(m => m.Role == "assistant").SelectMany(m => m.ToolCalls ?? []).GroupBy(c => c.Id))
+        {
+            Assert.Equal(call.Count(), answered.GetValueOrDefault(call.Key));
+        }
+    }
+
+    private void CreateFinishedSubagent(string taskId)
+    {
+        this.subagents.Create(new SubagentTask
+        {
+            TaskId = taskId,
+            ParentConversation = Conversation,
+            ParentChannel = Conversation,
+            Description = "worker",
+            Prompt = "do it",
+            State = SubagentTaskState.Running,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        this.subagents.TrySetTerminalResult(taskId, new SubagentExecutionResult(SubagentTaskState.Completed, "done"));
+    }
+
+    private Task EnqueueCompletionAsync(string taskId) => this.queue.EnqueueAsync(new AgentMessage
+    {
+        ConversationId = Conversation,
+        ChannelId = Conversation,
+        Text = "worker finished",
+        Source = AgentMessageSource.SubagentCompletion,
+        CorrelationId = taskId,
+        SubagentTaskId = taskId,
+    }, CancellationToken.None).AsTask();
+
+    [Fact]
+    public async Task DoomLoop_InFollowupTurn_ConfirmsTheCompletionSoItIsNotRedelivered()
+    {
+        this.CreateFinishedSubagent("sa-3");
+        this.Script(() => Call(null, "work", "{}"), () => Call(null, "work", "{}"), () => Call(null, "work", "{}"));
+
+        await this.EnqueueCompletionAsync("sa-3");
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Empty(this.Completes());
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-3")!.NotificationState);
+    }
+
+    [Fact]
+    public async Task EmptyFinalText_DirectedTurnThatConsumedACompletion_ConfirmsItSoItIsNotRedelivered()
+    {
+        this.CreateFinishedSubagent("sa-4");
+        this.Script(() => Call(null, "gate", "{}"), Empty);
+
+        await this.SendAsync("t10");
+        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await this.EnqueueCompletionAsync("sa-4");
+        await this.WaitForPendingAsync();
+        this.gateRelease.TrySetResult();
+
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(await this.OutcomeAsync("t10")));
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-4")!.NotificationState);
+    }
+
+    [Fact]
+    public async Task SegmentThenEmptyFinalText_DirectedTurn_RecordsSegmentOnly()
+    {
+        this.Script(() => Call("Let me check…", "work", "{}"), Empty);
+
+        await this.SendAsync("t11");
+
+        Assert.Equal(ReplyOutcomes.SegmentOnly, Outcome(await this.OutcomeAsync("t11")));
+    }
+
+    [Fact]
+    public async Task DoomLoop_InDirectedTurn_StillTellsTheOwner()
+    {
+        this.Script(
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"));
+
+        await this.SendAsync("dl1");
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Contains(this.Completes(), c => c.FullText.Contains("stuck in a loop", StringComparison.Ordinal));
+    }
+
     private async Task<string> OperationOfAsync(string outboxId) =>
         (await this.store.GetOutboxAsync(outboxId, CancellationToken.None))!.OperationId;
     // ── tests ───────────────────────────────────────────────────────
 
     [Fact]
-    public async Task Text_Replied_AndSystemPromptCarriesTheRule()
+    public async Task Text_Replied()
     {
         this.Script(() => Text("answer"));
 
@@ -279,100 +430,54 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         var outcome = await this.OutcomeAsync("t1");
 
         Assert.Equal(ReplyOutcomes.Replied, Outcome(outcome));
-        Assert.False((bool)outcome.Payload["nudged"]!);
         Assert.Equal("sent", (string?)outcome.Payload["delivery"]);
         Assert.Equal("answer", Assert.Single(this.Completes()).FullText);
-        Assert.Contains("no_reply(reason)", this.requests[0].Messages[0].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("no_reply", this.requests[0].Messages[0].Content, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task EmptyThenText_OneNudge_NeverStoredInHistory()
+    public async Task EmptyFinalText_DirectedTurn_SendsNothingAndRecordsEmpty()
     {
-        this.Script(Empty, () => Text("here you go"));
+        this.Script(Empty, () => Text("must not be asked for"));
 
         await this.SendAsync("t2");
         var outcome = await this.OutcomeAsync("t2");
 
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(outcome));
-        Assert.True((bool)outcome.Payload["nudged"]!);
-        Assert.DoesNotContain(this.requests[0].Messages, m => m.Content == ReplyRule.NudgeText);
-        Assert.Contains(this.requests[1].Messages, m => m.Content == ReplyRule.NudgeText);
-        Assert.DoesNotContain(this.runtime.GetOrCreateSessionForTest(Conversation).GetHistory(), m => m.Content == ReplyRule.NudgeText);
-    }
-
-    [Fact]
-    public async Task EmptyTwice_FallbackNotice()
-    {
-        this.Script(Empty, Empty);
-
-        await this.SendAsync("t3");
-
-        Assert.Equal(ReplyOutcomes.FallbackNotice, Outcome(await this.OutcomeAsync("t3")));
-        Assert.Equal(this.options.FallbackNotice, this.Completes()[^1].FullText);
-        Assert.Equal(2, this.requests.Count);
-    }
-
-    [Fact]
-    public async Task SegmentThenSilence_SegmentOnly_NothingMoreSent()
-    {
-        this.Script(() => Call("Let me check…", "work", "{}"), Empty, Empty);
-
-        await this.SendAsync("t4");
-
-        Assert.Equal(ReplyOutcomes.SegmentOnly, Outcome(await this.OutcomeAsync("t4")));
-        var sent = Assert.Single(this.Completes());
-        Assert.True(sent.IsThinking);
-    }
-
-    [Fact]
-    public async Task NoReply_NothingSent_ReasonRecorded_NoFurtherLlmCall()
-    {
-        this.Script(() => Call(null, "no_reply", """{"reason":"ack_only"}"""));
-
-        await this.SendAsync("t5");
-        var outcome = await this.OutcomeAsync("t5");
-
-        Assert.Equal(ReplyOutcomes.NoReply, Outcome(outcome));
-        Assert.Equal("ack_only", (string?)outcome.Payload["reason"]);
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(outcome));
+        Assert.Null(outcome.Payload["outboxId"]);
         Assert.Empty(this.Completes());
         Assert.Single(this.requests);
     }
 
     [Fact]
-    public async Task TextWithNoReply_TextWins()
+    public async Task ToolThenEmptyFinalText_DirectedTurn_OneRoundAfterTheToolsAndNothingSent()
     {
-        this.Script(() => Call("Sure, noted.", "no_reply", """{"reason":"ack_only"}"""));
+        this.Script(() => Call(null, "work", "{}"), Empty, () => Text("must not be asked for"));
 
-        await this.SendAsync("t6");
+        await this.SendAsync("t3");
 
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(await this.OutcomeAsync("t6")));
-        var sent = Assert.Single(this.Completes());
-        Assert.Equal("Sure, noted.", sent.FullText);
-        Assert.False(sent.IsThinking);
-        Assert.Single(this.requests);
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(await this.OutcomeAsync("t3")));
+        Assert.Empty(this.Completes());
+        Assert.Equal(2, this.requests.Count);
     }
 
     [Fact]
-    public async Task NudgeRoundTools_NotExecuted_TheirTextBecomesTheReply()
+    public async Task ToolThenEmptyFinalText_TimerRun_OneRoundAfterTheToolsAndNothingSent()
     {
-        this.Script(Empty, () => Call("Partial answer.", "work", "{}"));
+        this.Script(() => Call(null, "work", "{}"), Empty, () => Text("must not be asked for"));
 
-        await this.SendAsync("t7");
+        await this.queue.EnqueueAsync(new AgentMessage
+        {
+            ConversationId = Conversation,
+            ChannelId = Conversation,
+            Text = "rest over",
+            Source = AgentMessageSource.SessionTimer,
+            CorrelationId = "tm1",
+        }, CancellationToken.None);
+        await this.WaitForRequestsAsync(2);
 
-        Assert.Equal(ReplyOutcomes.FallbackText, Outcome(await this.OutcomeAsync("t7")));
-        await this.work.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ToolExecutionContext>(), Arg.Any<CancellationToken>());
-        Assert.Equal("Partial answer.", this.Completes()[^1].FullText);
-    }
-
-    [Fact]
-    public async Task Voice_UsesVoiceFallbackNotice()
-    {
-        this.Script(Empty, Empty);
-
-        await this.SendAsync("t8", isVoice: true);
-
-        Assert.Equal(ReplyOutcomes.FallbackNotice, Outcome(await this.OutcomeAsync("t8")));
-        Assert.Equal("Done.", this.Completes()[^1].FullText);
+        Assert.Equal(2, this.requests.Count);
+        Assert.Empty(this.Completes());
     }
 
     [Fact]
