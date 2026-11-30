@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Tool execution records call → result evidence attributed to the current run.</summary>
+[Collection("ToolOutputTruncator")]
 public sealed class ToolRegistryEventTests : IAsyncDisposable
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"tool-events-{Guid.NewGuid():N}");
@@ -18,6 +19,8 @@ public sealed class ToolRegistryEventTests : IAsyncDisposable
 
     public ToolRegistryEventTests()
     {
+        // Spill files of the large-output test go to this test's own directory (the truncator's directory is static).
+        ToolOutputTruncator.Initialize(this.tempDir);
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.secrets.Load(new LlmCredentials { Providers = [] });
     }

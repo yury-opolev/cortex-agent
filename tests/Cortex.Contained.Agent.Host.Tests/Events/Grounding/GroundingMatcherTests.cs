@@ -160,6 +160,7 @@ public sealed class GroundingMatcherTests
         watch.Stop();
 
         Assert.True(text.Length >= 10_000);
-        Assert.True(watch.ElapsedMilliseconds < 50, $"{watch.ElapsedMilliseconds} ms");
+        // A guard against pathological (quadratic) behaviour, not a benchmark: it must hold on a loaded CI machine.
+        Assert.True(watch.ElapsedMilliseconds < 500, $"{watch.ElapsedMilliseconds} ms");
     }
 }

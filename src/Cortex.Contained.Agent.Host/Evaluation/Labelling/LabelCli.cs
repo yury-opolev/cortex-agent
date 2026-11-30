@@ -91,9 +91,26 @@ public static class LabelCli
         {
             // The copy holds raw text: it never outlives the job.
             SqliteConnection.ClearAllPools();
-            if (Directory.Exists(runDirectory))
+            DeleteWithRetry(runDirectory);
+        }
+    }
+
+    // A just-closed SQLite file can stay locked for a moment on Windows (scanners, delayed handle release).
+    private static void DeleteWithRetry(string directory)
+    {
+        for (var attempt = 1; Directory.Exists(directory); attempt++)
+        {
+            try
             {
-                Directory.Delete(runDirectory, recursive: true);
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException) when (attempt < 10)
+            {
+                Thread.Sleep(100 * attempt);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 10)
+            {
+                Thread.Sleep(100 * attempt);
             }
         }
     }
