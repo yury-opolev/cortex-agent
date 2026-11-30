@@ -47,8 +47,8 @@ public class SubagentCompletionNoticeTests
         var text = SubagentCompletionNotice.Build(Task(SubagentTaskState.Completed));
 
         Assert.DoesNotContain("respond to the user", text, StringComparison.Ordinal);
-        Assert.Contains("Do not announce that the task finished", text, StringComparison.Ordinal);
-        Assert.Contains("end your turn without any text", text, StringComparison.Ordinal);
+        Assert.Contains("never just report that the task is done", text, StringComparison.Ordinal);
+        Assert.Contains("end your turn with no text", text, StringComparison.Ordinal);
     }
 
     // ── Failed: the actual bug ─────────────────────────────────────────
