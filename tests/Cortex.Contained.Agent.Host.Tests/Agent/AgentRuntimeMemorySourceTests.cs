@@ -118,13 +118,20 @@ public sealed class AgentRuntimeMemorySourceTests : IAsyncDisposable
             },
             CancellationToken.None);
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await Task.Delay(100);
+
+        // The response-complete callback fires before the assistant row is stored and tagged: poll for the state asserted below.
+        var session = this.runtime.GetOrCreateSessionForTest("conv-src");
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!session.PeekAllExtractionEntries().Any(e => e.Role == "assistant" && e.SourceRef is not null) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
 
         var stored = await this.messageStore.GetMessagesAsync("webchat-src");
         var userRow = stored.Single(m => m.Role == "user").Id;
         var assistantRow = stored.Last(m => m.Role == "assistant").Id;
         Assert.Equal(userRow, this.toolSawUserMessageRowId);
-        var entries = this.runtime.GetOrCreateSessionForTest("conv-src").PeekAllExtractionEntries();
+        var entries = session.PeekAllExtractionEntries();
         Assert.Equal(MemorySources.Message(userRow), entries.Single(e => e.Role == "user").SourceRef);
         Assert.Equal(MemorySources.Message(assistantRow), entries.Single(e => e.Role == "assistant").SourceRef);
     }
