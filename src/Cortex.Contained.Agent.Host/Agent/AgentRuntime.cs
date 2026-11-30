@@ -1081,6 +1081,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                     latency, consumedSubagentTaskIds, mode, cancellationToken).ConfigureAwait(false);
                 if (roundOutcome == ToolRoundOutcome.DoomHalted)
                 {
+                    if (followupSourceId is not null && !reply.Directed)
+                    {
+                        this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+                    }
+
                     // As above: leave finalText null but still run the epilogue.
                     turnEnd = ReplyTurnEnd.Errored;
                     break;
@@ -1088,6 +1093,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 if (roundOutcome == ToolRoundOutcome.EndTurn)
                 {
+                    if (followupSourceId is not null && !reply.Required && reply.EndTurnRequested)
+                    {
+                        // Silence was chosen on a follow-up: nothing to send and nothing to redeliver.
+                        this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+                    }
+
                     break;
                 }
 
@@ -1455,6 +1466,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             this.LogDoomLoopDetected(session.ConversationId, toolCalls[^1].Name);
 
+            if (!turnContext.Reply.Directed)
+            {
+                // A timer, scheduled task or follow-up has nobody waiting on this turn: stop quietly, never speak the canned apology.
+                foreach (var toolCall in toolCalls)
+                {
+                    session.AddMessage(new LlmMessage { Role = "tool", Content = ReplyRule.SkippedToolResult, ToolCallId = toolCall.Id });
+                }
+
+                return ToolRoundOutcome.DoomHalted;
+            }
+
             // Add a text response explaining the issue
             var doomMessage = "I appear to be stuck in a loop making the same tool call repeatedly. " +
                 "Let me stop and summarize what I've accomplished so far.";
@@ -1611,7 +1633,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             session.LastCompactionRound = round;
         }
 
-        var noReplyThisRound = turnContext.Reply.NoReplyRequested && toolCalls.Any(c => ReplyRule.IsNoReply(c.Name));
+        var noReplyThisRound = (turnContext.Reply.NoReplyRequested || turnContext.Reply.EndTurnRequested) && toolCalls.Any(c => ReplyRule.IsNoReply(c.Name));
         if ((mode.NudgeRound || noReplyThisRound) && !mergedDirected)
         {
             return ToolRoundOutcome.EndTurn;

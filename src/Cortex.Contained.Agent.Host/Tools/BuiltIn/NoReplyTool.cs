@@ -5,9 +5,10 @@ using Cortex.Contained.Agent.Host.Agent;
 namespace Cortex.Contained.Agent.Host.Tools.BuiltIn;
 
 /// <summary>
-/// <c>no_reply</c> (spec B2): ends a directed turn without answering. Always registered on the main runtime (a stable
-/// tool list keeps the prompt cache warm); a no-op on turns without an enforced reply obligation. The optional note is
-/// validated by the schema but never stored or logged.
+/// <c>no_reply</c> (spec B2): ends the turn without sending anything. Always registered on the main runtime (a stable
+/// tool list keeps the prompt cache warm). A directed turn records the outcome; a turn without a reply obligation
+/// (session timer, scheduled task, follow-up) just ends silently — without it the model repeats the call until the
+/// doom-loop guard fires. The optional note is validated by the schema but never stored or logged.
 /// </summary>
 internal sealed class NoReplyTool : IAgentTool
 {
@@ -19,9 +20,10 @@ internal sealed class NoReplyTool : IAgentTool
 
     /// <inheritdoc />
     public string Description =>
-        "End this turn WITHOUT replying to the owner. Use only when the owner's message truly needs no answer: "
+        "End this turn WITHOUT sending anything. In a conversation with the owner use it only when their message truly needs no answer: "
         + "a plain acknowledgement, something you already handled with an action, or the owner asked you to stay quiet. "
-        + "If you also write text in the same message, the text is sent and this call is ignored.";
+        + "In a background run (timer, scheduled task, background-task completion) call it once when there is nothing to tell the owner. "
+        + "The turn ends immediately: do not call it again. If you also write text in the same message in a conversation with the owner, the text is sent and this call is ignored.";
 
     /// <inheritdoc />
     public string ParametersSchema => """
@@ -57,7 +59,8 @@ internal sealed class NoReplyTool : IAgentTool
 
         if (!context.Reply.Required)
         {
-            return Task.FromResult(AgentToolResult.Ok("Nothing to deliver: this turn has no reply obligation."));
+            context.Reply.RequestEndTurn();
+            return Task.FromResult(AgentToolResult.Ok("Nothing will be sent; the turn ends now."));
         }
 
         context.Reply.RequestNoReply(reason);

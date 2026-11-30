@@ -55,6 +55,9 @@ public sealed class ReplyObligation
     /// <summary><c>no_reply</c> was called.</summary>
     public bool NoReplyRequested { get; private set; }
 
+    /// <summary><c>no_reply</c> was called in a turn that owes no reply (timer, scheduled task, follow-up): the turn ends silently after the round.</summary>
+    public bool EndTurnRequested { get; private set; }
+
     /// <summary>The <c>no_reply</c> reason (enum value only, never the note).</summary>
     public string? NoReplyReason { get; private set; }
 
@@ -86,6 +89,9 @@ public sealed class ReplyObligation
         this.NoReplyRequested = true;
         this.NoReplyReason = reason;
     }
+
+    /// <summary>Records a <c>no_reply</c> call in a turn without a reply obligation: ends the turn, sends nothing.</summary>
+    public void RequestEndTurn() => this.EndTurnRequested = true;
 
     /// <summary>Text won over <c>no_reply</c>.</summary>
     public void MarkNoReplyOverridden() => this.NoReplyOverridden = true;

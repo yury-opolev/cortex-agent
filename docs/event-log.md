@@ -246,8 +246,10 @@ outcome.
 subagents): `{reason: ack_only|handled_by_action|owner_asked_silence|duplicate|other, note?: ≤120}`. The round runs, then
 the turn ends with no further LLM call and nothing is sent. If the same assistant message also has text, the text wins
 (it is delivered as the reply, outcome `replied`, `no_reply_overridden` is logged). On a turn without an enforced
-obligation (non-directed, or the rule disabled) it is a no-op returning "Nothing to deliver". The note is never stored
-or logged. When a directed message was merged into the same round, the turn does not end.
+obligation (timer, scheduled task, follow-up, or the rule disabled) it still ends the turn silently after the round
+(no outcome is recorded); otherwise the model repeats the call until the doom-loop guard fires. That guard, in a turn
+that does not answer a directed owner message, stops the turn quietly (warning log only) instead of sending the "stuck
+in a loop" apology. The note is never stored or logged. When a directed message was merged into the same round, the turn does not end.
 
 **Turn-end decision** (`ReplyRule.Decide`, applied by `AgentRuntime`):
 

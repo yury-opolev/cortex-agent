@@ -30,14 +30,15 @@ public sealed class NoReplyToolTests
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
-    public async Task Execute_NoEnforcedObligation_HarmlessNoOp(bool directed, bool enforced)
+    public async Task Execute_NoObligation_EndsTheTurnSilentlyWithoutRecordingAnOutcome(bool directed, bool enforced)
     {
         var context = Context(directed, enforced);
 
         var result = await this.tool.ExecuteAsync("""{"reason":"other"}""", context, CancellationToken.None);
 
         Assert.True(result.Success);
-        Assert.Contains("Nothing to deliver", result.Content, StringComparison.Ordinal);
+        Assert.Contains("the turn ends now", result.Content, StringComparison.Ordinal);
+        Assert.True(context.Reply.EndTurnRequested);
         Assert.False(context.Reply.NoReplyRequested);
     }
 

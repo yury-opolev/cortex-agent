@@ -266,6 +266,79 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         Assert.Equal("reply", (string?)row.Payload["kind"]);
     }
 
+    private async Task EnqueueBackgroundAsync() => await this.queue.EnqueueAsync(new AgentMessage
+    {
+        ConversationId = Conversation,
+        ChannelId = Conversation,
+        Text = "worker finished",
+        Source = AgentMessageSource.SubagentCompletion,
+        CorrelationId = "bg1",
+    }, CancellationToken.None);
+
+    private async Task WaitForRequestsAsync(int count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (this.requests)
+            {
+                if (this.requests.Count >= count)
+                {
+                    break;
+                }
+            }
+
+            await Task.Delay(10);
+        }
+
+        // Room for an unwanted extra LLM call or delivery to show up.
+        await Task.Delay(500);
+    }
+
+    [Fact]
+    public async Task NoReply_InBackgroundTurn_EndsTheTurnAfterOneCallAndSendsNothing()
+    {
+        this.Script(
+            () => Call(null, "no_reply", """{"reason":"other"}"""),
+            () => Text("must not be asked for"));
+
+        await this.EnqueueBackgroundAsync();
+        await this.WaitForRequestsAsync(1);
+
+        Assert.Single(this.requests);
+        Assert.Empty(this.Completes());
+    }
+
+    [Fact]
+    public async Task DoomLoop_InBackgroundTurn_StopsQuietlyWithoutSpeakingToTheOwner()
+    {
+        this.Script(
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Text("must not be asked for"));
+
+        await this.EnqueueBackgroundAsync();
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Equal(3, this.requests.Count);
+        Assert.Empty(this.Completes());
+    }
+
+    [Fact]
+    public async Task DoomLoop_InDirectedTurn_StillTellsTheOwner()
+    {
+        this.Script(
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"),
+            () => Call(null, "work", "{}"));
+
+        await this.SendAsync("dl1");
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Contains(this.Completes(), c => c.FullText.Contains("stuck in a loop", StringComparison.Ordinal));
+    }
+
     private async Task<string> OperationOfAsync(string outboxId) =>
         (await this.store.GetOutboxAsync(outboxId, CancellationToken.None))!.OperationId;
     // ── tests ───────────────────────────────────────────────────────
