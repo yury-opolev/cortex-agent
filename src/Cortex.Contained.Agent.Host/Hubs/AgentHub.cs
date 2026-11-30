@@ -997,6 +997,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                     Content = m.Content,
                     Title = m.Title,
                     Tags = m.Tags.ToList(),
+                    Sources = m.Sources.Select(s => s.Ref).ToList(),
                 }).ToList(),
                 ClearExisting = true,
             }).ConfigureAwait(false);
@@ -1042,7 +1043,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
             {
                 var created = await this.memoryService.CreateAsync(
                     item.Content, item.Title, item.Tags,
-                    force: true, Context.ConnectionAborted).ConfigureAwait(false);
+                    force: true, ExportImportMapper.ImportableSources(item.Sources), Context.ConnectionAborted).ConfigureAwait(false);
 
                 // An import is the owner's deliberate content: exempt from the quarantine windows
                 // of the history purge that replaces messages (D10), whichever endpoint runs first.

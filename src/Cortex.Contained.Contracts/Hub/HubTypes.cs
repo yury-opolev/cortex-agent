@@ -516,6 +516,9 @@ public sealed record MemoryCreateRequest
     public required string Content { get; init; }
     public string? Title { get; init; }
     public List<string>? Tags { get; init; }
+
+    /// <summary>Source references to keep (tenant import); absent in older exports and ordinary creates.</summary>
+    public List<string>? Sources { get; init; }
 }
 
 /// <summary>Request to update an existing memory.</summary>
