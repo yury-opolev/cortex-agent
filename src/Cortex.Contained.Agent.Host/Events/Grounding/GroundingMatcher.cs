@@ -187,7 +187,23 @@ public static class GroundingMatcher
             return (GroundingStatus.Grounded, index.IdOf(item));
         }
 
-        return value.Kind == GroundingValueKind.Name || partial ? (GroundingStatus.Unchecked, null) : (GroundingStatus.Ungrounded, null);
+        return value.Kind == GroundingValueKind.Name || partial || HasTimeReading(value) ? (GroundingStatus.Unchecked, null) : (GroundingStatus.Ungrounded, null);
+    }
+
+    /// <summary>
+    /// A bare number written <c>H.MM</c> (Danish "7.47" for 7:47) may state a time or a duration rather than a decimal;
+    /// the evidence may hold it as one, so a miss cannot be called ungrounded.
+    /// </summary>
+    private static bool HasTimeReading(ExtractedValue value)
+    {
+        if (value.Kind != GroundingValueKind.Number || Math.Abs(value.Precision - 0.01) > Epsilon)
+        {
+            return false;
+        }
+
+        var hours = Math.Floor(value.Value + Epsilon);
+        var minutes = Math.Round((value.Value - hours) * 100);
+        return hours <= 24 && minutes < 60;
     }
 
     private static bool ContainsToken(string haystack, string needle)

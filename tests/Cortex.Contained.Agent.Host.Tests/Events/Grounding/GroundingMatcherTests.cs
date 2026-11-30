@@ -34,6 +34,19 @@ public sealed class GroundingMatcherTests
     }
 
     [Theory]
+    [InlineData("Du sov 7.47", """{"value":300}""", GroundingStatus.Unchecked)]
+    [InlineData("Du sov 7.47", Fitbit, GroundingStatus.Unchecked)]
+    [InlineData("Price 12.99", """{"value":300}""", GroundingStatus.Ungrounded)]
+    [InlineData("Ratio 7.5", """{"value":300}""", GroundingStatus.Ungrounded)]
+    [InlineData("Count 1234.47", """{"value":300}""", GroundingStatus.Ungrounded)]
+    public void Match_BareNumberMissWithATimeReading_IsUncheckedNotUngrounded(string text, string evidence, GroundingStatus expected)
+    {
+        var result = GroundingTestKit.Check(text, evidence: [("ev_1", evidence)]);
+
+        Assert.Equal(expected, Assert.Single(result.Spans).Status);
+    }
+
+    [Theory]
     [InlineData("2 hours", """{"value":120}""", GroundingStatus.Grounded)]
     [InlineData("2 hours", """{"value":97}""", GroundingStatus.Ungrounded)]
     [InlineData("467 min", "28020", GroundingStatus.Grounded)]
