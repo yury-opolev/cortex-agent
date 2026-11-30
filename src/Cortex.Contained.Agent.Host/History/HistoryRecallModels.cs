@@ -123,6 +123,9 @@ public sealed record HistoryHit(
 
     /// <summary>The reranker's relevance score when this hit was among the reranked candidates, else null.</summary>
     public double? RerankScore { get; init; }
+
+    /// <summary>This hit's own best-chunk dense similarity to the query (hybrid, dense-matched hits only), else null.</summary>
+    public double? DenseSimilarity { get; init; }
 }
 
 /// <summary>Coverage block reported with every recall response (§10).</summary>

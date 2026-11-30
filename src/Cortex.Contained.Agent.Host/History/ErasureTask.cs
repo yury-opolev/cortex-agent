@@ -18,7 +18,10 @@ public static class ErasureSteps
     /// <summary>Destroy overlapping smoke-evaluation artifacts.</summary>
     public const string SmokeArtifacts = "smoke-artifacts";
 
-    /// <summary>Erase the curated memories inside this purge's quarantine windows (owner opt-in per purge).</summary>
+    /// <summary>Remove the purged message references from memories that still have other recorded sources.</summary>
+    public const string MemorySources = "memory-sources";
+
+    /// <summary>Erase the curated memories this purge made dependent (owner opt-in per purge).</summary>
     public const string DependentMemories = "dependent-memories";
 
     /// <summary><c>VACUUM</c> of <c>messages.db</c> and the current index generation.</summary>
@@ -36,8 +39,8 @@ public static class ErasureSteps
     {
         ArgumentNullException.ThrowIfNull(scope);
         return dependentMemories == DependentMemoryAction.Delete
-            ? [Index, MessagesWal, ToolOutput, Subagents, SmokeArtifacts, DependentMemories, Vacuum]
-            : [Index, MessagesWal, ToolOutput, Subagents, SmokeArtifacts, Vacuum];
+            ? [Index, MessagesWal, ToolOutput, Subagents, SmokeArtifacts, MemorySources, DependentMemories, Vacuum]
+            : [Index, MessagesWal, ToolOutput, Subagents, SmokeArtifacts, MemorySources, Vacuum];
     }
 }
 
@@ -67,6 +70,13 @@ public sealed record ErasureTask
 
     /// <summary>Tool-output spill files referenced by the purged tool results (channel-scoped purges delete exactly these).</summary>
     public IReadOnlyList<string> SpillFiles { get; init; } = [];
+
+    /// <summary>
+    /// Memories this purge made dependent through their recorded sources (every recorded message purged or
+    /// already gone), computed before the rows were deleted. The time-window dependents are derived from the
+    /// purge's quarantine windows instead.
+    /// </summary>
+    public IReadOnlyList<string> SourceDependentMemoryIds { get; init; } = [];
 }
 
 /// <summary>Outcome of <c>PRAGMA wal_checkpoint(TRUNCATE)</c>.</summary>

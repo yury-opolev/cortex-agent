@@ -66,6 +66,8 @@
                                    @click.prevent="nav(`/tenants/${encodeURIComponent(t.tenantId)}/settings`)">
                                     <span class="sidebar-item-icon"><i class="bi bi-gear"></i></span>
                                     <span class="sidebar-item-label">Settings</span>
+                                    <span class="badge rounded-pill text-bg-warning ms-auto" x-show="($store.proposals.counts[t.tenantId] || 0) > 0"
+                                          x-text="$store.proposals.counts[t.tenantId]" title="Rule changes waiting for approval"></span>
                                 </a>
                                 <a :href="`/tenants/${encodeURIComponent(t.tenantId)}/history`"
                                    class="sidebar-item sidebar-sub-item"
@@ -739,7 +741,7 @@
 
                             <label class="form-label small fw-semibold mb-1">Main template</label>
                             <div class="mb-2 d-flex flex-wrap gap-1">
-                                <template x-for="name in ['personality', 'self_notes', 'skills', 'channel', 'voice_mode', 'active_tasks', 'active_plans', 'coding_relay']" :key="name">
+                                <template x-for="name in ['personality', 'self_notes', 'skills', 'channel', 'voice_mode', 'coding_relay']" :key="name">
                                     <button type="button" class="btn btn-sm btn-outline-secondary py-0"
                                             @click="insertPlaceholder('mainTemplate', name)">
                                         <span x-text="'{{' + name + '}}'"></span>
@@ -792,6 +794,97 @@
                     </div>
                 </div>
 
+                <!-- Proposed Rule Changes Card -->
+                <div class="col-12">
+                    <div class="card">
+                        <div class="card-header d-flex align-items-center">
+                            <i class="bi bi-moon-stars me-2"></i>Proposed rule changes
+                            <span class="badge text-bg-warning ms-2" x-show="proposals.length > 0" x-text="proposals.length"></span>
+                        </div>
+                        <div class="card-body">
+                            <p class="text-secondary small mb-2">
+                                Each night the agent reviews the previous day and may propose small edits to its self-notes or skills.
+                                Nothing changes until you approve it here (unless low-risk auto-apply is on).
+                            </p>
+                            <div class="alert alert-warning small py-1 px-2" x-show="proposalsError" x-text="proposalsError"></div>
+                            <div class="text-secondary small mb-2" x-show="!proposalsError && proposals.length === 0">No proposals waiting.</div>
+
+                            <template x-for="p in proposals" :key="p.id">
+                                <div class="border rounded p-2 mb-2">
+                                    <div class="d-flex align-items-center gap-2 mb-1">
+                                        <code class="small" x-text="p.target"></code>
+                                        <span class="badge" :class="p.risk === 'high' ? 'text-bg-danger' : 'text-bg-secondary'" x-text="p.risk + ' risk'"></span>
+                                        <span class="badge text-bg-warning" x-show="p.stale">stale — the file changed</span>
+                                        <span class="text-secondary small ms-auto" x-text="formatProposalTime(p.createdAt)"></span>
+                                    </div>
+                                    <div class="small mb-1" x-text="p.rationale"></div>
+                                    <pre class="small border rounded p-1 mb-1" style="white-space: pre-wrap;" x-show="p.diff.length > 0"><template x-for="(line, lineIndex) in p.diff" :key="lineIndex"><div :class="diffClass(line)" x-text="diffText(line)"></div></template></pre>
+                                    <div class="small text-secondary mb-1" x-show="p.evidence.length > 0">
+                                        Evidence:
+                                        <template x-for="(ev, evIndex) in p.evidence" :key="evIndex">
+                                            <a href="#" class="me-2" :class="{ 'text-decoration-line-through': ev.deleted }"
+                                               @click.prevent="openEvidence(ev)" x-text="evidenceLabel(ev)"></a>
+                                        </template>
+                                    </div>
+                                    <div class="d-flex gap-2">
+                                        <button class="btn btn-sm btn-primary" @click="approveProposal(p)" :disabled="decidingProposal || p.stale">
+                                            <i class="bi bi-check-lg me-1"></i>Approve
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-danger" @click="rejectProposal(p)" :disabled="decidingProposal">
+                                            <i class="bi bi-x-lg me-1"></i>Reject
+                                        </button>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <details class="small mb-2" @toggle="$event.target.open && loadRecentProposals()">
+                                <summary>Recent decisions</summary>
+                                <template x-for="r in recentProposals" :key="r.id">
+                                    <div class="d-flex gap-2">
+                                        <code x-text="r.target"></code>
+                                        <span x-text="r.state"></span>
+                                        <span class="text-secondary" x-text="formatProposalTime(r.decidedAt)"></span>
+                                        <span class="text-secondary text-truncate" x-text="r.rationale"></span>
+                                    </div>
+                                </template>
+                            </details>
+
+                            <hr class="my-2">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-auto form-check form-switch ms-2">
+                                    <input class="form-check-input" type="checkbox" id="consolidation-enabled" x-model="consolidation.enabled">
+                                    <label class="form-check-label small" for="consolidation-enabled">Nightly review</label>
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-start">From</label>
+                                    <input type="time" class="form-control form-control-sm" id="consolidation-start" x-model="consolidation.startTime">
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-end">Until</label>
+                                    <input type="time" class="form-control form-control-sm" id="consolidation-end" x-model="consolidation.windowEnd">
+                                </div>
+                                <div class="col-auto">
+                                    <label class="form-label small mb-0" for="consolidation-calls">LLM calls/night</label>
+                                    <input type="number" min="0" max="500" class="form-control form-control-sm" style="width: 90px;" id="consolidation-calls" x-model="consolidation.maxLlmCalls">
+                                </div>
+                                <div class="col-auto form-check form-switch ms-2">
+                                    <input class="form-check-input" type="checkbox" id="consolidation-auto" x-model="consolidation.autoApplyLowRisk">
+                                    <label class="form-check-label small" for="consolidation-auto">Auto-apply low-risk</label>
+                                </div>
+                            </div>
+                            <div class="d-flex align-items-center gap-2 mt-2">
+                                <button class="btn btn-sm btn-primary" @click="saveConsolidationSettings()" :disabled="savingConsolidation">
+                                    <i class="bi bi-check-lg me-1"></i>Save
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary" @click="runConsolidationNow()" :disabled="savingConsolidation || !consolidation.enabled">
+                                    <i class="bi bi-play me-1"></i>Run now
+                                </button>
+                                <span class="text-secondary small" x-text="consolidationStatusText"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Self-Notes Card -->
                 <div class="col-12">
                     <div class="card">
@@ -812,6 +905,93 @@
                                     <i class="bi bi-arrow-counterclockwise me-1"></i>Reset to Default
                                 </button>
                                 <span class="text-secondary small" x-text="selfNotesStatus"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Notifications Card (proactivity governance) -->
+                <div class="col-12">
+                    <div class="card">
+                        <div class="card-header"><i class="bi bi-bell me-2"></i>Notifications</div>
+                        <div class="card-body">
+                            <p class="text-secondary small mb-2">
+                                Limits how often the agent messages you on its own (scheduled tasks, timers, background work).
+                                Replies to your messages are never limited. Outside active hours, non-urgent messages wait and arrive as one digest.
+                            </p>
+                            <div class="alert alert-warning small py-1 px-2" x-show="notifyError" x-text="notifyError"></div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-6 col-md-3">
+                                    <label class="form-label small mb-0" for="notifyActiveStart">Active from</label>
+                                    <input id="notifyActiveStart" type="time" class="form-control form-control-sm" x-model="notify.activeStart">
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="form-label small mb-0" for="notifyActiveEnd">Active until</label>
+                                    <input id="notifyActiveEnd" type="time" class="form-control form-control-sm" x-model="notify.activeEnd">
+                                </div>
+                                <div class="col-4 col-md-2">
+                                    <label class="form-label small mb-0" for="notifyDaily">Per day</label>
+                                    <input id="notifyDaily" type="number" min="1" max="100" class="form-control form-control-sm" x-model.number="notify.dailyBudget">
+                                </div>
+                                <div class="col-4 col-md-2">
+                                    <label class="form-label small mb-0" for="notifyHourly">Per hour</label>
+                                    <input id="notifyHourly" type="number" min="1" max="100" class="form-control form-control-sm" x-model.number="notify.hourlyBudget">
+                                </div>
+                                <div class="col-4 col-md-2">
+                                    <label class="form-label small mb-0" for="notifyUrgent">Urgent per day</label>
+                                    <input id="notifyUrgent" type="number" min="0" max="100" class="form-control form-control-sm" x-model.number="notify.urgentPerDay">
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small mb-0" for="notifyChannel">Digest channel</label>
+                                    <select id="notifyChannel" class="form-select form-select-sm" x-model="notify.defaultChannel">
+                                        <template x-for="option in notifyChannelOptions" :key="option.id">
+                                            <option :value="option.id" x-text="option.label"></option>
+                                        </template>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-4 d-flex align-items-end">
+                                    <div class="form-check form-switch mb-1">
+                                        <input class="form-check-input" type="checkbox" id="notifyEnabled" x-model="notify.enabled">
+                                        <label class="form-check-label small" for="notifyEnabled">Limits enabled</label>
+                                    </div>
+                                </div>
+                            </div>
+                            <p class="small text-secondary mb-2">Time zone: <span x-text="notify.timeZone"></span></p>
+                            <div class="d-flex align-items-center gap-2 mb-3">
+                                <button class="btn btn-sm btn-primary" @click="saveNotifySettings()" :disabled="savingNotify">
+                                    <i class="bi bi-check-lg me-1"></i>Save
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary" @click="releaseNotifyQueue()" :disabled="savingNotify || !notifyStatus || notifyStatus.queued === 0">
+                                    <i class="bi bi-send me-1"></i>Send digest now
+                                </button>
+                                <span class="text-secondary small" x-text="notifyStatusText"></span>
+                            </div>
+                            <h6 class="small fw-semibold mb-1">Mutes</h6>
+                            <table class="table table-sm small align-middle mb-2" x-show="notifyMutes.length > 0">
+                                <thead>
+                                    <tr><th>Muted</th><th>Scope</th><th>Created</th><th>Expires</th><th>Hits</th><th></th></tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="rule in notifyMutes" :key="rule.id">
+                                        <tr>
+                                            <td x-text="rule.label || rule.keyValue"></td>
+                                            <td x-text="rule.keyType"></td>
+                                            <td x-text="formatNotifyTime(rule.createdAt)"></td>
+                                            <td x-text="rule.expiresAt ? formatNotifyTime(rule.expiresAt) + (rule.active ? '' : ' (expired)') : 'never'"></td>
+                                            <td x-text="rule.hitCount"></td>
+                                            <td class="text-end">
+                                                <button class="btn btn-sm btn-outline-danger" @click="removeMuteRule(rule)" :disabled="savingNotify">Remove</button>
+                                            </td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                            <p class="small text-secondary mb-2" x-show="notifyMutes.length === 0">
+                                No mutes. Tell the agent "don't notify me about this", or mute a topic here.
+                            </p>
+                            <div class="d-flex gap-2">
+                                <input class="form-control form-control-sm" placeholder="Topic keywords (1-3 words, all must appear)" x-model="newMuteKeywords" maxlength="120">
+                                <button class="btn btn-sm btn-outline-secondary text-nowrap" @click="addTopicMute()" :disabled="savingNotify || !newMuteKeywords.trim()">Mute topic</button>
                             </div>
                         </div>
                     </div>
@@ -1008,7 +1188,7 @@
                 </div>
                 <div class="d-flex flex-column gap-2">
                     <template x-for="(msg, msgIndex) in messages" :key="msgIndex">
-                        <div class="d-flex gap-2" :class="{ 'opacity-50': isSystemMessage(msg), 'opacity-75': isProactiveMessage(msg) }">
+                        <div class="d-flex gap-2" :id="'msg-row-' + msg.rowId" :class="{ 'opacity-50': isSystemMessage(msg), 'opacity-75': isProactiveMessage(msg), 'border border-warning rounded p-1': isHighlighted(msg) }">
                             <span class="badge rounded-pill align-self-start mt-1" :class="roleBadge(msg.role)">
                                 <i class="bi" :class="roleIcon(msg.role)"></i>
                             </span>
@@ -1166,6 +1346,22 @@
                                 <template x-if="wasUpdated(m)">
                                     <small class="text-body-secondary fst-italic"
                                            x-text="'(updated ' + formatDateTime(m.updatedAt) + ')'"></small>
+                                </template>
+                            </div>
+                            <div class="mt-1 small text-body-secondary">
+                                <span>Source: </span>
+                                <template x-if="!m.sources || m.sources.length === 0">
+                                    <span>unknown</span>
+                                </template>
+                                <template x-for="(src, srcIndex) in (m.sources || [])" :key="srcIndex">
+                                    <span class="me-2">
+                                        <template x-if="sourceLink(src)">
+                                            <a href="#" @click.prevent="openSource(src)" x-text="sourceLabel(src)" title="Open in History"></a>
+                                        </template>
+                                        <template x-if="!sourceLink(src)">
+                                            <span x-text="sourceLabel(src)"></span>
+                                        </template>
+                                    </span>
                                 </template>
                             </div>
                         </div>
@@ -1426,6 +1622,14 @@
                                 : 'Not run since the agent started'"></span>
                             <button class="btn btn-sm btn-outline-secondary" :disabled="backfillRunning" @click="runBackfill()">
                                 <span x-show="backfillRunning" class="spinner-border spinner-border-sm me-1"></span>Run event backfill
+                            </button>
+                        </div>
+
+                        <div class="fw-semibold">Memory sources</div>
+                        <div class="d-flex align-items-center gap-2 mb-2">
+                            <span class="text-muted" x-text="sourceBackfillResult || 'Find the likely source message of memories stored before sources were recorded (one-time; marked as inferred).'"></span>
+                            <button class="btn btn-sm btn-outline-secondary" :disabled="sourceBackfillRunning" @click="runSourceBackfill()">
+                                <span x-show="sourceBackfillRunning" class="spinner-border spinner-border-sm me-1"></span>Find memory sources
                             </button>
                         </div>
 

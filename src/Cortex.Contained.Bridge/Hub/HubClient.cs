@@ -20,6 +20,9 @@ public sealed partial class HubClient : IAsyncDisposable
     /// <summary>Pending API channel requests awaiting a response, keyed by conversation ID.</summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ResponseCompleteMessage>> pendingResponses = new();
 
+    /// <summary>Outbox ids whose outcome was handed to an API waiter (the API channel is not a registered channel).</summary>
+    private readonly ConcurrentDictionary<string, byte> waiterDeliveries = new(StringComparer.Ordinal);
+
     /// <summary>Fired when the agent sends a response chunk.</summary>
     public event Func<ResponseChunkMessage, Task>? OnResponseChunk;
 
@@ -175,12 +178,44 @@ public sealed partial class HubClient : IAsyncDisposable
     /// Completes a pending <see cref="WaitForResponseAsync"/> call.
     /// Called internally when <see cref="OnResponseComplete"/> fires.
     /// </summary>
-    internal void CompleteResponse(ResponseCompleteMessage response)
+    /// <returns>True when a waiter was satisfied.</returns>
+    internal bool CompleteResponse(ResponseCompleteMessage response)
     {
-        if (this.pendingResponses.TryGetValue(response.ConversationId, out var tcs))
+        if (this.pendingResponses.TryGetValue(response.ConversationId, out var tcs) && tcs.TrySetResult(response))
         {
-            tcs.TrySetResult(response);
+            this.RememberWaiterDelivery(response.OutboxId);
+            return true;
         }
+
+        return false;
+    }
+
+    /// <summary>Fails the pending waiter of the error's conversation; the error counts as delivered to that caller.</summary>
+    internal void FailPendingResponse(AgentErrorMessage agentError)
+    {
+        if (this.pendingResponses.TryRemove(agentError.ConversationId, out var tcs)
+            && tcs.TrySetException(new InvalidOperationException($"Agent error ({agentError.ErrorCode}): {agentError.Message}")))
+        {
+            this.RememberWaiterDelivery(agentError.OutboxId);
+        }
+    }
+
+    /// <summary>True once (and forgets it) when an API waiter received the outbox message <paramref name="outboxId"/>.</summary>
+    internal bool TakeWaiterDelivery(string? outboxId) => outboxId is not null && this.waiterDeliveries.TryRemove(outboxId, out _);
+
+    private void RememberWaiterDelivery(string? outboxId)
+    {
+        if (outboxId is null)
+        {
+            return;
+        }
+
+        if (this.waiterDeliveries.Count >= 1024)
+        {
+            this.waiterDeliveries.Clear();
+        }
+
+        this.waiterDeliveries[outboxId] = 0;
     }
 
     /// <summary>Abort an in-progress generation.</summary>
@@ -306,6 +341,30 @@ public sealed partial class HubClient : IAsyncDisposable
         await this.connection!.InvokeAsync(
             nameof(IAgentHub.ProvideRerankerGrant),
             grant,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fire-and-forget delivery report. Uses <c>SendAsync</c>: it is called from inside client <c>On</c>
+    /// handlers, where awaiting an invocation result would block the receive loop. No-op when disconnected.
+    /// </summary>
+    public async Task ReportDeliveryAsync(DeliveryReportMessage report, CancellationToken cancellationToken)
+    {
+        if (!this.IsConnected)
+        {
+            return;
+        }
+
+        await this.connection!.SendAsync(nameof(IAgentHub.ReportDelivery), report, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Advertise this Bridge's capabilities (called on every connect).</summary>
+    public async Task ProvideBridgeCapabilitiesAsync(BridgeCapabilities capabilities, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        await this.connection!.InvokeAsync(
+            nameof(IAgentHub.ProvideBridgeCapabilities),
+            capabilities,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -566,6 +625,26 @@ public sealed partial class HubClient : IAsyncDisposable
         EnsureConnected();
         return await this.connection!.InvokeAsync<EventBackfillResultDto>(
             nameof(IAgentHub.BackfillHistoryEvents),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Run the agent's one-time memory source backfill and return its report.</summary>
+    public async Task<MemorySourceBackfillResultDto> BackfillMemorySourcesAsync(CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<MemorySourceBackfillResultDto>(
+            nameof(IAgentHub.BackfillMemorySources),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Visible messages after <paramref name="messageId"/> in its channel's History view, or null when not there.</summary>
+    public async Task<long?> LocateHistoryMessageAsync(string channelId, long messageId, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<long?>(
+            nameof(IAgentHub.LocateHistoryMessage),
+            channelId,
+            messageId,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -874,11 +953,7 @@ public sealed partial class HubClient : IAsyncDisposable
             agentError =>
             {
                 // Fail any pending API channel waiters for this conversation
-                if (this.pendingResponses.TryRemove(agentError.ConversationId, out var tcs))
-                {
-                    tcs.TrySetException(new InvalidOperationException(
-                        $"Agent error ({agentError.ErrorCode}): {agentError.Message}"));
-                }
+                this.FailPendingResponse(agentError);
                 return OnError?.Invoke(agentError) ?? Task.CompletedTask;
             });
 

@@ -39,6 +39,45 @@ public static class EventTypes
     /// <summary>A send failed in transport; whether it arrived is unknown.</summary>
     public const string DeliveryUnknown = "delivery_unknown";
 
+    /// <summary>An outbound send was refused before reaching the Bridge (dedup, rate cap, breaker, expiry).</summary>
+    public const string DeliverySuppressed = "delivery_suppressed";
+
+    /// <summary>The single outcome of a directed owner message (content-free; spec B4).</summary>
+    public const string ReplyOutcome = "reply_outcome";
+
+    /// <summary>A governed notification was queued for a digest (content-free).</summary>
+    public const string NotifyQueued = "notify_queued";
+
+    /// <summary>A governed notification was dropped: muted or expired (content-free).</summary>
+    public const string NotifySuppressed = "notify_suppressed";
+
+    /// <summary>Queued notifications were delivered in one digest (content-free; item ids only).</summary>
+    public const string NotifyDigested = "notify_digested";
+
+    /// <summary>The owner added a mute rule (no keywords or labels).</summary>
+    public const string NotifyMuteAdded = "notify_mute_added";
+
+    /// <summary>A mute rule was removed.</summary>
+    public const string NotifyMuteRemoved = "notify_mute_removed";
+
+    /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
+    public const string DigestUpdated = "digest_updated";
+
+    /// <summary>A nightly consolidation run ended or paused (content-free: step statuses, call counts, counts).</summary>
+    public const string ConsolidationRun = "consolidation_run";
+
+    /// <summary>The nightly hygiene deleted a contradicted, superseded or expired memory (ids and source refs only).</summary>
+    public const string MemoryInvalidated = "memory_invalidated";
+
+    /// <summary>A self-notes/skill change was proposed (ids, target, op count, risk and factors only).</summary>
+    public const string RuleProposed = "rule_proposed";
+
+    /// <summary>A proposal was approved, auto-applied, rejected, became stale or expired.</summary>
+    public const string RuleProposalDecided = "rule_proposal_decided";
+
+    /// <summary>A proposal's ops were written to its target file.</summary>
+    public const string RuleApplied = "rule_applied";
+
     /// <summary>Tombstone of a purge (content-free).</summary>
     public const string HistoryPurged = "history_purged";
 }

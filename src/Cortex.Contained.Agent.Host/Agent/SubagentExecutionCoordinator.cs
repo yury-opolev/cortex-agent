@@ -390,6 +390,13 @@ public sealed partial class SubagentExecutionCoordinator : IHostedService, IDisp
                 break;
             }
 
+            // The gate may have closed between the loop check and the claim (a disconnect while the claim was
+            // in flight): the claimed work was queued after it closed, so put it back.
+            if (!this.IsReady)
+            {
+                this.store.Requeue(task.TaskId);
+                break;
+            }
             var runner = this.runnerFactory(task);
 
             // Atomic admission under the cap. The ONLY token the execution uses is the one handed back.

@@ -84,4 +84,27 @@ public sealed partial class MessageStore : IMemoryQuarantineSource
     /// <inheritdoc />
     public Task RecordKeptMemoryAsync(string memoryId, DateTimeOffset at, CancellationToken cancellationToken) =>
         this.RecordKeptMemoriesAsync([memoryId], at, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlySet<long>> ReadExistingMessageIdsAsync(IReadOnlyCollection<long> messageIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(messageIds);
+        var existing = new HashSet<long>();
+        if (messageIds.Count == 0)
+        {
+            return existing;
+        }
+
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT Id FROM Messages WHERE Id IN (SELECT value FROM json_each(@ids));";
+        cmd.Parameters.AddWithValue("@ids", System.Text.Json.JsonSerializer.Serialize(messageIds));
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            existing.Add(reader.GetInt64(0));
+        }
+
+        return existing;
+    }
 }

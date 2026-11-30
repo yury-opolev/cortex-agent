@@ -51,6 +51,11 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     private readonly Cortex.Contained.Agent.Host.Evaluation.EvaluationFiles? evaluationFiles;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun;
+    private readonly MemorySourceBackfillService? memorySourceBackfill;
+    private readonly Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources;
+    private readonly Outbound.IDeliveryReportSink? deliveryReportSink;
+    private readonly Outbound.Governance.NotifyControlService? notify;
+    private readonly Consolidation.ConsolidationControlService? consolidationControl;
     private readonly Cortex.Contained.Agent.Host.Mcp.McpToolStore mcpToolStore;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly AgentMetrics metrics;
@@ -93,8 +98,18 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         Cortex.Contained.Agent.Host.Evaluation.EvaluationJobService? evaluationJobs = null,
         Cortex.Contained.Agent.Host.Evaluation.EvaluationFiles? evaluationFiles = null,
         Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore? frozenCorpora = null,
-        Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun = null)
+        Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunApi? evaluationRun = null,
+        MemorySourceBackfillService? memorySourceBackfill = null,
+        Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup? messageSources = null,
+        Outbound.IDeliveryReportSink? deliveryReportSink = null,
+        Outbound.Governance.NotifyControlService? notify = null,
+        Consolidation.ConsolidationControlService? consolidationControl = null)
     {
+        this.deliveryReportSink = deliveryReportSink;
+        this.notify = notify;
+        this.consolidationControl = consolidationControl;
+        this.memorySourceBackfill = memorySourceBackfill;
+        this.messageSources = messageSources;
         this.runtime = runtime;
         this.llmClient = llmClient;
         this.bridgeClientAccessor = bridgeClientAccessor;
@@ -461,6 +476,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                 Timestamp = m.Timestamp,
                 ChannelId = m.ChannelId,
                 Category = m.Category,
+                RowId = m.Id,
             }).ToList(),
             TotalCount = (int)totalCount,
         };
@@ -482,6 +498,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                 Timestamp = m.Timestamp,
                 ChannelId = m.ChannelId,
                 Category = m.Category,
+                RowId = m.Id,
             }).ToList(),
             TotalCount = messages.Count,
         };
@@ -610,6 +627,39 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     }
 
     /// <inheritdoc />
+    public async Task<MemorySourceBackfillResultDto> BackfillMemorySources()
+    {
+        if (this.memorySourceBackfill is null)
+        {
+            throw new HubException("The memory source backfill is not available on this agent.");
+        }
+
+        MemorySourceBackfillReport report;
+        try
+        {
+            report = await this.memorySourceBackfill.RunAsync(Context.ConnectionAborted).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new HubException(ex.Message);
+        }
+
+        return new MemorySourceBackfillResultDto
+        {
+            Scanned = report.Scanned,
+            Matched = report.Matched,
+            ElapsedMs = (long)report.Elapsed.TotalMilliseconds,
+        };
+    }
+
+    /// <inheritdoc />
+    public Task<long?> LocateHistoryMessage(string channelId, long messageId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        return this.messageStore.LocateInHistoryAsync(channelId, messageId, Context.ConnectionAborted);
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<ChannelSummaryDto>> GetChannelSummaries()
     {
         var summaries = await this.messageStore.GetChannelSummariesAsync(Context.ConnectionAborted)
@@ -658,16 +708,18 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     // --- Memory Management ---
 
     /// <inheritdoc />
-    public Task<MemoryListResult> ListMemories(int limit, int offset)
+    public async Task<MemoryListResult> ListMemories(int limit, int offset)
     {
         this.LogMemoryList(limit, offset);
-        return this.memoryService.ListAsync(limit, offset, Context.ConnectionAborted);
+        var result = await this.memoryService.ListAsync(limit, offset, Context.ConnectionAborted).ConfigureAwait(false);
+        return result with { Items = await MemorySourceDtos.ResolveAsync(result.Items, this.messageSources, Context.ConnectionAborted).ConfigureAwait(false) };
     }
 
     /// <inheritdoc />
-    public Task<MemoryItem?> GetMemory(string memoryId)
+    public async Task<MemoryItem?> GetMemory(string memoryId)
     {
-        return this.memoryService.GetAsync(memoryId, Context.ConnectionAborted);
+        var item = await this.memoryService.GetAsync(memoryId, Context.ConnectionAborted).ConfigureAwait(false);
+        return item is null ? null : (await MemorySourceDtos.ResolveAsync([item], this.messageSources, Context.ConnectionAborted).ConfigureAwait(false))[0];
     }
 
     /// <inheritdoc />
@@ -676,7 +728,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         this.LogMemoryCreate(request.Title?.Length ?? 0, request.Content.Length);
         return await this.memoryService.CreateAsync(
             request.Content, request.Title, request.Tags,
-            force: true, Context.ConnectionAborted).ConfigureAwait(false);
+            force: true, [MemorySources.OwnerEdit(DateTimeOffset.UtcNow)], Context.ConnectionAborted).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -685,7 +737,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         this.LogMemoryUpdate(request.MemoryId);
         return await this.memoryService.UpdateAsync(
             request.MemoryId, request.Content, request.Title, request.Tags,
-            Context.ConnectionAborted).ConfigureAwait(false);
+            [MemorySources.OwnerEdit(DateTimeOffset.UtcNow)], Context.ConnectionAborted).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -708,7 +760,11 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
             }
         }
 
-        return new MemoryListResult { Items = items, TotalCount = items.Count };
+        return new MemoryListResult
+        {
+            Items = await MemorySourceDtos.ResolveAsync(items, this.messageSources, Context.ConnectionAborted).ConfigureAwait(false),
+            TotalCount = items.Count,
+        };
     }
 
     /// <inheritdoc />
@@ -941,6 +997,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
                     Content = m.Content,
                     Title = m.Title,
                     Tags = m.Tags.ToList(),
+                    Sources = m.Sources.Select(s => s.Ref).ToList(),
                 }).ToList(),
                 ClearExisting = true,
             }).ConfigureAwait(false);
@@ -986,7 +1043,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
             {
                 var created = await this.memoryService.CreateAsync(
                     item.Content, item.Title, item.Tags,
-                    force: true, Context.ConnectionAborted).ConfigureAwait(false);
+                    force: true, ExportImportMapper.ImportableSources(item.Sources), Context.ConnectionAborted).ConfigureAwait(false);
 
                 // An import is the owner's deliberate content: exempt from the quarantine windows
                 // of the history purge that replaces messages (D10), whichever endpoint runs first.

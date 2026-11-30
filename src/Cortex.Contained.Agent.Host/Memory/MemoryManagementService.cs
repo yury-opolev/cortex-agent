@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Cortex.Contained.Contracts.Hub;
+using Cortex.Contained.Agent.Host.Storage;
 using MemoryMcp.Core.Configuration;
 using MemoryMcp.Core.Models;
 using MemoryMcp.Core.Services;
@@ -51,8 +52,8 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
 
         // Get paginated list (metadata from chunk index 0)
         using var listCmd = this.readConnection.CreateCommand();
-        listCmd.CommandText = """
-            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt
+        listCmd.CommandText = $"""
+            SELECT MemoryId, Title, Tags, CreatedAt, UpdatedAt, {await SourcesColumnAsync(this.readConnection, cancellationToken).ConfigureAwait(false)}
             FROM chunks
             WHERE ChunkIndex = 0
             ORDER BY UpdatedAt DESC
@@ -70,6 +71,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
             var tags = JsonSerializer.Deserialize<List<string>>(reader.GetString(2)) ?? [];
             var createdAt = DateTimeOffset.Parse(reader.GetString(3), System.Globalization.CultureInfo.InvariantCulture);
             var updatedAt = DateTimeOffset.Parse(reader.GetString(4), System.Globalization.CultureInfo.InvariantCulture);
+            var sources = ReadSources(reader, 5);
 
             // Read content from file (decrypted when the store is encrypted)
             var contentPath = Path.Combine(this.options.MemoriesDirectory, $"{memoryId}.memory.data");
@@ -85,6 +87,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
                 Tags = tags,
                 CreatedAt = createdAt,
                 UpdatedAt = updatedAt,
+                Sources = MemorySourceDtos.Unresolved(sources),
             });
         }
 
@@ -116,6 +119,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         {
             DataSource = this.options.DatabasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = SqlitePooling.Enabled,
         };
         if (password is not null)
         {
@@ -125,22 +129,41 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         await using var connection = new SqliteConnection(builder.ToString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT MemoryId, CreatedAt FROM chunks WHERE ChunkIndex = 0";
+        cmd.CommandText = $"SELECT MemoryId, CreatedAt, {await SourcesColumnAsync(connection, cancellationToken).ConfigureAwait(false)} FROM chunks WHERE ChunkIndex = 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             times.Add(new MemoryCreationTime(
                 reader.GetString(0),
-                DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture)));
+                DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture),
+                ReadSources(reader, 2)));
         }
 
         return times;
     }
 
-    /// <summary>Create a new memory via ingest.</summary>
-    public async Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// <c>Sources</c>, or an empty list when the store has not migrated the database yet (these read-only
+    /// connections can run before the encrypted store opens and adds the column).
+    /// </summary>
+    private static async Task<string> SourcesColumnAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
-        var ingestResult = await this.memoryService.IngestAsync(content, title, tags, force, cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM pragma_table_info('chunks') WHERE name = 'Sources';";
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null ? "'[]'" : "Sources";
+    }
+
+    private static List<string> ReadSources(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? [] : JsonSerializer.Deserialize<List<string>>(reader.GetString(ordinal)) ?? [];
+
+    /// <summary>Create a new memory via ingest.</summary>
+    public Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force = true, CancellationToken cancellationToken = default) =>
+        this.CreateAsync(content, title, tags, force, sources: null, cancellationToken);
+
+    /// <summary>Create a new memory via ingest, recording <paramref name="sources"/>.</summary>
+    public async Task<MemoryItem?> CreateAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default)
+    {
+        var ingestResult = await this.memoryService.IngestAsync(content, title, tags, force, sources, cancellationToken).ConfigureAwait(false);
         if (!ingestResult.Success || ingestResult.MemoryId is null)
         {
             return null;
@@ -151,10 +174,25 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
     }
 
     /// <summary>Update an existing memory.</summary>
-    public async Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default)
+    public Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, CancellationToken cancellationToken = default) =>
+        this.UpdateAsync(memoryId, content, title, tags, addSources: null, cancellationToken);
+
+    /// <summary>Update an existing memory and add <paramref name="addSources"/> to its sources (atomic union).</summary>
+    public async Task<MemoryItem?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? addSources, CancellationToken cancellationToken = default)
     {
-        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, cancellationToken).ConfigureAwait(false);
-        return result is null ? null : ToMemoryItem(result);
+        var result = await this.memoryService.UpdateAsync(memoryId, content, title, tags, null, cancellationToken).ConfigureAwait(false);
+        if (result is null)
+        {
+            return null;
+        }
+
+        if (addSources is { Count: > 0 })
+        {
+            await this.memoryService.AddSourcesAsync(memoryId, addSources, MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
+            result = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false) ?? result;
+        }
+
+        return ToMemoryItem(result);
     }
 
     /// <summary>Delete a memory by ID.</summary>
@@ -195,6 +233,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         Tags = result.Tags,
         CreatedAt = result.CreatedAt,
         UpdatedAt = result.UpdatedAt,
+        Sources = MemorySourceDtos.Unresolved(result.Sources),
     };
 
     private async Task EnsureConnectionAsync(CancellationToken cancellationToken)
@@ -211,6 +250,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         {
             DataSource = this.options.DatabasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = SqlitePooling.Enabled,
         };
         if (password is not null)
         {

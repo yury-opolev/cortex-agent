@@ -21,9 +21,15 @@ public class SystemPromptConfigTests
     [Fact]
     public void MainTemplate_ContainsAllMainPlaceholders()
     {
-        foreach (var name in SystemPromptPlaceholders.Main)
+        foreach (var name in SystemPromptPlaceholders.Main.Except(SystemPromptPlaceholders.MainDeprecated))
         {
             Assert.Contains("{{" + name + "}}", SystemPromptDefaults.MainTemplate, StringComparison.Ordinal);
+        }
+
+        // The context compiler replaced these on purpose; the default template must not carry them.
+        foreach (var name in SystemPromptPlaceholders.MainDeprecated)
+        {
+            Assert.DoesNotContain("{{" + name + "}}", SystemPromptDefaults.MainTemplate, StringComparison.Ordinal);
         }
     }
 

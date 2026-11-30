@@ -1,10 +1,13 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.Outbound;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.Tools.BuiltIn;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Llm;
+using Cortex.Contained.Contracts.Messages;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
@@ -109,7 +112,7 @@ public sealed class TransferSessionEvals
         // Stub dispatcher — evals exercise the slicer, not the proactive-message path.
         var dispatcher = Substitute.For<IProactiveMessageDispatcher>();
         dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>(), Arg.Any<NotifyHints?>())
             .Returns(new ProactiveDispatchResult { Success = true });
 
         var subagentTempDir1 = Path.Combine(Path.GetTempPath(), "transfer-evals-1-" + Guid.NewGuid().ToString("N")[..8]);
@@ -299,7 +302,7 @@ public sealed class TransferSessionEvals
         // Stub dispatcher — evals exercise the slicer, not the proactive-message path.
         var dispatcher = Substitute.For<IProactiveMessageDispatcher>();
         dispatcher
-            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>())
+            .DispatchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ToolExecutionContext?>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<MediaAttachment>?>(), Arg.Any<OutboundKind>(), Arg.Any<NotifyHints?>())
             .Returns(new ProactiveDispatchResult { Success = true });
 
         var subagentTempDir2 = Path.Combine(Path.GetTempPath(), "transfer-evals-2-" + Guid.NewGuid().ToString("N")[..8]);

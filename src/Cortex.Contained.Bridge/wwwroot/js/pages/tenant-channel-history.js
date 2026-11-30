@@ -22,8 +22,34 @@ function tenantChannelHistoryPage() {
         get channelId() { return Alpine.store("router").channelId; },
         get prettyChannel() { return prettifyChannelId(this.channelId); },
 
+        // Deep link from a memory's source: ?highlight=<message row id> opens the page that holds it.
+        highlightId: null,
+
         async init() {
+            const params = new URLSearchParams(window.location.search);
+            this.highlightId = params.get("highlight");
+            if (this.highlightId) await this.locateHighlight();
             await this.loadMessages();
+            if (this.highlightId) {
+                this.$nextTick(() => document.getElementById("msg-row-" + this.highlightId)?.scrollIntoView({ block: "center" }));
+            }
+        },
+
+        async locateHighlight() {
+            try {
+                const r = await api.get(
+                    `/api/tenants/${encodeURIComponent(this.tenantId)}/history/${encodeURIComponent(this.channelId)}` +
+                    `/locate/${encodeURIComponent(this.highlightId)}`
+                );
+                this.msgOffset = Math.floor((r?.newer || 0) / this.msgLimit) * this.msgLimit;
+            } catch (e) {
+                Alpine.store("toast").error("That message is no longer in this channel's history.");
+                this.highlightId = null;
+            }
+        },
+
+        isHighlighted(msg) {
+            return this.highlightId !== null && String(msg.rowId) === this.highlightId;
         },
 
         async loadMessages() {
@@ -128,15 +154,16 @@ function tenantChannelHistoryPage() {
         // ── Formatting ───────────────────────────────────────────────
         roleIcon(role) { return role === "user" ? "bi-person-fill" : "bi-robot"; },
         roleBadge(role) { return role === "user" ? "bg-primary" : "bg-success"; },
-        // Categories: 0 Normal, 1 Internal (filtered server-side), 2 System, 3 Proactive, 4 Transfer.
+        // Categories: 0 Normal, 1 Internal (filtered server-side), 2 System, 3 Proactive,         4 Transfer, 5 Undelivered.
         // System and Transfer both render dimmed/italic; Transfer gets its own badge so users can
         // distinguish "the agent moved this conversation here" from a regular system event.
-        isSystemMessage(msg) { return msg.category === 2 || msg.category === 4; },
+                isSystemMessage(msg) { return msg.category === 2 || msg.category === 4 || msg.category === 5; },
         isProactiveMessage(msg) { return msg.category === 3; },
         messageBadge(msg) {
             if (msg.category === 2) return { text: "System", cls: "bg-warning text-dark" };
             if (msg.category === 3) return { text: "Proactive", cls: "bg-info text-dark" };
             if (msg.category === 4) return { text: "Transfer", cls: "bg-secondary text-light" };
+                        if (msg.category === 5) return { text: "Undelivered", cls: "bg-danger text-light" };
             return null;
         },
         formatTime(ts) {

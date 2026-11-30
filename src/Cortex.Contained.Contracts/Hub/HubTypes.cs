@@ -56,6 +56,9 @@ public sealed record ResponseChunkMessage
 /// <summary>A complete response from the agent.</summary>
 public sealed record ResponseCompleteMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     public required string ConversationId { get; init; }
     public required string MessageId { get; init; }
     public required string FullText { get; init; }
@@ -107,6 +110,21 @@ public enum MessageCategory
     /// (no special badge) but excluded from seeding so the marker never feeds back into
     /// the LLM context on a re-seed.</summary>
     Transfer = 4,
+
+    /// <summary>An outbound message that never reached its channel (outbox row failed or expired).
+    /// Visible in the chat UI (greyed, "Undelivered" badge) but excluded from seeding, recall and
+    /// history injection, so the agent never believes the owner received it.</summary>
+    Undelivered = 5,
+
+    /// <summary>A governed notification queued for the next digest (proactivity governance). Hidden from the chat UI,
+    /// seeding, recall and history injection; it becomes <see cref="Proactive"/> when digested and
+    /// <see cref="Undelivered"/> when it expires.</summary>
+    Deferred = 6,
+
+    /// <summary>Inbound text that is not the owner's (a coding-agent injection). Persisted as a <c>user</c> row so the
+    /// agent still sees it in seeding and the chat UI shows it, but consolidation, trust resolution and the owner clock
+    /// never treat it as the owner's words; excluded from the history index.</summary>
+    External = 7,
 }
 
 /// <summary>Information about tool execution.</summary>
@@ -134,6 +152,9 @@ public enum ToolExecutionStatus
 /// <summary>An error from the agent.</summary>
 public sealed record AgentErrorMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     public required string ConversationId { get; init; }
     public required string ErrorCode { get; init; }
     public required string Message { get; init; }
@@ -299,6 +320,9 @@ public sealed record EmbeddingProbeResult
 /// </summary>
 public sealed record ProactiveMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     /// <summary>The message text to deliver.</summary>
     public required string Text { get; init; }
 
@@ -336,6 +360,9 @@ public sealed record ProactiveMessageResult
 
     /// <summary>Error message if <see cref="Success"/> is false.</summary>
     public string? Error { get; init; }
+
+    /// <summary>Failure class when <see cref="Success"/> is false (null from older Bridges = rejected).</summary>
+    public DeliveryErrorKind? ErrorKind { get; init; }
 }
 
 /// <summary>
@@ -345,6 +372,9 @@ public sealed record ProactiveMessageResult
 /// </summary>
 public sealed record ScheduledTaskCompleteMessage
 {
+    /// <summary>The agent's outbox row id; the Bridge reports the outcome with it and suppresses duplicates. Additive.</summary>
+    public string? OutboxId { get; init; }
+
     /// <summary>Unique task ID (e.g. "scheduled-a1b2c3d4").</summary>
     public required string TaskId { get; init; }
 
@@ -412,6 +442,9 @@ public sealed record MessageEntryDto
     public required DateTimeOffset Timestamp { get; init; }
     public string? ChannelId { get; init; }
     public MessageCategory Category { get; init; }
+
+    /// <summary>The stored row id (memory sources reference it as <c>msg:&lt;RowId&gt;</c>); 0 when unknown.</summary>
+    public long RowId { get; init; }
 }
 
 // --- Memory Management DTOs ---
@@ -425,6 +458,37 @@ public sealed record MemoryItem
     public IReadOnlyList<string> Tags { get; init; } = [];
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
+
+    /// <summary>Where the memory came from (empty = unknown). Message references carry metadata only, never text.</summary>
+    public IReadOnlyList<MemorySourceDto> Sources { get; init; } = [];
+}
+
+/// <summary>One source of a memory, resolved for display.</summary>
+public sealed record MemorySourceDto
+{
+    /// <summary>The stored reference (<c>msg:&lt;id&gt;</c>, <c>inferred:msg:&lt;id&gt;</c>, <c>owner-edit:&lt;date&gt;</c>, <c>ev_&lt;id&gt;</c>).</summary>
+    public required string Ref { get; init; }
+
+    /// <summary><c>message</c>, <c>inferred</c>, <c>owner-edit</c>, <c>event</c> or <c>unknown</c>.</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>The message row id for <c>message</c> and <c>inferred</c>.</summary>
+    public long? MessageId { get; init; }
+
+    /// <summary>Who wrote the message (<c>user</c>, <c>assistant</c>, ...) when it still exists.</summary>
+    public string? Role { get; init; }
+
+    /// <summary>The message's channel when it still exists.</summary>
+    public string? ChannelId { get; init; }
+
+    /// <summary>When the message was sent, when it still exists.</summary>
+    public DateTimeOffset? Timestamp { get; init; }
+
+    /// <summary>The owner-edit date (<c>yyyy-mm-dd</c>).</summary>
+    public string? Date { get; init; }
+
+    /// <summary>True when the referenced message no longer exists.</summary>
+    public bool Deleted { get; init; }
 }
 
 /// <summary>A memory search result with similarity score.</summary>
@@ -452,6 +516,9 @@ public sealed record MemoryCreateRequest
     public required string Content { get; init; }
     public string? Title { get; init; }
     public List<string>? Tags { get; init; }
+
+    /// <summary>Source references to keep (tenant import); absent in older exports and ordinary creates.</summary>
+    public List<string>? Sources { get; init; }
 }
 
 /// <summary>Request to update an existing memory.</summary>

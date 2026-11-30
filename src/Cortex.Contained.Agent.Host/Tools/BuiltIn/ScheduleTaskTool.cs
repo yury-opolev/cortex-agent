@@ -92,6 +92,10 @@ internal sealed class ScheduleTaskTool : IAgentTool
                       "type": "string",
                       "description": "Channel the task should use with send_message to deliver results: {{channelList}}. Include this channel name in the message text."
                     },
+                    "urgent": {
+                      "type": "boolean",
+                      "description": "True only when the owner asked to be told at exactly this time: the task's messages then bypass quiet hours and the notification budget."
+                    },
                     "task_id": {
                       "type": "string",
                       "description": "Task ID (for 'cancel' and 'get')"
@@ -230,6 +234,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             }
         }
 
+        var urgent = root.TryGetProperty("urgent", out var urgentElement) && urgentElement.ValueKind == JsonValueKind.True;
         var task = new ScheduledTask
         {
             Id = Guid.NewGuid().ToString("N")[..8],
@@ -241,6 +246,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             CreatedAtUtc = DateTimeOffset.UtcNow,
             ChannelId = channelId,
             OriginChannelId = context.ChannelId,
+            Urgent = urgent,
         };
 
         this.scheduler.Schedule(task);
@@ -254,7 +260,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             : string.Empty;
 
         return Task.FromResult(AgentToolResult.Ok(string.Create(CultureInfo.InvariantCulture,
-            $"Task scheduled: id={task.Id}, fires at {task.NextExecutionUtc:yyyy-MM-dd HH:mm:ss UTC}{recurrenceInfo}{maxExecInfo}")));
+            $"Task scheduled: id={task.Id}, fires at {task.NextExecutionUtc:yyyy-MM-dd HH:mm:ss UTC}{recurrenceInfo}{maxExecInfo}{(urgent ? ", urgent" : string.Empty)}")));
     }
 
     private Task<AgentToolResult> HandleCancel(JsonElement root)

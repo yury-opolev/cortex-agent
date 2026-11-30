@@ -10,6 +10,19 @@ namespace Cortex.Contained.Agent.Host.Hubs;
 /// </summary>
 public static class ExportImportMapper
 {
+    /// <summary>
+    /// The source references of an exported memory that stay meaningful after an import: message and event ids belong
+    /// to the exporting database (an import assigns new message row ids and carries no events), so only the owner-edit
+    /// markers survive. Null when none do.
+    /// </summary>
+    public static List<string>? ImportableSources(IEnumerable<string>? references)
+    {
+        var kept = (references ?? [])
+            .Where(reference => Memory.MemorySources.Parse(reference).Kind == Memory.MemorySourceKind.OwnerEdit)
+            .ToList();
+        return kept.Count > 0 ? kept : null;
+    }
+
     public static ExportMessageEntry MapMessageToExport(MessageRecord record)
     {
         return new ExportMessageEntry

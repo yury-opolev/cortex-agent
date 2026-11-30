@@ -101,4 +101,25 @@ public class SystemPromptValidatorTests
         Assert.True(result.IsValid);
         Assert.Contains(result.Warnings, w => w.Contains("coding_relay", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Validate_Defaults_HaveNoDeprecationWarning()
+    {
+        var result = SystemPromptValidator.Validate(SystemPromptDefaults.Create());
+
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("deprecated", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Validate_MainTemplateWithActiveTasksAndPlans_WarnsButStaysValid()
+    {
+        var config = SystemPromptDefaults.Create();
+        config.MainTemplate = SystemPromptDefaults.MainTemplate + "{{active_tasks}}{{active_plans}}";
+
+        var result = SystemPromptValidator.Validate(config);
+
+        Assert.True(result.IsValid);
+        Assert.Contains(result.Warnings, w => w.Contains("{{active_tasks}}", StringComparison.Ordinal) && w.Contains("deprecated", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, w => w.Contains("{{active_plans}}", StringComparison.Ordinal) && w.Contains("deprecated", StringComparison.Ordinal));
+    }
 }

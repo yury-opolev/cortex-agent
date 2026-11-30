@@ -29,6 +29,13 @@ public static class SystemPromptPlaceholders
             "coding_relay", "bootstrap_context", "recalled_memories",
         ], StringComparer.Ordinal);
 
+    /// <summary>
+    /// Main placeholders still accepted but always rendered empty: their data moved to the per-call
+    /// state snapshot. Using one produces a warning.
+    /// </summary>
+    public static readonly FrozenSet<string> MainDeprecated = FrozenSet.ToFrozenSet(
+        ["active_tasks", "active_plans"], StringComparer.Ordinal);
+
     /// <summary>Main placeholders whose absence is worth warning about.</summary>
     public static readonly string[] MainRecommended =
         ["personality", "self_notes", "skills", "coding_relay"];

@@ -105,7 +105,7 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
             DataSource = this.dataSource,
             Mode = this.inMemory ? SqliteOpenMode.Memory : SqliteOpenMode.ReadOnly,
             Cache = this.inMemory ? SqliteCacheMode.Shared : SqliteCacheMode.Private,
-            Pooling = true,
+            Pooling = SqlitePooling.Enabled,
             Password = password,
         }.ToString();
 
@@ -252,10 +252,10 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
         // Apply category filter based on visibility mode
         sql += visibility switch
         {
-            MessageVisibility.Seeding => " AND Category = 0",              // Normal only
-            MessageVisibility.History => " AND Category IN (0, 2, 3, 4)",  // Normal + System + Proactive + Transfer
+            MessageVisibility.Seeding => " AND Category IN (0, 7)",         // Normal + External inbound
+            MessageVisibility.History => " AND Category IN (0, 2, 3, 4, 5, 7)",  // Normal + System + Proactive + Transfer + Undelivered + External
             MessageVisibility.All => "",                                    // Everything
-            _ => " AND Category IN (0, 2, 3, 4)",
+            _ => " AND Category IN (0, 2, 3, 4, 5, 7)",
         };
 
         // beforeId takes precedence — it's a precise, tie-free cursor
@@ -363,7 +363,7 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
         cmd.CommandText = """
             SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls
             FROM Messages
-            WHERE Content LIKE @query AND Category IN (0, 2)
+            WHERE Content LIKE @query AND Category IN (0, 2, 7)
             ORDER BY Id DESC
             LIMIT @limit;
             """;
@@ -449,12 +449,12 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
 
         if (!string.IsNullOrWhiteSpace(channelId))
         {
-            cmd.CommandText = "SELECT COUNT(*) FROM (SELECT 1 FROM Messages WHERE ChannelId = @channelId AND Category IN (0, 2) GROUP BY ChannelId);";
+            cmd.CommandText = "SELECT COUNT(*) FROM (SELECT 1 FROM Messages WHERE ChannelId = @channelId AND Category IN (0, 2, 7) GROUP BY ChannelId);";
             cmd.Parameters.AddWithValue("@channelId", channelId);
         }
         else
         {
-            cmd.CommandText = "SELECT COUNT(*) FROM (SELECT 1 FROM Messages WHERE Category IN (0, 2) GROUP BY ChannelId);";
+            cmd.CommandText = "SELECT COUNT(*) FROM (SELECT 1 FROM Messages WHERE Category IN (0, 2, 7) GROUP BY ChannelId);";
         }
 
         var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -515,10 +515,10 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
 
         sql += visibility switch
         {
-            MessageVisibility.Seeding => " WHERE Category = 0",
-            MessageVisibility.History => " WHERE Category IN (0, 2, 3)",
+            MessageVisibility.Seeding => " WHERE Category IN (0, 7)",
+            MessageVisibility.History => " WHERE Category IN (0, 2, 3, 7)",
             MessageVisibility.All => "",
-            _ => " WHERE Category IN (0, 2, 3)",
+            _ => " WHERE Category IN (0, 2, 3, 7)",
         };
 
         sql += " ORDER BY Id ASC";
@@ -646,6 +646,10 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
 
                 CREATE INDEX IF NOT EXISTS idx_messages_channel_id
                     ON Messages (ChannelId, Id);
+
+                -- Covers locating a message in its channel's History view (count of newer visible rows).
+                CREATE INDEX IF NOT EXISTS idx_messages_channel_category_id
+                    ON Messages (ChannelId, Category, Id);
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -660,6 +664,11 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
 
         this.InitializeHistorySchema();
         this.InitializeEventsSchema();
+        this.InitializeDigestSchema();
+        this.InitializeOutboxSchema();
+        this.InitializeNotifyQueueSchema();
+        this.InitializeMuteRuleSchema();
+        this.InitializeRuleProposalSchema();
     }
 
     private bool ColumnExists(string table, string column)

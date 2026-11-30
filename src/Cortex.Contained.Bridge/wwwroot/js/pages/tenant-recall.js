@@ -30,6 +30,8 @@ function tenantRecallPage() {
         connected: true,
         statusTimer: null,
         backfillRunning: false,
+        sourceBackfillRunning: false,
+        sourceBackfillResult: "",
 
         // ── Off-machine evaluation copies to delete (D3) ─────────
         offsite: { password: "", busy: "" },
@@ -224,6 +226,19 @@ function tenantRecallPage() {
                 Alpine.store("toast").error("Event backfill failed: " + e.message);
             }
             await this.loadStatus();
+        },
+
+        async runSourceBackfill() {
+            if (!(await Alpine.store("confirm").ask({ title: "Memory sources", message: "Search the history for the likely source of every memory that has none? This can take a few minutes; matches are stored as inferred sources.", confirmText: "Find sources" }))) return;
+            this.sourceBackfillRunning = true;
+            try {
+                const r = await api.post(`/api/tenants/${encodeURIComponent(this.tenantId)}/memories/source-backfill`);
+                this.sourceBackfillResult = `Last run: ${r.matched} of ${r.scanned} memories without sources got an inferred source (${r.elapsedMs} ms).`;
+                Alpine.store("toast").success(this.sourceBackfillResult);
+            } catch (e) {
+                Alpine.store("toast").error("Memory source backfill failed: " + e.message);
+            }
+            this.sourceBackfillRunning = false;
         },
 
         // ── Delete history ───────────────────────────────────────

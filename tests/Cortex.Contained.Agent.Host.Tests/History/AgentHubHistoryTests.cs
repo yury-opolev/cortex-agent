@@ -15,6 +15,7 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
 {
     private static readonly string[] ClearedPair = ["a", "b"];
     private static readonly string[] ReplacedPair = ["old-1", "old-2"];
+    private static readonly string[] OwnerEditOnly = ["owner-edit:2026-11-01"];
     private readonly HistoryHarness h = new();
     private readonly IAgentRuntime runtime = Substitute.For<IAgentRuntime>();
     private readonly AgentHub hub;
@@ -82,6 +83,16 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
         await this.hub.DeleteChannelMessagesOlderThan("x", HistoryHarness.T0.AddDays(1));
 
         await this.runtime.Received(1).ResetRecallExposedSessionsAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LocateHistoryMessage_VisibleRow_ReturnsNewerVisibleCount()
+    {
+        var first = await this.h.SayAsync("a", 0, channel: "x");
+        await this.h.SayAsync("b", 1, channel: "x");
+
+        Assert.Equal(1, await this.hub.LocateHistoryMessage("x", first));
+        Assert.Null(await this.hub.LocateHistoryMessage("y", first));
     }
 
     [Fact]
@@ -198,7 +209,7 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
     {
         var created = new Dictionary<string, DateTimeOffset>();
         var memoryService = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>();
-        memoryService.CreateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+        memoryService.CreateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 var id = "imported-" + created.Count;
@@ -238,7 +249,7 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
         var memoryService = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>();
         memoryService.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(new MemoryListResult { Items = [], TotalCount = 0 });
-        memoryService.CreateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+        memoryService.CreateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 var id = "imported-" + created.Count;
@@ -273,6 +284,61 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
         var window = Assert.Single(await this.h.Store.ReadQuarantineWindowsAsync(CancellationToken.None));
         Assert.True(window.To <= DateTimeOffset.UtcNow && window.To >= before.AddSeconds(-5) && window.To <= created.Values.Min(), "the window must end where the import began, before the first imported memory");
         Assert.Empty(await quarantine.GetQuarantinedIdsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ImportAll_KeepsOwnerEditSources_AndDropsIdsThatDoNotSurviveTheImport()
+    {
+        var memoryService = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>();
+        memoryService.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(new MemoryListResult { Items = [], TotalCount = 0 });
+        memoryService.CreateAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<List<string>?>(), Arg.Any<bool>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>())
+            .Returns(call => new MemoryItem { MemoryId = "imported-" + call.ArgAt<string>(0), Content = call.ArgAt<string>(0) });
+        var times = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>();
+        times.ListCreationTimesAsync(Arg.Any<CancellationToken>()).Returns([]);
+        using var scheduler = new SchedulerService(new AgentMessageChannel(), Path.Combine(this.h.Root, "scheduler-data"), NullLogger<SchedulerService>.Instance);
+        Set("memoryService", memoryService);
+        Set("memoryQuarantine", new Cortex.Contained.Agent.Host.Memory.MemoryQuarantine(this.h.Store, times, TimeProvider.System));
+        Set("scheduler", scheduler);
+
+        var result = await this.hub.ImportAll(new ExportBundle
+        {
+            Memories = new ExportMemoriesPayload
+            {
+                Items =
+                [
+                    new MemoryItem
+                    {
+                        MemoryId = "a",
+                        Content = "edited by the owner",
+                        Sources =
+                        [
+                            new MemorySourceDto { Ref = "owner-edit:2026-11-01", Kind = "owner-edit" },
+                            new MemorySourceDto { Ref = "msg:5", Kind = "message", MessageId = 5 },
+                        ],
+                    },
+                    new MemoryItem { MemoryId = "b", Content = "from an older export" },
+                ],
+            },
+            Messages = new ExportMessagesPayload { Items = [] },
+            Tasks = new ExportTasksPayload { Items = [] },
+        });
+
+        Assert.True(result.Success, result.Error);
+        await memoryService.Received(1).CreateAsync("edited by the owner", Arg.Any<string?>(), Arg.Any<List<string>?>(), true, Arg.Is<IReadOnlyList<string>?>(s => s != null && s.SequenceEqual(OwnerEditOnly)), Arg.Any<CancellationToken>());
+        await memoryService.Received(1).CreateAsync("from an older export", Arg.Any<string?>(), Arg.Any<List<string>?>(), true, Arg.Is<IReadOnlyList<string>?>(s => s == null), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ExportMemories_CarriesTheSources()
+    {
+        var memoryService = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>();
+        memoryService.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryListResult { Items = [new MemoryItem { MemoryId = "a", Content = "x", Sources = [new MemorySourceDto { Ref = "owner-edit:2026-11-01", Kind = "owner-edit" }] }], TotalCount = 1 });
+        Set("memoryService", memoryService);
+
+        var payload = await this.hub.ExportMemories();
+
+        Assert.Equal("owner-edit:2026-11-01", Assert.Single(Assert.Single(payload.Items).Sources).Ref);
     }
 
     [Fact]

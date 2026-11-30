@@ -21,7 +21,7 @@ public sealed class CurrentTimeStampPromptTests
     private OwnerClock NewClock(bool enabled = true) =>
         new(this.time, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"), enabled);
 
-    private static PromptAssembler NewAssembler(OwnerClock? clock)
+    private static PromptAssembler NewAssembler(OwnerClock? clock, Func<bool>? notifyNote = null, Func<bool>? groundingNote = null)
     {
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.ContextWindow.Returns(128_000);
@@ -34,7 +34,21 @@ public sealed class CurrentTimeStampPromptTests
             modelProvider,
             imageAging,
             NullLogger<PromptAssembler>.Instance,
-            ownerClock: clock);
+            ownerClock: clock,
+            notifyNote: notifyNote,
+            groundingNote: groundingNote);
+    }
+
+    [Fact]
+    public async Task BuildPrompt_NotificationsGoverned_AddsTheStaticMuteLine()
+    {
+        using var session = new AgentSession("conv");
+
+        var on = (await NewAssembler(null, notifyNote: () => true).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+        var off = (await NewAssembler(null).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+
+        Assert.Contains(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMessages.SystemPromptNote, on, StringComparison.Ordinal);
+        Assert.DoesNotContain("notify_mute", off, StringComparison.Ordinal);
     }
 
     private static string?[] Contents(IEnumerable<LlmMessage> messages) => [.. messages.Select(m => m.Content)];
@@ -147,7 +161,7 @@ public sealed class CurrentTimeStampPromptTests
         Assert.Equal(3, requests.Count);
         Assert.Equal(At1650 + "\ndo the thing", requests[0][^1].Content);
         Assert.StartsWith("You are a worker.", requests[0][0].Content, StringComparison.Ordinal);
-        Assert.Contains(OwnerClock.SystemPromptNote, requests[0][0].Content, StringComparison.Ordinal);
+        Assert.Contains(OwnerClock.SubagentSystemPromptNote, requests[0][0].Content, StringComparison.Ordinal);
 
         // Round 2 carries round 1 untouched; the message injected meanwhile is stamped from its own time.
         Assert.Equal(Contents(requests[0]), Contents(requests[1].Take(requests[0].Count)));
@@ -176,7 +190,7 @@ public sealed class CurrentTimeStampPromptTests
         Assert.Equal(At1650 + "\none more thing", request[3].Content);
         Assert.Equal("original task", stored[1].Content);
         Assert.Equal("old system prompt", stored[0].Content);
-        Assert.Contains(OwnerClock.SystemPromptNote, request[0].Content, StringComparison.Ordinal);
+        Assert.Contains(OwnerClock.SubagentSystemPromptNote, request[0].Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -262,5 +276,17 @@ public sealed class CurrentTimeStampPromptTests
 
             return Task.FromResult(AgentToolResult.Ok("ok"));
         }
+    }
+
+    [Fact]
+    public async Task BuildPrompt_GroundingOn_AddsTheStaticLabelNote()
+    {
+        using var session = new AgentSession("conv");
+
+        var on = (await NewAssembler(null, groundingNote: () => true).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+        var off = (await NewAssembler(null).BuildPromptAsync(session, CancellationToken.None))[0].Content!;
+
+        Assert.Contains(Cortex.Contained.Agent.Host.Events.Grounding.GroundingRenderer.SystemPromptNote, on, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Grounding labels", off, StringComparison.Ordinal);
     }
 }

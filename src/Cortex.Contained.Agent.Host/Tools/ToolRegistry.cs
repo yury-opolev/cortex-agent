@@ -155,12 +155,12 @@ public sealed partial class ToolRegistry
         }
 
         var callEventId = await this.eventRecorder.RecordCallAsync(toolCall, CancellationToken.None).ConfigureAwait(false);
-        var (result, spillPath) = await this.ExecuteCoreAsync(toolCall, context, cancellationToken).ConfigureAwait(false);
-        var evidenceId = await this.eventRecorder.RecordResultAsync(toolCall, callEventId, result, spillPath, CancellationToken.None).ConfigureAwait(false);
+        var (result, spillPath, fullContent) = await this.ExecuteCoreAsync(toolCall, context, cancellationToken).ConfigureAwait(false);
+        var evidenceId = await this.eventRecorder.RecordResultAsync(toolCall, callEventId, result, spillPath, fullContent, CancellationToken.None).ConfigureAwait(false);
         return evidenceId is null ? result : result with { EvidenceId = evidenceId };
     }
 
-    private async Task<(AgentToolResult Result, string? SpillPath)> ExecuteCoreAsync(LlmToolCall toolCall, ToolExecutionContext context, CancellationToken cancellationToken)
+    private async Task<(AgentToolResult Result, string? SpillPath, string? FullContent)> ExecuteCoreAsync(LlmToolCall toolCall, ToolExecutionContext context, CancellationToken cancellationToken)
     {
         if (!this.tools.TryGetValue(toolCall.Name, out var tool))
         {
@@ -168,7 +168,7 @@ public sealed partial class ToolRegistry
             if (this.mcpToolStore is null || !this.mcpToolStore.TryGet(toolCall.Name, out tool))
             {
                 this.LogToolNotFound(toolCall.Name, toolCall.Id);
-                return (AgentToolResult.Fail($"Unknown tool: {toolCall.Name}"), null);
+                return (AgentToolResult.Fail($"Unknown tool: {toolCall.Name}"), null, null);
             }
         }
 
@@ -178,6 +178,7 @@ public sealed partial class ToolRegistry
         {
             var result = await tool.ExecuteAsync(toolCall.Arguments, context, cancellationToken).ConfigureAwait(false);
             string? spillPath = null;
+            string? fullContent = null;
 
             // Truncate large tool output to prevent context window overflow.
             // Full output is saved to disk; LLM gets a preview + hint to use file_read.
@@ -186,17 +187,19 @@ public sealed partial class ToolRegistry
                 var truncated = ToolOutputTruncator.Truncate(result.Content, out spillPath);
                 if (!ReferenceEquals(truncated, result.Content))
                 {
+                    // Evidence grounding reads the full body; the model gets the preview.
+                    fullContent = result.Content;
                     result = result with { Content = truncated };
                 }
             }
 
             this.LogToolComplete(toolCall.Name, toolCall.Id, result.Success);
-            return (result, spillPath);
+            return (result, spillPath, fullContent);
         }
         catch (OperationCanceledException)
         {
             this.LogToolCancelled(toolCall.Name, toolCall.Id);
-            return (AgentToolResult.Fail("Tool execution was cancelled."), null);
+            return (AgentToolResult.Fail("Tool execution was cancelled."), null, null);
         }
         catch (SandboxEscapeException ex)
         {
@@ -204,14 +207,14 @@ public sealed partial class ToolRegistry
             // level for auditing. Tool-visible behavior is unchanged: SandboxEscapeException
             // is an ArgumentException, so the result text matches the general handler below.
             this.LogSandboxEscapeBlocked(ex.Message, toolCall.Name);
-            return (AgentToolResult.Fail($"Tool execution failed: {ex.Message}"), null);
+            return (AgentToolResult.Fail($"Tool execution failed: {ex.Message}"), null, null);
         }
 #pragma warning disable CA1031 // Do not catch general exception types -- tool errors must be reported, not crash the agent
         catch (Exception ex)
 #pragma warning restore CA1031
         {
             this.LogToolError(toolCall.Name, toolCall.Id, ex.Message);
-            return (AgentToolResult.Fail($"Tool execution failed: {ex.Message}"), null);
+            return (AgentToolResult.Fail($"Tool execution failed: {ex.Message}"), null, null);
         }
     }
 

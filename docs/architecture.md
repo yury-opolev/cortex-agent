@@ -64,6 +64,8 @@ ASP.NET Core app running inside Docker. Key subsystems:
 | `HistoryProjector` / `HistoryRecallService` | Episodic history locator: journal-fed contentless FTS5 index plus exact dense search over transcript chunks (hybrid, RRF), verified `history_search` / `history_read` (see [history-locator.md](history-locator.md), [history-hybrid-search.md](history-hybrid-search.md)) |
 | `HistoryPurgeService` | History erasure workflow (index, WAL, tool output, subagents, smoke and history-eval run artifacts) and D10 memory quarantine |
 | `Events` (event log) | Content-free provenance events for every message, tool call/result and send; delivery reports, `event_get`, backfill (see [event-log.md](event-log.md)) |
+| `Outbox` | Durable outbound gateway: one `Outbox` row per send in `messages.db` (same transaction as its message), inline dispatch, `OutboxSweeper` for retries, expiry and restart recovery (see [event-log.md](event-log.md)) |
+| `Events/Grounding` | Evidence grounding: values of full tool results cached in memory per run; every proactive send labelled grounded / from the owner / not found at enqueue; content-free spans on `delivery_attempted`, shown in delivery reports, `send_message` results, the state tail and `event_get` (see [event-log.md](event-log.md#grounding-labels)) |
 
 ### Cortex.Contained.Bridge
 
@@ -107,9 +109,38 @@ Shared STT/TTS library used by Voice channel and Discord voice:
 4. `AgentHub` validates token, passes to `AgentRuntime`
 5. `AgentRuntime` pre-fetches relevant memories (embedding search, ~50ms)
 6. `AgentRuntime` calls LLM via `DirectLlmClient` (using in-memory credentials)
-7. Response streams back via `OnResponseChunk` SignalR callbacks
+7. Response streams back via `OnResponseChunk` SignalR callbacks; the final reply, pre-tool segments and notices are sent through the `Outbox` (row + payload written first, then dispatched; the turn learns whether it was sent, delivered, failed or ambiguous)
 8. Bridge routes response to originating channel
 9. Background: `MemoryExtractionService` extracts and stores new facts
+
+### Delivery acknowledgement
+
+Outbox rows are acknowledged by the Bridge. Bridge → agent hub methods `ReportDelivery` (fire-and-forget outcome of a
+reply, segment, notice or follow-up identified by `OutboxId`) and `ProvideBridgeCapabilities` (pushed on every connect;
+only a Bridge that advertises `SupportsDeliveryReports` is waited for). The outbound DTOs `ResponseCompleteMessage`,
+`AgentErrorMessage`, `ProactiveMessage` and `ScheduledTaskCompleteMessage` carry the optional `OutboxId`;
+`ProactiveMessageResult` gains `ErrorKind`. Version skew: an old Bridge stays in legacy ack mode (`sent` is terminal);
+an old agent without the hub methods makes the capabilities push fail per tenant, which is logged. Details:
+[event-log.md](event-log.md#bridge-acknowledgement-reports-handshake-ack-timeout).
+
+### Reply rule
+
+A directed owner message (`AgentMessageSource.User`) carries a per-turn `ReplyObligation` (on `ToolExecutionContext.Reply`).
+`AgentRuntime` ends such a turn with exactly one recorded outcome: the reply, a deliberate `no_reply`, a single ephemeral
+nudge when the model ends empty, then a fallback text or notice; `ReplyOutcomeRecorder` appends the content-free
+`reply_outcome` event. Pure decisions live in `ReplyRule`. See [event-log.md](event-log.md#reply-rule).
+
+### Proactivity governance
+
+`send_message` sends and subagent/coding follow-ups pass `GovernedOutbox` (an `IOutbox` decorator) before the outbox:
+`NotifyGovernor` decides send / queue / suppress from mute rules, urgency, the owner's active hours (owner zone,
+`History:TimeZone`) and a daily/hourly budget counted from `Outbox` rows. Queued items wait in `NotifyQueue` (text in
+`Messages`, category `Deferred`) and `NotifyReleaseService` sends them as one code-built digest (outbox kind `digest`)
+at the next allowed time; stale ones expire. A digest that did not reach the owner (rejected, failed, still pending) leaves its
+items queued for the next tick; one that fails after being sent or ambiguous puts its items back (text only) until their own
+expiry. Owner mutes (`notify_mute`, Bridge Settings → Notifications) are
+enforced deterministically. Replies, greetings, notices and voice are never governed. Config `Agent:Notify`, owner
+overrides in `<state>/notify-settings.json`. See [event-log.md](event-log.md#proactivity-governance).
 
 ### Credential flow
 
@@ -129,7 +160,7 @@ Credentials are never persisted inside the container.
 
 The agent can move a conversation's in-memory session from one channel to another when the user asks (e.g. *"let's continue in voice"*). Implemented as two built-in tools:
 
-- **`transfer_session(target_channel)`** — runs an internal LLM call (the *topic slicer*) to identify the latest topic boundary in the source history, then seeds the target channel's session with a structured summary of pre-topic context plus the verbatim recent exchange. The source session is left untouched. Symmetric UI breadcrumbs (`↳ Continued from {source}` in target, `→ Continued in {target}` in source) are written to `MessageStore` with category `Transfer`. After seeding, the tool emits a single proactive greeting to the target channel via the same path `send_message` uses, so voice channels without the user present get the ring-with-invite flow for free (see *Proactive voice delivery* below).
+- **`transfer_session(target_channel)`** — runs an internal LLM call (the *topic slicer*) to identify the latest topic boundary in the source history, then seeds the target channel's session with a structured summary of pre-topic context plus the verbatim recent exchange. The source session is left untouched. Symmetric UI breadcrumbs (`↳ Continued from {source}` in target, `→ Continued in {target}` in source) are written to `MessageStore` with category `Transfer`. After seeding, the tool emits a single proactive greeting to the target channel via the same path `send_message` uses (an outbox `greeting` row, idempotent per run + channel, subject to the dedup/rate/breaker policy — see `docs/event-log.md`), so voice channels without the user present get the ring-with-invite flow for free (see *Proactive voice delivery* below).
 - **`revert_transfer([channel])`** — restores the target channel's pre-transfer history from an in-memory snapshot captured at transfer time. Snapshots are dropped on session reset and on agent restart; only the most recent transfer per channel can be reverted.
 
 Key types:
@@ -188,9 +219,13 @@ The design is shaped by the provider prompt cache (OpenAI/Copilot are stateless 
 - **Each message is stamped from its OWN `LlmMessage.Timestamp`.** A message renders byte-identically on every request it appears in — later tool rounds, a message drained mid-turn, the next turn, a restart — so the whole earlier request stays a valid cached prefix. There is no in-memory state to lose or to keep in sync. Main-agent timestamps are the queued message's own time (also what `messages.db` records); seeded history keeps the Bridge's timestamps; subagent messages use the `OwnerClock` time when created.
 - **Not stamped:** compaction summaries (nobody sent them), messages with no timestamp (`default`, e.g. history seeded without times), and non-user roles. If a request's final message is not a user message it gets no extra stamp.
 - **The stamp exists only in the request being built.** `OwnerClock.StampUserMessages` swaps stamped *copies* into the prepared list (`PromptAssembler.BuildPromptAsync` for the main agent, `SubagentCallbacks.PrepareMessagesAsync` for subagents). Session history, `messages.db`, the extraction buffer, compaction input and events never contain it.
-- **The system prompt holds only static text.** `OwnerClock.SystemPromptNote` (appended to the main and subagent prompts) says each user message starts with the time it was sent, supplied by the system, that the latest one is the current time, and that delivery reports are in UTC and must be converted using the offset.
+- **The system prompt holds only static text.** `OwnerClock.SystemPromptNote` (appended to the main and subagent prompts) says each user message starts with the time it was sent, supplied by the system, that the current time is the `as_of` of the state snapshot (falling back to the latest stamp), and that delivery reports are in UTC and must be converted using the offset.
 
 Set `Agent:CurrentTimeStamp:Enabled: false` to turn off both the stamps and the system-prompt note (read at startup). Timestamps inside other content — notably delivery reports, which are rendered in UTC — are not rewritten. Within one long tool loop the latest stamp is when the user message was sent, not the instant of each model call.
+
+## Context compiler
+
+Every main-agent call is assembled in cache-friendly order: a byte-stable system prompt, the conversation digest of the evicted past (`ConversationDigests` in `messages.db`, rendered as message `[1]`, changed only by a compaction), the verbatim recent window, then a per-call user-role `<state_snapshot>` as the last item (deliveries with provenance, scheduled tasks, subagents, plans, clock). The tail is never stored in history, and on Anthropic a third cache breakpoint closes the history before it. `{{active_tasks}}`/`{{active_plans}}` no longer render in the system prompt. At 65% of the context window, compaction no longer replaces the whole history with a fresh summary: it evicts the oldest turns into the digest with one incremental LLM merge, keeps the recent turns verbatim, and writes the digest before it rewrites history. See [context-compiler.md](context-compiler.md).
 
 ## Memory system
 
@@ -215,7 +250,29 @@ Embedding-based pre-check before storing. If similarity to any existing memory e
 
 ### Compaction (periodic background sweep)
 
-`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline.
+`MemoryCompactionService` runs on a configurable schedule. Finds clusters of near-duplicate memories (above `SimilarityThreshold`, default 0.70) and merges them through the consolidation pipeline. A duplicate's sources are unioned into the surviving memory before the duplicate is deleted. While nightly consolidation is enabled the sweep's own timer is skipped and the night job runs it in the owner zone (see [consolidation.md](consolidation.md)).
+
+### Memory sources
+
+Every memory carries `sources`: an ordered list (at most 20, oldest dropped first) of references to where it came from. memory-mcp stores them as opaque strings (a `Sources` JSON column on the chunk rows, like `Tags`, added on open); `MemorySources` gives them meaning:
+
+| Reference | Meaning | Written by |
+|---|---|---|
+| `msg:<rowId>` | a message in `messages.db` (open with `history_read aroundMessageId` or `event_get`) | extraction, `memory_ingest`/`memory_update` |
+| `ev_<id>` | a tool result in the event log | (reserved) |
+| `owner-edit:<yyyy-mm-dd>` | created or edited by the owner in the Bridge (UTC date) | `CreateMemory`/`UpdateMemory` |
+| `inferred:msg:<rowId>` | likely source found by the one-time backfill (not recorded) | Recall page backfill |
+
+An empty list means *unknown*. References carry ids only, never text; logs carry counts only.
+
+- **Extraction:** each `ExtractionEntry` carries `SourceRef` (the user message's row id from the inbound save, the reply's from `TurnResponseDelivery` via `AgentSession.LastAssistantRecordId`). The extraction prompt labels messages `[m1]`, `[m2]`, … and each fact returns `sources: ["m1", …]`, mapped back to `msg:` references; unknown or missing labels fall back to the batch's stored user messages.
+- **Consolidation:** ADD stores the fact's sources; UPDATE unions them with the memory's; DELETE+ADD gives the new memory only the new sources; NOOP adds them to the memory that already covers the fact. A sources-only change does not touch content or `UpdatedAt`.
+- **Tools:** `memory_ingest`/`memory_update` record the current turn's user message (`RunProvenance.UserMessageRowId`, scoped right after the inbound save). Scheduled tasks, timers and subagents have none.
+- **Rendering:** `memory_search` and `memory_get` show one `Source:` line per memory, resolved from `messages.db` (role, channel, date; assistant rows read as `you`): `Source: user, discord-dm, 2026-06-28 (msg:18233)`, `Source: inferred — user, …`, `Source: owner edit, 2026-11-28`, `Source: unknown`; at most two references plus `+N more`; a deleted row renders as `msg:<id> (deleted)`. A failing lookup never fails the search.
+- **Prompt rule:** the system prompt ends with *Truthfulness about remembered facts*: open a memory's source before doubting or retracting it; if the source is unknown, say you are not sure instead of apologising.
+- **Bridge:** the Memory page lists each memory's sources (date, channel, who) and links message sources to the channel History page (`?highlight=<rowId>`; the page asks `GET …/history/{channel}/locate/{rowId}` for the row's position and opens the page holding it). The tools' lookup is metadata-only primary-key reads (no per-reference counts).
+- **Backfill:** the Recall page's **Find memory sources** (`POST /api/tenants/{id}/memories/source-backfill`) runs `MemorySourceBackfillService` once: for each memory without sources, a hybrid history search (reranked when on) for its title and content among messages before `CreatedAt` + 24 h; the best-ranked indexed hit, if dense search found it and its own similarity is ≥ 0.6, gives its line most similar to the memory as `inferred:msg:<rowId>`. Keyword-only and journal-tail hits never match. Idempotent.
+- **Purge:** see [history-locator.md](history-locator.md#memory-quarantine-d10) — recorded sources decide dependent memories.
 
 ### Image aging
 
@@ -230,6 +287,15 @@ Web UI -> PUT /api/memory/settings -> Bridge -> SignalR UpdateMemoryConfig
   -> AgentHub -> MemorySettingsStore -> IOptionsMonitor invalidation
   -> MemoryService reads new CurrentValue on next call
 ```
+
+### Nightly consolidation
+
+`NightlyConsolidationService` runs one resumable, budgeted job in the owner's night window (default 03:30–06:00, owner
+zone): existing hooks (memory compaction, run purge, proposal expiry) → memory hygiene (contradicted/expired memories
+deleted under code guards, recorded as content-free `memory_invalidated` with source refs) → digest refresh for idle
+conversations → review of the day → line-level self-notes/skill **proposals** that the owner approves in Bridge
+Settings (low-risk auto-apply is opt-in). It pauses whenever the owner is active. Config `Agent:Consolidation`,
+overrides `<state>/consolidation-settings.json`. See [consolidation.md](consolidation.md).
 
 ## Task scheduler
 

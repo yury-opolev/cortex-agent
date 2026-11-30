@@ -108,6 +108,18 @@ public class SchedulerToolTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleTaskTool_Create_UrgentIsPersistedAndReported()
+    {
+        var args = """{"action":"create","description":"Pills","message":"Remind me to take the pills","delay_minutes":30,"urgent":true}""";
+
+        var result = await _scheduleTaskTool.ExecuteAsync(args, _context, CancellationToken.None);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Contains(", urgent", result.Content, StringComparison.Ordinal);
+        Assert.True(Assert.Single(_scheduler.GetActive()).Urgent);
+    }
+
+    [Fact]
     public async Task ScheduleTaskTool_Create_WithScheduledAt_Success()
     {
         var futureTime = DateTimeOffset.UtcNow.AddHours(1).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);

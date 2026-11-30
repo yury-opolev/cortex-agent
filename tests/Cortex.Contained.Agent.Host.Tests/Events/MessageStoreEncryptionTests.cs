@@ -137,4 +137,18 @@ public sealed class MessageStoreEncryptionTests : IDisposable
         Assert.Equal("zqretry", Assert.Single(await store.GetMessagesAsync("ch")).Content);
         Assert.False(this.AnyFileContains("zqretry"));
     }
+
+    [Fact]
+    public async Task EncryptedStore_OutboxPayload_NeverOnDiskInPlaintext()
+    {
+        await using var store = this.Encrypted(Ring());
+        var row = Cortex.Contained.Agent.Host.Tests.Storage.MessageStoreOutboxTests.Row("reply:enc", at: T0);
+        var payload = Cortex.Contained.Agent.Host.Tests.Storage.MessageStoreOutboxTests.Payload("zqoutboxmarker secret");
+
+        var inserted = await store.InsertOutboxAsync(row, payload, CancellationToken.None);
+        await store.TransitionOutboxAsync(new Cortex.Contained.Agent.Host.Outbound.OutboxTransition(inserted.Row.Id, Cortex.Contained.Agent.Host.Outbound.OutboxState.Pending, Cortex.Contained.Agent.Host.Outbound.OutboxState.Sending, T0), CancellationToken.None);
+
+        Assert.Equal(Cortex.Contained.Agent.Host.Outbound.OutboxState.Sending, (await store.GetOutboxAsync(inserted.Row.Id, CancellationToken.None))!.State);
+        Assert.False(this.AnyFileContains("zqoutboxmarker"));
+    }
 }

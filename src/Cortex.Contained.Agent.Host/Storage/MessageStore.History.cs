@@ -265,6 +265,10 @@ public sealed partial class MessageStore
 
                 this.FaultInjector?.Invoke("after-purge-delete");
                 var (deletedEvents, spillFiles) = await this.DeleteEventsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+                await this.DeleteOverlappingDigestsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+                await this.DeleteOutboxRowsForPurgeAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+                await this.DeleteNotifyRowsForPurgeAsync(transaction, cancellationToken).ConfigureAwait(false);
+                await this.DeleteRuleRowsForPurgeAsync(transaction, cancellationToken).ConfigureAwait(false);
                 var purgeGeneration = await this.BumpPurgeGenerationAsync(transaction, cancellationToken).ConfigureAwait(false);
                 await this.AppendPurgeAsync(transaction, request.Scope, purgeGeneration, cancellationToken).ConfigureAwait(false);
                 await this.InsertEventAsync(
@@ -308,6 +312,7 @@ public sealed partial class MessageStore
                         CreatedAt = request.Now,
                         Steps = steps.ToList(),
                         SpillFiles = spillFiles,
+                        SourceDependentMemoryIds = request.SourceDependentMemoryIds,
                     });
                     await this.WritePendingErasureAsync(transaction, tasks, cancellationToken).ConfigureAwait(false);
                 }

@@ -62,6 +62,9 @@ public sealed record MessagePurgeRequest(HistoryPurgeScope Scope)
 
     /// <summary>Replacement rows inserted in the same transaction (tenant import); bumps <c>RestoreGeneration</c>.</summary>
     public IReadOnlyList<Storage.MessageRecord>? Replacement { get; init; }
+
+    /// <summary>Memories the purge makes dependent through their recorded sources; stored on the erasure task.</summary>
+    public IReadOnlyList<string> SourceDependentMemoryIds { get; init; } = [];
 }
 
 /// <summary>Result of the purge transaction.</summary>

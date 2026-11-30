@@ -57,6 +57,7 @@ public sealed partial class CredentialsPusher : ICredentialReplisher
         // The storage key goes first: the agent's encrypted stores open only once it arrives.
         await this.PushStorageKeysAsync(cancellationToken).ConfigureAwait(false);
         await this.PushRerankerGrantAsync(cancellationToken).ConfigureAwait(false);
+        await this.PushBridgeCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
 
         var providers = await this.BuildProviderCredentialsAsync(cancellationToken).ConfigureAwait(false);
 
@@ -197,6 +198,42 @@ public sealed partial class CredentialsPusher : ICredentialReplisher
             .Select(t => (IRerankerGrantPushTarget)new RerankerGrantPushTarget(t.tenantId, t.client!))
             .ToList();
         await this.PushRerankerGrantToTargetsAsync(grant, targets, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>What this Bridge supports (spec Part C handshake).</summary>
+    internal static BridgeCapabilities Capabilities { get; } = new() { SupportsDeliveryReports = true };
+
+    /// <summary>
+    /// Advertises <see cref="Capabilities"/> to every connected tenant's agent. An older agent without the hub method
+    /// fails per tenant and stays in legacy ack mode.
+    /// </summary>
+    public Task PushBridgeCapabilitiesAsync(CancellationToken cancellationToken)
+    {
+        var targets = this.tenantRouter.GetConnectedTenantIds()
+            .Select(tenantId => (tenantId, client: this.tenantRouter.GetClient(tenantId)))
+            .Where(t => t.client?.IsConnected == true)
+            .Select(t => (IBridgeCapabilitiesPushTarget)new BridgeCapabilitiesPushTarget(t.tenantId, t.client!))
+            .ToList();
+        return this.PushBridgeCapabilitiesToTargetsAsync(Capabilities, targets, cancellationToken);
+    }
+
+    /// <summary>Pushes <paramref name="capabilities"/> to each target, isolating per-tenant failures (testable seam).</summary>
+    internal async Task PushBridgeCapabilitiesToTargetsAsync(
+        BridgeCapabilities capabilities, IReadOnlyList<IBridgeCapabilitiesPushTarget> targets, CancellationToken cancellationToken)
+    {
+        foreach (var target in targets)
+        {
+            try
+            {
+                await target.ProvideBridgeCapabilitiesAsync(capabilities, cancellationToken).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Individual tenant failures (e.g. an older agent) should not block others
+            catch (Exception ex)
+            {
+                this.LogCapabilitiesPushFailed(target.TenantId, ex.Message);
+            }
+#pragma warning restore CA1031
+        }
     }
 
     /// <summary>The grant for the current configuration: the key only when reranking is enabled.</summary>
@@ -645,6 +682,9 @@ public sealed partial class CredentialsPusher : ICredentialReplisher
     [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: the agent could not report its storage status, so no storage key is created or pushed now; the next credential push retries")]
     private partial void LogStorageKeyWithheldStatusUnknown(string tenantId);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Bridge capabilities push to tenant '{TenantId}' failed (agent stays in legacy ack mode): {Error}")]
+    private partial void LogCapabilitiesPushFailed(string tenantId, string error);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not push the reranker grant to tenant {TenantId}: {Error}")]
     private partial void LogRerankerGrantPushFailed(string tenantId, string error);
 
@@ -699,6 +739,33 @@ internal interface IRerankerGrantPushTarget
 
     /// <summary>Pushes the grant to this tenant's agent.</summary>
     Task ProvideRerankerGrantAsync(RerankerGrant grant, CancellationToken cancellationToken);
+}
+
+/// <summary>One connected tenant the Bridge capabilities are pushed to (testable without <c>HubClient</c>).</summary>
+internal interface IBridgeCapabilitiesPushTarget
+{
+    /// <summary>The tenant ID, for per-tenant failure logging.</summary>
+    string TenantId { get; }
+
+    /// <summary>Pushes the capabilities to this tenant's agent.</summary>
+    Task ProvideBridgeCapabilitiesAsync(BridgeCapabilities capabilities, CancellationToken cancellationToken);
+}
+
+/// <summary>Adapts a connected <see cref="Hub.HubClient"/> to <see cref="IBridgeCapabilitiesPushTarget"/>.</summary>
+internal sealed class BridgeCapabilitiesPushTarget : IBridgeCapabilitiesPushTarget
+{
+    private readonly Hub.HubClient client;
+
+    public BridgeCapabilitiesPushTarget(string tenantId, Hub.HubClient client)
+    {
+        this.TenantId = tenantId;
+        this.client = client;
+    }
+
+    public string TenantId { get; }
+
+    public Task ProvideBridgeCapabilitiesAsync(BridgeCapabilities capabilities, CancellationToken cancellationToken)
+        => this.client.ProvideBridgeCapabilitiesAsync(capabilities, cancellationToken);
 }
 
 /// <summary>Adapts a connected <see cref="Hub.HubClient"/> to <see cref="IRerankerGrantPushTarget"/>.</summary>

@@ -10,4 +10,7 @@ internal enum ToolRoundOutcome
 
     /// <summary>A doom loop was detected and the halt message was already delivered; the caller should stop the turn (<c>return</c>).</summary>
     DoomHalted,
+
+    /// <summary>The turn ends after this round without another LLM call (<c>no_reply</c>, or the nudge round).</summary>
+    EndTurn,
 }

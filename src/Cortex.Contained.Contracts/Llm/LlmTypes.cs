@@ -107,6 +107,14 @@ public enum LlmMessageType
     /// <see cref="Proactive"/> message, which stays visible).
     /// </summary>
     ProactiveDeliveryTrace,
+
+    /// <summary>
+    /// Per-call state snapshot appended as the final user-role item of a main-agent request by
+    /// <c>StateTailRenderer</c>. In LLM context: yes (that request only). Seed: no. Chat UI: no.
+    /// Never stored: not in session history, the session snapshot, <c>messages.db</c>, the
+    /// extraction buffer or the event log.
+    /// </summary>
+    StateTail,
 }
 
 /// <summary>A message in an LLM conversation.</summary>

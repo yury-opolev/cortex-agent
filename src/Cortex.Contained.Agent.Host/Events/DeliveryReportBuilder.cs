@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 
@@ -28,7 +29,7 @@ public sealed partial class DeliveryReportBuilder
         {
             try
             {
-                var report = await this.FromEventsAsync(operationId, cancellationToken).ConfigureAwait(false);
+                var report = await this.FromEventsAsync(operationId, proactive.Text, cancellationToken).ConfigureAwait(false);
                 if (report is not null)
                 {
                     return report;
@@ -61,7 +62,7 @@ public sealed partial class DeliveryReportBuilder
         };
     }
 
-    private async Task<DeliveryReport?> FromEventsAsync(string operationId, CancellationToken cancellationToken)
+    private async Task<DeliveryReport?> FromEventsAsync(string operationId, string deliveredText, CancellationToken cancellationToken)
     {
         var events = await this.log.ListOperationAsync(operationId, cancellationToken).ConfigureAwait(false);
         var attempted = events.FirstOrDefault(e => e.Type == EventTypes.DeliveryAttempted);
@@ -70,10 +71,11 @@ public sealed partial class DeliveryReportBuilder
             return null;
         }
 
-        var acknowledged = events.FirstOrDefault(e => e.Type == EventTypes.DeliveryAcknowledged);
-        var state = acknowledged is null
+        // Retries add events; the newest terminal event is the truth.
+        var terminal = events.LastOrDefault(e => e.Type is EventTypes.DeliveryAcknowledged or EventTypes.DeliveryUnknown);
+        var state = terminal is not { Type: EventTypes.DeliveryAcknowledged }
             ? "unknown"
-            : (bool?)acknowledged.Payload["delivered"] == true ? "acknowledged" : "rejected";
+            : (bool?)terminal.Payload["delivered"] == true ? "acknowledged" : "rejected";
 
         var evidence = new List<DeliveryEvidence>();
         foreach (var node in attempted.Payload["evidence"]?.AsArray() ?? [])
@@ -102,6 +104,11 @@ public sealed partial class DeliveryReportBuilder
             OperationId = operationId,
             DeliveryEventId = attempted.Id,
             Evidence = evidence,
+
+            // Spans hold offsets only; the values are read from the delivered text itself.
+            Grounding = GroundingSpanCodec.Decode(attempted.Payload["grounding"]) is { } grounding
+                ? GroundingRenderer.Resolve(grounding, deliveredText)
+                : null,
         };
     }
 

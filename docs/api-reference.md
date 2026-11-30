@@ -38,6 +38,8 @@
 | DELETE | `/api/tenants/{tenantId}/channels/{channelId}/history` | Yes | Same for one channel (previously `204`; now returns the same body; same `dependentMemories` query) |
 | PUT | `/api/tenants/{tenantId}/history/recall-tools` | Yes | Body `{ enabled }`: show/hide `history_search` / recall-mode `history_read` at runtime (no effect unless `History:Enabled`) |
 | POST | `/api/tenants/{tenantId}/history/event-backfill` | Yes | Run the explicit event backfill (maintenance window). Returns `{ scanned, inserted, elapsedMs }`. Driven by `scripts/Invoke-HistoryBackfill.ps1` and the Recall page |
+| GET | `/api/tenants/{tenantId}/history/{channelId}/locate/{messageId}` | Yes | `{ newer }`: visible messages after that message in the channel's History view (to open the page holding it, e.g. a memory's source); `404` when it is not a visible message of that channel |
+| POST | `/api/tenants/{tenantId}/memories/source-backfill` | Yes | One-time memory source backfill: memories without sources get the history message they most likely came from as `inferred:msg:<id>`. Idempotent. Returns `{ scanned, matched, elapsedMs }`. Driven by the Recall page |
 | GET | `/api/tenants/{tenantId}/memories/quarantine` | Yes | Memories quarantined after a history deletion (D10), awaiting review |
 | POST | `/api/tenants/{tenantId}/memories/{memoryId}/keep` | Yes | Keep a quarantined memory (visible to the agent again) |
 | GET | `/api/tenants/{tenantId}/recall/settings` | Yes | Effective recall settings of the tenant's agent: `{ historyEnabled, historySearchMode, historyDenseEnabled, memorySearchMode, rerankHistoryTopN, rerankHistoryMaxDocChars, rerankMemoryTopN, rerankMemoryMaxDocChars, rerankTimeoutMs, overridden[] }`. `503` while the agent is disconnected |
@@ -53,6 +55,19 @@
 | PUT | `/api/recall/reranker` | Yes | Body `{ enabled }`. Persists `reranker: enabled` in `cortex.yml`, then (in the background) starts the sidecar and grants every agent, or withdraws the grant and stops the sidecar |
 | GET | `/api/recall/embeddings-gpu` | Yes | Bridge-wide "run embeddings on the GPU" switch, the sidecar state and where it really runs: `{ enabled, sidecar: { state, problem, at }, mode, processor }` — `mode` is `gpu`/`cpu` (the running container's device request) or null when it is not running; `processor` is the `ollama ps` PROCESSOR (`100% GPU`) or null while no model is loaded. `sidecar.problem` is set when the GPU start failed and the sidecar fell back to the CPU |
 | PUT | `/api/recall/embeddings-gpu` | Yes | Body `{ enabled }`. Persists `embeddings: gpu` in `cortex.yml` (`500` if it cannot be written; the switch is restored), then (in the background) recreates the `embeddings` container with or without `docker-compose.embeddings-gpu.yml`; falls back to the CPU when the GPU start fails |
+| GET | `/api/tenants/{tenantId}/notify/settings` | Yes | Effective notification governance settings `{ enabled, activeStart, activeEnd, dailyBudget, hourlyBudget, urgentPerDay, defaultChannel, timeZone }`. `503` while the agent is disconnected |
+| PUT | `/api/tenants/{tenantId}/notify/settings` | Yes | Patch (null members unchanged; `resetToDefaults: true` drops every override). Persisted in the agent's `notify-settings.json`. Returns `{ applied, errors[], settings }`; `400` with the same body when invalid |
+| GET | `/api/tenants/{tenantId}/notify/status` | Yes | `{ enabled, quietNow, activeStart, activeEnd, queued, nextDigestAt, sentToday, dailyBudget, sentLastHour, hourlyBudget, urgentToday, urgentPerDay, activeMutes, timeZone }` |
+| GET | `/api/tenants/{tenantId}/notify/mutes` | Yes | Mute rules `[{ id, keyType, keyValue, label, createdBy, createdAt, expiresAt, hitCount, lastHitAt, active }]` |
+| POST | `/api/tenants/{tenantId}/notify/mutes` | Yes | `{ keyType: task\|producer\|topic, keyValue, duration?: today\|week\|forever }` → the rule; `400` on invalid input |
+| DELETE | `/api/tenants/{tenantId}/notify/mutes/{ruleId}` | Yes | Removes a rule (`mr_` + 32 hex); `404` when unknown |
+| POST | `/api/tenants/{tenantId}/notify/release` | Yes | Sends every queued notification now as one digest → `{ digested, expired, digestOutboxId }` |
+| GET | `/api/tenants/{tenantId}/proposals?state=pending\|recent` | Yes | Pending rule-change proposals (default) or the last 20 decisions `[{ id, target, risk, skill, edit, modal, fundamental, external, rationale, state, createdAt, decidedAt, decidedBy, stale, opCount, diff[{kind, oldLine, newLine, text}], evidence[{ref, kind, messageId, channelId, role, deleted}] }]`. `503` while the agent is disconnected |
+| POST | `/api/tenants/{tenantId}/proposals/{proposalId}/approve` | Yes | Applies a pending proposal (`rp_` + 32 hex) → `{ proposalId, outcome }`; `409` `stale`/`not_pending`, `404` `not_found`, `500` `write_failed` |
+| POST | `/api/tenants/{tenantId}/proposals/{proposalId}/reject` | Yes | Rejects (remembered 90 days) → `{ proposalId, outcome }`; same error codes |
+| GET | `/api/tenants/{tenantId}/consolidation/settings` | Yes | `{ enabled, startTime, windowEnd, autoApplyLowRisk, maxLlmCalls, timeZone, pendingProposals, lastRun{targetDate, status, startedAt, finishedAt} }` |
+| PUT | `/api/tenants/{tenantId}/consolidation/settings` | Yes | Patch (null members unchanged; `resetToDefaults`). Persisted in the agent's `consolidation-settings.json` → `{ applied, errors[], settings }`; `400` when invalid |
+| POST | `/api/tenants/{tenantId}/consolidation/run` | Yes | Starts a manual nightly run → `{ started }`; `409` `{ started: false, reason: disabled\|already_running }` |
 | GET | `/api/tenants/{tenantId}/storage/status` | Yes | `{ connected, agent: StorageEncryptionStatusDto, bridge: { keyPresent, keyUnavailable, keyFingerprint, recoveryKitExportedAt }, bridgeStores: [{ id, label, state, detail }] }` (`503` with `connected: false` and the Bridge view while disconnected). Never returns key material |
 | POST | `/api/tenants/{tenantId}/storage/encryption/preview` | Yes | Changes nothing. `{ preview: { alreadyEnabled, keyFingerprint, willEncrypt[], willErase[], notCovered[], requiredFreeBytes, availableFreeBytes, requiredTempBytes, availableTempBytes, blockers[], warnings[] }, bridge }` |
 | POST | `/api/tenants/{tenantId}/storage/encryption/enable` | Yes + password | Body `{ password, confirm: "ENCRYPT", eraseEvaluationArtifacts = true, acceptNoRecoveryKit = false }`. `403` wrong password; `400` without the confirmation or without an exported kit (unless accepted); `409` when the agent holds encrypted data the Bridge has no key for, or refuses the key. Pushes the key, then `202` with `{ accepted, alreadyEnabled, restartScheduled, errors[] }` (one-way; the agent restarts) |
@@ -172,10 +187,10 @@ Update memory settings at runtime. Takes effect immediately (no restart).
 
 | Method | Description |
 |--------|-------------|
-| `ListMemories(offset, limit)` | Paginated memory listing |
-| `GetMemory(memoryId)` | Get a specific memory |
-| `CreateMemory(request)` | Create a memory (title, content, tags) |
-| `UpdateMemory(request)` | Update a memory |
+| `ListMemories(offset, limit)` | Paginated memory listing; each `MemoryItem` has `sources[]` (`MemorySourceDto`: `ref`, `kind` = message/inferred/owner-edit/event/unknown, `messageId`, `role`, `channelId`, `timestamp`, `date`, `deleted`; metadata only, never message text) |
+| `GetMemory(memoryId)` | Get a specific memory (with resolved `sources[]`) |
+| `CreateMemory(request)` | Create a memory (title, content, tags); records `owner-edit:<date>` as its source |
+| `UpdateMemory(request)` | Update a memory; adds `owner-edit:<date>` to its sources |
 | `DeleteMemory(memoryId)` | Delete a memory |
 | `SearchMemories(request)` | Semantic search (query, limit, minScore, tags) |
 | `ListQuarantinedMemories()` | Memories hidden by the D10 quarantine, awaiting review |
@@ -204,6 +219,20 @@ same workflow (always `review`).
 | `ListQuarantineReview(offset, limit)` -> `QuarantineReviewListDto` | One page of quarantined memories with the purge (id, time, channel, window) that quarantined each, plus `Total` |
 | `ListQuarantineReviewIds()` -> `string[]` | Every quarantined memory id (no content) |
 | `KeepQuarantinedMemories(ids)` / `DeleteQuarantinedMemories(ids)` -> `QuarantineDecisionResultDto` | Bulk keep / bulk erase (one `DeleteManyAsync` batch); at most 1000 ids; ids not in quarantine are returned as `skipped` |
+
+#### Notifications (`INotifyHub`)
+
+`GetNotifySettings()` → `NotifySettingsDto`, `SetNotifySettings(NotifySettingsPatchDto)` → `NotifySettingsUpdateResultDto`,
+`GetNotifyStatus()` → `NotifyStatusDto`, `ListMuteRules()` → `MuteRuleDto[]`, `AddMuteRule(MuteRuleCreateDto)` →
+`MuteRuleDto` (invalid input → `HubException`), `RemoveMuteRule(ruleId)` → `bool`, `ReleaseNotifyQueue()` →
+`NotifyReleaseResultDto`. An agent without governance services answers every method with a `HubException`.
+
+#### Nightly consolidation (`IConsolidationHub`)
+
+`ListRuleProposals(state?)` → `RuleProposalDto[]`, `DecideRuleProposal(proposalId, approve|reject)` →
+`RuleProposalDecisionResultDto`, `GetConsolidationSettings()` → `ConsolidationSettingsDto`,
+`SetConsolidationSettings(ConsolidationSettingsPatchDto)` → `ConsolidationSettingsUpdateResultDto`,
+`RunConsolidationNow()` → `ConsolidationRunNowResultDto`. Invalid input or an agent without the service → `HubException`.
 
 #### Storage (`IStorageHub`)
 
@@ -234,6 +263,17 @@ Show or hide the history recall tools at runtime; returns the effective state.
 #### `BackfillHistoryEvents()` -> `EventBackfillResultDto`
 
 `legacy_import` events for messages stored before the event log; idempotent.
+
+#### `LocateHistoryMessage(channelId, messageId)` -> `long?`
+
+Visible messages after `messageId` in the channel's newest-first History view (one indexed count), or null when
+it is not a visible message of that channel.
+
+#### `BackfillMemorySources()` -> `MemorySourceBackfillResultDto`
+
+One-time memory source backfill (`{ scanned, matched, elapsedMs }`): for each memory without sources, a
+hybrid history search for its title and content before `CreatedAt` + 24 h; a confident top hit becomes
+`inferred:msg:<rowId>`. Idempotent; a second concurrent run is a `HubException`.
 
 #### `ProvideStorageKey(StorageKeyGrant)` -> `bool`
 

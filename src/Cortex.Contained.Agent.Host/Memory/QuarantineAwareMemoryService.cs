@@ -27,12 +27,32 @@ public sealed class QuarantineAwareMemoryService : IMemoryService
         this.inner.IngestAsync(content, title, tags, force, cancellationToken);
 
     /// <inheritdoc />
+    public Task<IngestResult> IngestAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default) =>
+        this.inner.IngestAsync(content, title, tags, force, sources, cancellationToken);
+
+    /// <inheritdoc />
     public Task<MemoryResult?> GetAsync(string memoryId, CancellationToken cancellationToken = default) =>
         this.inner.GetAsync(memoryId, cancellationToken);
 
     /// <inheritdoc />
     public Task<MemoryResult?> UpdateAsync(string memoryId, string? content = null, string? title = null, List<string>? tags = null, CancellationToken cancellationToken = default) =>
         this.inner.UpdateAsync(memoryId, content, title, tags, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<MemoryResult?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default) =>
+        this.inner.UpdateAsync(memoryId, content, title, tags, sources, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<string>> FindWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
+        this.inner.FindWithAnySourceAsync(sources, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        this.inner.AddSourcesAsync(memoryId, sources, maxCount, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
+        this.inner.RemoveSourcesAsync(memoryId, sources, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> DeleteAsync(string memoryId, CancellationToken cancellationToken = default) =>

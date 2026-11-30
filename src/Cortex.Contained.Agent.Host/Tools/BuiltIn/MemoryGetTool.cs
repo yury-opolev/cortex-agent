@@ -10,10 +10,12 @@ namespace Cortex.Contained.Agent.Host.Tools.BuiltIn;
 internal sealed class MemoryGetTool : IAgentTool
 {
     private readonly IMemoryService memoryService;
+    private readonly Memory.MemorySourceRenderer? sourceRenderer;
 
-    public MemoryGetTool(IMemoryService memoryService)
+    public MemoryGetTool(IMemoryService memoryService, Memory.MemorySourceRenderer? sourceRenderer = null)
     {
         this.memoryService = memoryService;
+        this.sourceRenderer = sourceRenderer;
     }
 
     public string Name => "memory_get";
@@ -54,7 +56,10 @@ internal sealed class MemoryGetTool : IAgentTool
                 return AgentToolResult.Ok($"Memory not found: {id}");
             }
 
-            return AgentToolResult.Ok(MemoryFormatHelper.FormatMemoryResult(result));
+            var sourceLine = this.sourceRenderer is null
+                ? null
+                : await this.sourceRenderer.RenderLineAsync(result.Sources, cancellationToken).ConfigureAwait(false);
+            return AgentToolResult.Ok(MemoryFormatHelper.FormatMemoryResult(result, sourceLine));
         }
         catch (JsonException ex)
         {

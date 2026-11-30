@@ -1279,6 +1279,43 @@ public sealed class AgentRuntimeSubagentCompletionTests : IAsyncDisposable
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* best-effort */ }
     }
 
+    private RuntimeHandle NewRuntime(Cortex.Contained.Agent.Host.Outbound.IOutbox outbox)
+    {
+        var sessionConfig = new SessionConfig();
+        var sessions = new AgentSessionStore(sessionConfig, new MemorySettingsStore(), NullLogger<AgentSessionStore>.Instance);
+        var activeChannelStore = new ActiveChannelStore();
+        var channel = new AgentMessageChannel();
+        var hubContext = Substitute.For<IHubContext<AgentHub, IAgentHubClient>>();
+        var hubClients = Substitute.For<IHubClients<IAgentHubClient>>();
+        hubContext.Clients.Returns(hubClients);
+        var bridgeAccessor = new BridgeClientAccessor(hubContext);
+        hubClients.Client(Arg.Any<string>()).Returns(_mockCaller);
+        bridgeAccessor.SetConnectionId("test-conn");
+        var imageAgingMonitor = Substitute.For<IOptionsMonitor<ImageAgingConfig>>();
+        imageAgingMonitor.CurrentValue.Returns(new ImageAgingConfig());
+        var runtime = new AgentRuntime(
+            sessions,
+            _mockLlmClient,
+            new ToolRegistry([], activeChannelStore, NullLogger<ToolRegistry>.Instance),
+            sessionConfig,
+            channel,
+            bridgeAccessor,
+            activeChannelStore,
+            Substitute.For<IHttpClientFactory>(),
+            Path.GetTempPath(),
+            _tempDir,
+            NullLogger<AgentRuntime>.Instance,
+            new ModelProvider(),
+            imageAgingMonitor,
+            subagentStore: _subagentStore,
+            outbox: outbox);
+        return new RuntimeHandle(runtime, channel);
+    }
+
+    private sealed record RuntimeHandle(AgentRuntime Runtime, AgentMessageChannel Channel) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await Runtime.StopProcessingAsync(CancellationToken.None);
+    }
     [Fact]
     public async Task SubagentCompletion_SuccessfulResponse_MarksDelivered()
     {
@@ -1320,6 +1357,37 @@ public sealed class AgentRuntimeSubagentCompletionTests : IAsyncDisposable
         await WaitUntilAsync(() => NotificationState("sa-deliv") == SubagentNotificationState.Pending);
     }
 
+    [Fact]
+    public async Task SubagentCompletion_DurableFollowupAmbiguous_ConfirmedInsteadOfRedelivered()
+    {
+        // A written follow-up row owns delivery now; releasing would redeliver into the same follow-up key forever.
+        var outbox = Substitute.For<Cortex.Contained.Agent.Host.Outbound.IOutbox>();
+        outbox.SendAsync(Arg.Any<Cortex.Contained.Agent.Host.Outbound.OutboundRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new Cortex.Contained.Agent.Host.Outbound.OutboxResult("ob_f", Cortex.Contained.Agent.Host.Outbound.OutboxState.Ambiguous, null));
+        await using var runtime = NewRuntime(outbox);
+        await runtime.Runtime.StartProcessingAsync(CancellationToken.None);
+        SeedEnqueuedCompletion("sa-amb", "conv-amb");
+        _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(SingleChunkStream("hello"));
+
+        await runtime.Channel.EnqueueAsync(CompletionMessage("sa-amb", "conv-amb"));
+
+        await WaitUntilAsync(() => NotificationState("sa-amb") == SubagentNotificationState.Delivered);
+    }
+
+    [Fact]
+    public async Task SubagentCompletion_EmptyResponse_ConfirmedWithoutSending()
+    {
+        await _runtime.StartProcessingAsync(CancellationToken.None);
+        SeedEnqueuedCompletion("sa-quiet", "conv-quiet");
+        _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(SingleChunkStream(string.Empty));
+
+        await _messageChannel.EnqueueAsync(CompletionMessage("sa-quiet", "conv-quiet"));
+
+        await WaitUntilAsync(() => NotificationState("sa-quiet") == SubagentNotificationState.Delivered);
+        await _mockCaller.DidNotReceive().OnResponseComplete(Arg.Any<ResponseCompleteMessage>());
+    }
     [Fact]
     public async Task SubagentCompletion_Cancellation_ReleasesForRetry()
     {

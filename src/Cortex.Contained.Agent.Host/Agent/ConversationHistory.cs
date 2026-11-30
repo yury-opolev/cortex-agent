@@ -12,6 +12,7 @@ internal sealed class ConversationHistory
 {
     private readonly List<LlmMessage> messages = [];
     private readonly Lock syncLock = new();
+    private long epoch;
 
     /// <summary>
     /// Initialises the history; <see cref="LastMessageAt"/> is set to <see cref="DateTimeOffset.UtcNow"/>.
@@ -208,13 +209,79 @@ internal sealed class ConversationHistory
         }
     }
 
-    /// <summary>Clears all messages and resets <see cref="LastMessageAt"/>.</summary>
+    /// <summary>Clears all messages, bumps <see cref="Epoch"/> and resets <see cref="LastMessageAt"/>.</summary>
     public void Clear()
     {
         lock (this.syncLock)
         {
             this.messages.Clear();
+            this.epoch++;
             this.LastMessageAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    /// <summary>Removes the message that is this very object; false when it is gone (trimmed, cleared, replaced).</summary>
+    public bool RemoveReference(LlmMessage message)
+    {
+        lock (this.syncLock)
+        {
+            var index = this.messages.FindIndex(m => ReferenceEquals(m, message));
+            if (index < 0)
+            {
+                return false;
+            }
+
+            this.messages.RemoveAt(index);
+            this.LastMessageAt = DateTimeOffset.UtcNow;
+            return true;
+        }
+    }
+
+    /// <summary>Increments on every <see cref="Clear"/>.</summary>
+    public long Epoch
+    {
+        get
+        {
+            lock (this.syncLock)
+            {
+                return this.epoch;
+            }
+        }
+    }
+
+    /// <summary>A snapshot and the epoch it was taken in, atomically.</summary>
+    public (IReadOnlyList<LlmMessage> Messages, long Epoch) SnapshotWithEpoch()
+    {
+        lock (this.syncLock)
+        {
+            return ([.. this.messages], this.epoch);
+        }
+    }
+
+    /// <summary>
+    /// Removes the leading <paramref name="prefix"/> when the epoch matches and each message is still the same
+    /// object; messages appended or glued since the snapshot stay.
+    /// </summary>
+    public bool RemovePrefix(IReadOnlyList<LlmMessage> prefix, long expectedEpoch)
+    {
+        lock (this.syncLock)
+        {
+            if (this.epoch != expectedEpoch || this.messages.Count < prefix.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < prefix.Count; i++)
+            {
+                if (!ReferenceEquals(this.messages[i], prefix[i]))
+                {
+                    return false;
+                }
+            }
+
+            this.messages.RemoveRange(0, prefix.Count);
+            this.LastMessageAt = DateTimeOffset.UtcNow;
+            return true;
         }
     }
 }

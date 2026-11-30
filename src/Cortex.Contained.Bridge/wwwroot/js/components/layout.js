@@ -100,6 +100,24 @@ document.addEventListener("alpine:init", () => {
     // -- Connection ----------------------------------------------------
     Alpine.store("connection", { ok: false });
 
+    // -- Pending rule-change proposals per tenant (sidebar badge) -----
+    Alpine.store("proposals", {
+        counts: {},
+
+        set(tenantId, count) {
+            this.counts = { ...this.counts, [tenantId]: count };
+        },
+
+        async refresh(tenantId) {
+            try {
+                const settings = await api.get(`/api/tenants/${encodeURIComponent(tenantId)}/consolidation/settings`);
+                this.set(tenantId, settings ? settings.pendingProposals : 0);
+            } catch {
+                this.set(tenantId, 0);
+            }
+        },
+    });
+
     // -- Theme (tri-state: light / dark / auto) ------------------------
     // "auto" follows the OS and reacts live to OS changes. The user cycles
     // light → dark → auto. `dark` is the resolved boolean the rest of the
@@ -225,6 +243,7 @@ function appShell() {
         async loadTenants() {
             try {
                 this.tenants = await api.get("/api/tenants") || [];
+                this.tenants.forEach(t => Alpine.store("proposals").refresh(t.tenantId));
             } catch {
                 // ignore — sidebar will just show nav without tenant sub-items
             }

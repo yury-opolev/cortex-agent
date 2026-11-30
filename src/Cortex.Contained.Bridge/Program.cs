@@ -1218,6 +1218,8 @@ app.MapMemoryEndpoints(cortexConfigPath);
 
 // --- Recall page API (per-tenant recall settings/status/purge/quarantine + Bridge-wide reranker switch) ---
 app.MapRecallEndpoints();
+app.MapNotifyEndpoints();
+app.MapConsolidationEndpoints();
 
 // --- Storage page API (encryption at rest: status, preview, enable, recovery kit export/restore) ---
 Cortex.Contained.Bridge.Storage.StorageEndpoints.MapStorageEndpoints(app, cortexDataDir);

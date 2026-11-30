@@ -51,7 +51,7 @@ public static class ToolPayloadPolicy
     private static readonly FrozenSet<string> metadataOnly = FrozenSet.ToFrozenSet(
     [
         "file_read", "file_write", "file_edit", "file_delete", "grep", "run_command",
-        "send_message", "transfer_session", "revert_transfer",
+        "send_message", "transfer_session", "revert_transfer", "no_reply",
         "self_notes_read", "self_notes_write", "context_bootstrap_update",
         "memory_ingest", "memory_update", "memory_delete", "todos_delete",
         "sub_agent_send", "sub_agent_stop", "sub_agent_set_goal",
@@ -61,6 +61,7 @@ public static class ToolPayloadPolicy
         "mcp_action_status", "mcp_action_cancel",
         "start_voice_enrollment", "decline_voice_enrollment", "cancel_voice_enrollment",
         "request_voice_reenrollment", "confirm_voice_reenrollment", "forget_voice_enrollment",
+        "notify_mute", "notify_unmute", "notify_mutes_list",
     ], StringComparer.Ordinal);
 
     /// <summary>The class of <paramref name="toolName"/> (exact, case-sensitive match; unknown names are metadata-only).</summary>

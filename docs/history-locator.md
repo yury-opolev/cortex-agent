@@ -136,7 +136,7 @@ memories) and states the owner's choice for the dependent memories before confir
 2. The steps run synchronously: `index` (purge segments from the current generation, drop an
    in-progress build), `messages-wal` (`wal_checkpoint(TRUNCATE)`), `tool-output` (all-channel
    purges delete every `/app/data/tool-output` spill file), `subagents` (terminal subagent tasks
-   overlapping the purged range), `smoke-artifacts` (overlapping `runs/*` directories    of the smoke and `history-eval` workspaces), `dependent-memories` (only when the owner chose to delete them), `vacuum`
+   overlapping the purged range), `smoke-artifacts` (overlapping `runs/*` directories    of the smoke and `history-eval` workspaces), `memory-sources` (prune references to purged messages from memories that still have other recorded sources), `dependent-memories` (only when the owner chose to delete them), `vacuum`
    (large purges) and `retired-generation:<n>`.
 3. Steps that cannot finish (a busy WAL reader, an active subagent) stay in `PendingErasure`;
    `HistoryMaintenanceService` retries them. The Bridge reports `erasureComplete` /
@@ -151,9 +151,19 @@ database are not (see [security.md](security.md)).
 
 ### Memory quarantine (D10)
 
-Curated memories may have been extracted from deleted conversations. Memories whose `CreatedAt`
-falls in a purged window (clustered with a 6 h gap, extended by 24 h of extraction slack, capped at
-the purge time) are the purge's **dependent memories**. The owner chooses per purge:
+Curated memories may have been extracted from deleted conversations. A purge's **dependent memories**
+are decided by each memory's sources (see [architecture.md](architecture.md#memory-sources)):
+
+- A memory **all** of whose recorded (`msg:`) sources are purged (or already gone) is a dependent,
+  whatever its `CreatedAt`. The purge computes these while the rows still exist and records them on its
+  erasure task (`SourceDependentMemoryIds`), so the delete step erases exactly them.
+- A memory with recorded sources inside **and** outside the purge is not a dependent; the
+  `memory-sources` erasure step removes its references to missing messages (idempotent, resumable).
+- A memory with **no** recorded sources (none, or only `inferred:` / `owner-edit:`) keeps the
+  time-window rule: its `CreatedAt` falls in a purged window (clustered with a 6 h gap, extended by
+  24 h of extraction slack, capped at the purge time).
+
+The owner chooses per purge:
 
 - **Review** (default): they are hidden from `memory_search`, subagent seeding, consolidation and
   compaction until reviewed. The Recall page's **Needs review** list shows each one with its content,

@@ -163,6 +163,25 @@ public sealed class OwnerClockTests
     }
 
     [Fact]
+    public void AppendSubagentSystemPromptNote_Enabled_DoesNotMentionTheStateSnapshot()
+    {
+        var result = Berlin().AppendSubagentSystemPromptNote("base prompt");
+
+        Assert.StartsWith("base prompt", result, StringComparison.Ordinal);
+        Assert.Contains("Each user message starts with", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("state_snapshot", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("as_of", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AppendSubagentSystemPromptNote_Disabled_LeavesThePromptUntouched()
+    {
+        var clock = new OwnerClock(TimeProvider.System, TimeZoneInfo.Utc, stampEnabled: false);
+
+        Assert.Equal("base prompt", clock.AppendSubagentSystemPromptNote("base prompt"));
+    }
+
+    [Fact]
     public void AppendSystemPromptNote_Disabled_LeavesThePromptUntouched()
     {
         var clock = new OwnerClock(TimeProvider.System, TimeZoneInfo.Utc, stampEnabled: false);

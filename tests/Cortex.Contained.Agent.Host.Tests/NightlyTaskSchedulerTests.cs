@@ -160,4 +160,58 @@ public class NightlyTaskSchedulerTests
 
         Assert.Equal(TimeSpan.FromHours(24), before - after);
     }
+
+    // ── Zone-aware overload (owner zone, DST-safe) ─────────────────────
+
+    private static readonly TimeZoneInfo Paris = TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris");
+
+    [Fact]
+    public void CalculateDelay_Zoned_UsesTheOwnerZoneNotUtc()
+    {
+        // 01:00 UTC = 02:00 Paris; the next 03:30 Paris is 02:30 UTC.
+        var now = new DateTimeOffset(2026, 11, 29, 1, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(TimeSpan.FromMinutes(90), NightlyTaskScheduler.CalculateDelayToNextTime("03:30", now, Paris));
+    }
+
+    [Fact]
+    public void CalculateDelay_Zoned_PassedToday_SchedulesTomorrow()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 4, 0, 0, TimeSpan.FromHours(1));
+
+        Assert.Equal(TimeSpan.FromMinutes((23 * 60) + 30), NightlyTaskScheduler.CalculateDelayToNextTime("03:30", now, Paris));
+    }
+
+    [Fact]
+    public void CalculateDelay_Zoned_AcrossSpringForward_IsOneHourShorter()
+    {
+        // 28 March 2026 04:00 Paris (UTC+1); 29 March 03:30 is UTC+2 = 01:30 UTC.
+        var now = new DateTimeOffset(2026, 3, 28, 4, 0, 0, TimeSpan.FromHours(1));
+
+        Assert.Equal(TimeSpan.FromMinutes((22 * 60) + 30), NightlyTaskScheduler.CalculateDelayToNextTime("03:30", now, Paris));
+    }
+
+    [Fact]
+    public void CalculateDelay_Zoned_TimeInsideTheSpringGap_MovesToTheFirstValidTime()
+    {
+        // 02:30 does not exist on 29 March 2026 in Paris; it becomes 03:00 (UTC+2) = 01:00 UTC.
+        var now = new DateTimeOffset(2026, 3, 29, 0, 30, 0, TimeSpan.FromHours(1));
+
+        Assert.Equal(TimeSpan.FromMinutes(90), NightlyTaskScheduler.CalculateDelayToNextTime("02:30", now, Paris));
+    }
+
+    [Fact]
+    public void CalculateDelay_Zoned_InvalidTime_Returns24Hours()
+    {
+        Assert.Equal(TimeSpan.FromHours(24), NightlyTaskScheduler.CalculateDelayToNextTime("25:99", DateTimeOffset.UtcNow, Paris));
+    }
+
+    [Fact]
+    public void OwnerToday_IsTheOwnerLocalDate()
+    {
+        // 23:30 UTC on 29 November = 00:30 on 30 November in Paris.
+        var now = new DateTimeOffset(2026, 11, 29, 23, 30, 0, TimeSpan.Zero);
+
+        Assert.Equal(new DateOnly(2026, 11, 30), NightlyTaskScheduler.OwnerToday(now, Paris));
+    }
 }

@@ -15,4 +15,10 @@ public sealed record ExtractionEntry
 
     /// <summary>When the message was created.</summary>
     public required DateTimeOffset Timestamp { get; init; }
+
+    /// <summary>
+    /// Where the message is stored (<c>msg:&lt;rowId&gt;</c>), or null when it was not persisted. Becomes
+    /// the source of the memories extracted from it.
+    /// </summary>
+    public string? SourceRef { get; init; }
 }

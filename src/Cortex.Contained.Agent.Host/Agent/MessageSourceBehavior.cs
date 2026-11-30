@@ -17,7 +17,9 @@ internal sealed record MessageSourceBehavior(
     string? PendingInjectionLabelPrefix,
     LlmMessageType PendingInjectionMessageType,
     bool UsesFocusedComposer = false,
-    bool RecordsOutcomeInConversation = false)
+    bool RecordsOutcomeInConversation = false,
+    bool RequiresReplyOutcome = false,
+    bool IsExternalInbound = false)
 {
     /// <summary>Resolves the behavior policy for a message source.</summary>
     public static MessageSourceBehavior For(AgentMessageSource source) => source switch
@@ -30,7 +32,10 @@ internal sealed record MessageSourceBehavior(
             SetsConversationTitleFromText: true,
             RunsMemoryExtraction: true,
             PendingInjectionLabelPrefix: null,
-            PendingInjectionMessageType: LlmMessageType.Normal),
+            PendingInjectionMessageType: LlmMessageType.Normal,
+
+            // A directed owner message (the Bridge already filters to DMs, mentions and voice) must end with exactly one recorded outcome.
+            RequiresReplyOutcome: true),
         AgentMessageSource.ScheduledTask => new(
             RunInEphemeralSession: true,
             IsInternalToHistory: true,
@@ -80,6 +85,9 @@ internal sealed record MessageSourceBehavior(
             SetsConversationTitleFromText: false,
             RunsMemoryExtraction: false,
             PendingInjectionLabelPrefix: null,
-            PendingInjectionMessageType: LlmMessageType.ScheduledTaskInstruction),
+            PendingInjectionMessageType: LlmMessageType.ScheduledTaskInstruction,
+
+            // Visible to the agent and in the chat UI, but stored distinctly: it is not the owner's text.
+            IsExternalInbound: true),
     };
 }

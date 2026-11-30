@@ -1,6 +1,8 @@
 using System.Globalization;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Autonomy;
+using Cortex.Contained.Agent.Host.Agent.Context;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Hubs;
 using Cortex.Contained.Agent.Host.Llm;
@@ -156,6 +158,14 @@ builder.Services.AddSingleton(sp =>
             : null));
 builder.Services.AddSingleton<IStorageState>(sp => sp.GetRequiredService<MessageStore>());
 
+// Context compiler part B: rolling conversation digests live in messages.db (docs/context-compiler.md).
+builder.Services.AddSingleton<IConversationDigestStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new DigestMigration(
+    sp.GetRequiredService<IConversationDigestStore>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<DigestMigration>>()));
+
 // --- Episodic history locator (increment 1): journal-fed FTS5 index, recall tools, erasure ---
 builder.Services.Configure<HistoryOptions>(builder.Configuration.GetSection(HistoryOptions.SectionName));
 // Recall settings (owner's runtime overrides from the Bridge "Recall" page): <state>/recall-settings.json,
@@ -186,6 +196,11 @@ builder.Services.AddSingleton<IErasureStep>(sp => new SmokeArtifactErasureStep(
     Cortex.Contained.Agent.Host.Memory.Evaluation.MemoryEvalWorkspace.DefaultDirectory));
 builder.Services.AddSingleton<IErasureStep, VacuumErasureStep>();
 builder.Services.AddSingleton<IErasureStep, Cortex.Contained.Agent.Host.Memory.DependentMemoryErasureStep>();
+builder.Services.AddSingleton<IErasureStep>(sp => new Cortex.Contained.Agent.Host.Memory.MemorySourcePruneStep(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryQuarantineSource>(),
+    sp.GetRequiredService<IMemoryService>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourcePruneStep>>()));
 builder.Services.AddSingleton(sp =>
     new HistoryPurgeService(
         sp.GetRequiredService<IHistoryErasureStore>(),
@@ -195,7 +210,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<IOptionsMonitor<HistoryOptions>>(),
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<HistoryPurgeService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>()));
 builder.Services.AddSingleton<HistoryHealthReporter>();
 builder.Services.AddHostedService<HistoryProjectorService>();
 builder.Services.AddHostedService<HistoryMaintenanceService>();
@@ -220,8 +236,228 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Reranking.IRerankStage
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.KnownSecrets>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventLog>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>();
-builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder, Cortex.Contained.Agent.Host.Events.ToolEventRecorder>();
+
+// --- Evidence grounding (docs/superpowers/specs/2026-11-29-evidence-grounding-design.md): in-memory evidence values,
+// labels computed at send time, content-free spans on delivery_attempted ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions.SectionName));
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceValueCache(
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Events.Grounding.GroundingChecker(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.Grounding.GroundingChecker>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder>(sp => new Cortex.Contained.Agent.Host.Events.ToolEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.ToolEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>();
+builder.Services.Configure<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions.SectionName));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>>(),
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>()));
+
+// --- Outbound gateway (docs/superpowers/specs/2026-11-29-outbox-reply-rule-design.md) ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.OutboxOptions.SectionName));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutboundTransport>(sp =>
+{
+    var accessor = sp.GetRequiredService<BridgeClientAccessor>();
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.BridgeOutboundTransport(
+        () => accessor.Client, () => accessor.SupportsDeliveryReports, () => outboxOptions.CurrentValue, sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.ChannelCircuitBreaker(() => outboxOptions.CurrentValue.Breaker, sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.OutboundPolicy(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.ChannelCircuitBreaker>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>());
+});
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.OutboundMetrics(sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.ChannelCircuitBreaker>()));
+builder.Services.AddSingleton(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.Outbox(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<MessageStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboundTransport>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Outbox>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundPolicy>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.OutboundMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
+});
+// --- Proactivity governance (docs/superpowers/specs/2026-11-29-proactivity-governance-design.md): quiet hours,
+// budgets, urgency and digests in front of the outbox. Producers get the governed IOutbox; the digest release and the
+// Bridge reports use Outbox directly.
+builder.Services.Configure<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions.SectionName));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyRefResolver(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>()));
+builder.Services.AddSingleton(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone);
+});
+builder.Services.AddSingleton(sp =>
+{
+    var notifyOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>>();
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyControlService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>(),
+        () => notifyOptions.CurrentValue,
+        () => notifySettings.Current,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>(),
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().ZoneLabel);
+});
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore(
+    Path.Combine(stateRoot, "notify-settings.json"),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>>()));
+builder.Services.AddSingleton(sp =>
+{
+    var notifyOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider(
+        () => notifyOptions.CurrentValue,
+        overrides: () => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsStore>().Current,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>>());
+});
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    var scheduler = sp.GetRequiredService<SchedulerService>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        () => notifySettings.Current,
+        () => outboxOptions.CurrentValue.Enabled,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        taskId => scheduler.GetTask(taskId)?.Urgent == true,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
+});
+builder.Services.AddSingleton(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+
+    // A digest that fails after its items settled puts them back in the queue.
+    sp.GetRequiredService<MessageStore>().OutboxObserver = new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyDigestRequeuer(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyDigestRequeuer>>());
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>());
+});
+builder.Services.AddHostedService(sp =>
+{
+    var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+    return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaseService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>(),
+        () => notifySettings.Current,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaseService>>(),
+        sp.GetRequiredService<IStorageState>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IDeliveryReportSink>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>());
+builder.Services.AddHostedService(sp =>
+{
+    var outboxOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>();
+    return new Cortex.Contained.Agent.Host.Outbound.OutboxSweeper(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Outbox>(),
+        () => outboxOptions.CurrentValue,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.OutboxSweeper>>(),
+        sp.GetRequiredService<IStorageState>());
+});
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryReportBuilder>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.EventRecallService>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventBackfillStore>(sp => sp.GetRequiredService<MessageStore>());
@@ -427,6 +663,17 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesReadTool(selfNotesStore));
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesWriteTool(selfNotesStore));
+builder.Services.AddSingleton<IAgentTool>(new NoReplyTool());
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyMuteTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyRefResolver>(),
+    taskId => sp.GetRequiredService<SchedulerService>().GetTask(taskId)?.Description,
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyUnmuteTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>()));
+builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyMutesListTool(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
 
 // --- Voice speaker identification (Agent.Host side) ---
 // The voiceprint SQLite store always exists (so the hub can answer GET
@@ -553,10 +800,8 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 // and any future tool that needs to push an agent-initiated message to a channel).
 builder.Services.AddSingleton<IProactiveMessageDispatcher>(sp =>
     new ProactiveMessageDispatcher(
-        sp.GetRequiredService<BridgeClientAccessor>(),
-        sp.GetRequiredService<MessageStore>(),
-        sp.GetRequiredService<ILogger<ProactiveMessageDispatcher>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>(),
+        sp.GetRequiredService<ILogger<ProactiveMessageDispatcher>>()));
 
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new SendMessageTool(
@@ -615,8 +860,12 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>();
 builder.Services.AddSingleton<IAgentTool>(sp =>
-    new MemoryGetTool(sp.GetRequiredService<IMemoryService>()));
+    new MemoryGetTool(
+        sp.GetRequiredService<IMemoryService>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>()));
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new MemoryUpdateTool(
         sp.GetRequiredService<IMemoryService>(),
@@ -632,12 +881,24 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareHybridSearch>(),
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<IOptionsMonitor<MemoryMcp.Core.Configuration.MemoryMcpOptions>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Reranking.IRerankStage>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Reranking.IRerankStage>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySourceRenderer>()));
 
 // --- Memory Management (wraps IMemoryService + raw SQLite listing for web UI) ---
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.MemoryManagementService>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(
     sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryManagementService>());
+
+// --- One-time memory source backfill (Recall page): inferred sources for memories stored before sources existed ---
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(sp =>
+    new Cortex.Contained.Agent.Host.Memory.HistoryMemorySourceMatcher(sp.GetRequiredService<HistoryRecallService>(), sp.GetRequiredService<IHistoryEmbedder>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryCreationTimes>(),
+    sp.GetRequiredService<IMemoryService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService>>()));
 
 // --- Recall page (Bridge): settings, status, purge preview, quarantine review ---
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.QuarantineReviewService(
@@ -663,7 +924,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<IEmbeddingService>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemoryExtractionService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.AgentMetrics>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.AgentMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>()));
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryExtractionService>());
 
@@ -685,9 +947,195 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>(),
         sp.GetRequiredService<IOptions<Cortex.Contained.Agent.Host.Memory.MemoryCompactionOptions>>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+        () => sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>()().Enabled));
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>());
+
+// --- Nightly consolidation (docs/consolidation.md): one owner-zone, resumable, budgeted maintenance job ---
+builder.Services.Configure<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>(
+    builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions.SectionName));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore(
+    Path.Combine(stateRoot, "consolidation-settings.json"),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>>()));
+builder.Services.AddSingleton(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    var consolidationSettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsProvider(
+        () => consolidationOptions.CurrentValue,
+        () => consolidationSettings.Current);
+});
+builder.Services.AddSingleton<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(sp =>
+{
+    var provider = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsProvider>();
+    return () => provider.Current;
+});
+builder.Services.AddSingleton(_ => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IEventQuery>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    var codingSessions = sp.GetRequiredService<Cortex.Contained.Agent.Host.Coding.CodingAgentSessionStore>();
+    var subagents = sp.GetRequiredService<SubagentRunnerRegistry>();
+    return new Cortex.Contained.Agent.Host.Consolidation.AgentActivity(
+        sp.GetRequiredService<AgentRuntime>(),
+        sp.GetRequiredService<MessageStore>(),
+        () => subagents.ActiveCount,
+        since => codingSessions.ListAll().Any(s => s.EndedAt is null && s.LastActivityAt > since),
+        () => consolidationOptions().QuietMinutes,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<IStorageState>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IAgentActivity>(sp =>
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.AgentActivity>());
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm(
+    sp.GetRequiredService<ILlmClient>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp =>
+{
+    var compaction = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryCompactionService>();
+    var compactionOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Memory.MemoryCompactionOptions>>();
+    return new Cortex.Contained.Agent.Host.Consolidation.DelegateConsolidationHook(
+        "memory_compaction",
+        async (date, ct) => compactionOptions.CurrentValue.Enabled ? (await compaction.RunTrackedAsync(date, ct).ConfigureAwait(false)).Merged : 0);
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp =>
+{
+    var maintenance = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.DelegateConsolidationHook(
+        "maintenance_runs_purged",
+        (_, _) => Task.FromResult(maintenance.PurgeOldRuns()));
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IReviewSource>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(_ => new Cortex.Contained.Agent.Host.Consolidation.RuleTargetFiles(
+    selfNotesStore,
+    new Cortex.Contained.Agent.Host.Consolidation.SkillFileWriter(Path.Combine(sandboxRoot, "skills")),
+    skillRegistry));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IRefTrust>(sp => new Cortex.Contained.Agent.Host.Consolidation.RefTrustResolver(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(sp => new Cortex.Contained.Agent.Host.Consolidation.ProposalExpiryHook(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.HooksStep(
+    sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationHook>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.HooksStep>>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var memories = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareMemoryService>();
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneStep(
+        new Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneSource(
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+            memories),
+        new Cortex.Contained.Agent.Host.Consolidation.MemoryInvalidator(
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
+            memories),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+        ct => quarantine.GetQuarantinedIdsAsync(ct),
+        () => memorySettings.IsMemoryEnabled,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryHygieneStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var compactionConfig = sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>();
+    var rewriter = new Cortex.Contained.Agent.Host.Agent.Context.Digest.DigestRewriter(
+        sp.GetRequiredService<IConversationDigestStore>(),
+        new Cortex.Contained.Agent.Host.Agent.Context.Digest.DigestMerger(
+            sp.GetRequiredService<ILlmClient>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventQuery>(),
+        () => compactionConfig.CurrentValue.MaxDigestChars,
+        sp.GetRequiredService<TimeProvider>());
+    return new Cortex.Contained.Agent.Host.Consolidation.DigestRefreshStep(
+        sp.GetRequiredService<AgentRuntime>(),
+        rewriter,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        () => compactionConfig.CurrentValue.MaxDigestChars,
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.DigestRefreshStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleReviewStep(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IReviewSource>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventQuery>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleReviewStep>>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp => new Cortex.Contained.Agent.Host.Consolidation.RuleCurateStep(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRefTrust>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.RuleCurateStep>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner(
+    sp.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IAgentActivity>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>());
+builder.Services.AddSingleton(sp =>
+{
+    var consolidationOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>();
+    var maintenance = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>();
+    var nightly = sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>();
+    return new Cortex.Contained.Agent.Host.Consolidation.ConsolidationControlService(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleTargetFiles>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.RuleProposalApplier>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMessageSourceLookup>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationSettingsStore>(),
+        () => consolidationOptions.CurrentValue,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        () => maintenance.GetLatestRun(Cortex.Contained.Agent.Host.Consolidation.ConsolidationRunner.TaskName),
+        nightly.RequestRunNow,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().ZoneLabel);
+});
 
 // --- Scheduler ---
 builder.Services.AddSingleton(sp =>
@@ -907,6 +1355,44 @@ builder.Services.AddSingleton<IPostConfigureOptions<ConversationCompactionConfig
 builder.Services.AddSingleton<IOptionsChangeTokenSource<ConversationCompactionConfig>,
     Cortex.Contained.Agent.Host.Memory.MemorySettingsChangeTokenSource<ConversationCompactionConfig>>();
 
+// --- Context compiler part A: per-call state tail (docs/context-compiler.md) ---
+builder.Services.Configure<StateSnapshotConfig>(builder.Configuration.GetSection("Agent:StateSnapshot"));
+builder.Services.AddSingleton<IStateProjection>(_ => new ClockProjection());
+builder.Services.AddSingleton<IStateProjection>(sp => new DeliveriesProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<IStateProjection>(sp =>
+{
+    var groundingOptions = sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions>>();
+    return new ReplyGroundingProjection(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),
+        () => groundingOptions.CurrentValue,
+        sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+        sp.GetRequiredService<IStorageState>());
+});
+builder.Services.AddSingleton<IStateProjection>(sp => new NotificationsProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyStatusReader>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new ScheduledTasksProjection(
+    sp.GetRequiredService<SchedulerService>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new SubagentsProjection(
+    sp.GetRequiredService<SubagentSessionStore>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new PlansProjection(
+    sp.GetRequiredService<TodoStoreResolver>().PersistentStore,
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>()));
+builder.Services.AddSingleton<IStateProjection>(sp => new ProposalsProjection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRuleProposalStore>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new StateSnapshotBuilder(
+    sp.GetServices<IStateProjection>(),
+    sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<StateSnapshotBuilder>>()));
+
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(
         sp.GetRequiredService<AgentSessionStore>(),
@@ -944,7 +1430,16 @@ builder.Services.AddSingleton(sp =>
         deliveries: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>(),
         deliveryReports: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.DeliveryReportBuilder>(),
         historyTools: sp.GetRequiredService<Cortex.Contained.Agent.Host.History.HistoryToolsSwitch>(),
-        ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>()));
+        ownerClock: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>(),
+        stateSnapshots: sp.GetRequiredService<StateSnapshotBuilder>(),
+        digests: sp.GetRequiredService<IConversationDigestStore>(),
+        outbox: sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>(),
+        replyRuleOptions: sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>>(),
+        replyOutcomes: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ReplyOutcomeRecorder>(),
+        notificationsGoverned: () =>
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>().Current.Enabled
+            && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled,
+        evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
@@ -958,10 +1453,10 @@ builder.Services.AddSingleton<IHostedService>(sp =>
         sp.GetRequiredService<ILoggerFactory>().CreateLogger<AgentProcessingService>(),
         storageEncryption,
         sp.GetRequiredService<StorageKeyRing>(),
-        TimeSpan.FromSeconds(storageOptions.KeyWaitSeconds)));
+        TimeSpan.FromSeconds(storageOptions.KeyWaitSeconds),
+        digestMigration: sp.GetRequiredService<DigestMigration>()));
 
 var app = builder.Build();
-
 // --- Wire the sandbox security-audit hook so blocked escape attempts are always logged,
 //     even when a tool's own catch(ArgumentException) swallows the exception. ---
 {

@@ -29,6 +29,7 @@ public sealed partial class HistoryPurgeService
     private readonly HistoryProjector projector;
     private readonly Dictionary<string, IErasureStep> steps;
     private readonly MemoryQuarantine? quarantine;
+    private readonly Events.Grounding.IEvidenceValueCache? evidence;
     private readonly IOptionsMonitor<HistoryOptions> options;
     private readonly TimeProvider time;
     private readonly ILogger<HistoryPurgeService> logger;
@@ -41,9 +42,11 @@ public sealed partial class HistoryPurgeService
         IOptionsMonitor<HistoryOptions> options,
         TimeProvider time,
         ILogger<HistoryPurgeService> logger,
-        MemoryQuarantine? quarantine = null)
+        MemoryQuarantine? quarantine = null,
+        Events.Grounding.IEvidenceValueCache? evidence = null)
     {
         ArgumentNullException.ThrowIfNull(steps);
+        this.evidence = evidence;
         this.store = store;
         this.gate = gate;
         this.projector = projector;
@@ -87,6 +90,14 @@ public sealed partial class HistoryPurgeService
                 }
             }
 
+            // Source dependents are decided while the rows still exist (P7): the ids to be purged are known here.
+            var purgedIds = this.quarantine is null
+                ? []
+                : await this.store.ReadPurgeMessageIdsAsync(scope, cancellationToken).ConfigureAwait(false);
+            var sourceDependents = this.quarantine is null
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : await this.quarantine.SourceDependentsAsync(purgedIds, cancellationToken).ConfigureAwait(false);
+
             var request = new MessagePurgeRequest(scope)
             {
                 Now = this.time.GetUtcNow(),
@@ -95,15 +106,19 @@ public sealed partial class HistoryPurgeService
                 PendingSteps = ErasureSteps.ForPurge(scope, dependentMemories),
                 Replacement = replacement,
                 QuarantineCap = quarantineCap,
+                SourceDependentMemoryIds = sourceDependents.Order(StringComparer.Ordinal).ToList(),
             };
             outcome = await this.store.PurgeAsync(request, cancellationToken).ConfigureAwait(false);
 
             // Counted before the steps run: the dependent-memories step deletes exactly these.
             affected = this.quarantine is null
                 ? 0
-                : await this.quarantine.CountInWindowsAsync(outcome.Windows, cancellationToken).ConfigureAwait(false);
+                : await this.quarantine.CountInWindowsAsync(outcome.Windows, cancellationToken).ConfigureAwait(false) + sourceDependents.Count;
             pending = await this.RunPendingLockedAsync(request.ErasureId, cancellationToken).ConfigureAwait(false);
         }
+
+        // Cached evidence values were extracted from text that is now gone.
+        this.evidence?.Forget(scope.ChannelId);
 
         var erased = dependentMemories == DependentMemoryAction.Delete && !pending.Contains(ErasureSteps.DependentMemories);
         var quarantined = erased ? 0 : affected;
@@ -126,7 +141,14 @@ public sealed partial class HistoryPurgeService
             TimeSpan.FromHours(settings.QuarantineClusterGapHours),
             TimeSpan.FromHours(settings.QuarantineExtractionSlackHours),
             this.time.GetUtcNow());
-        var dependent = this.quarantine is null ? 0 : await this.quarantine.CountInWindowsAsync(windows, cancellationToken).ConfigureAwait(false);
+        var dependent = 0;
+        if (this.quarantine is not null)
+        {
+            var purgedIds = await this.store.ReadPurgeMessageIdsAsync(scope, cancellationToken).ConfigureAwait(false);
+            dependent = await this.quarantine.CountInWindowsAsync(windows, cancellationToken).ConfigureAwait(false)
+                + (await this.quarantine.SourceDependentsAsync(purgedIds, cancellationToken).ConfigureAwait(false)).Count;
+        }
+
         return new HistoryPurgePreview(
             timestamps.Count,
             dependent,

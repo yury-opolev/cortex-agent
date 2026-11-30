@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.History;
 using Microsoft.Data.Sqlite;
@@ -45,6 +46,107 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
     {
         await using var snapshot = await this.OpenSnapshotAsync(cancellationToken).ConfigureAwait(false);
         return await snapshot.ReadOperationEventsAsync(operationId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<string?> FindMessageEventIdAsync(long messageRowId, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT Id FROM Events WHERE MessageRowId = @id ORDER BY Seq LIMIT 1;";
+        cmd.Parameters.AddWithValue("@id", messageRowId);
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+    }
+
+    /// <summary>Recent sends with their terminal state; see <see cref="IEventLog.ListRecentDeliveriesAsync"/>.</summary>
+    internal const string RecentDeliveriesSql = """
+        SELECT a.Id, a.Ts, a.ChannelId, a.AuthorKind, a.AuthorId, a.OperationId,
+               COALESCE(json_extract(a.Payload, '$.via'), ''),
+               json_extract(a.Payload, '$.producer'),
+               COALESCE(json_array_length(a.Payload, '$.evidence'), 0),
+               (SELECT t.Type FROM Events t
+                 WHERE t.OperationId = a.OperationId AND t.Type IN ('delivery_acknowledged', 'delivery_unknown')
+                 ORDER BY t.Seq DESC LIMIT 1),
+               (SELECT json_extract(t.Payload, '$.delivered') FROM Events t
+                 WHERE t.OperationId = a.OperationId AND t.Type = 'delivery_acknowledged'
+                 ORDER BY t.Seq DESC LIMIT 1),
+               json_extract(a.Payload, '$.grounding.counts.grounded'),
+               json_extract(a.Payload, '$.grounding.counts.owner'),
+               json_extract(a.Payload, '$.grounding.counts.ungrounded'),
+               json_extract(a.Payload, '$.grounding.partial')
+        FROM Events a
+        WHERE a.Type = 'delivery_attempted' AND a.Ts >= @since
+          AND NOT (COALESCE(json_extract(a.Payload, '$.via'), '') = 'reply' AND a.AuthorKind = 'main')
+          AND NOT EXISTS (SELECT 1 FROM Events p WHERE p.OperationId = a.OperationId AND p.Type = 'delivery_attempted' AND p.Seq < a.Seq)
+        ORDER BY a.Ts DESC, a.Seq DESC
+        LIMIT @limit;
+        """;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RecentDelivery>> ListRecentDeliveriesAsync(DateTimeOffset since, int limit, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = RecentDeliveriesSql;
+        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(since));
+        cmd.Parameters.AddWithValue("@limit", limit);
+
+        var result = new List<RecentDelivery>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var terminal = reader.IsDBNull(9) ? null : reader.GetString(9);
+            var delivered = !reader.IsDBNull(10) && reader.GetInt64(10) != 0;
+            var state = terminal == EventTypes.DeliveryAcknowledged
+                ? (delivered ? DeliveryStates.Acknowledged : DeliveryStates.Rejected)
+                : DeliveryStates.Unknown;
+            result.Add(new RecentDelivery(
+                OperationId: reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                AttemptedAt: SqliteDateTimeText.Parse(reader.GetString(1)),
+                ChannelId: reader.IsDBNull(2) ? null : reader.GetString(2),
+                Via: reader.GetString(6),
+                AuthorKind: reader.GetString(3),
+                AuthorId: reader.IsDBNull(4) ? null : reader.GetString(4),
+                Producer: reader.IsDBNull(7) ? null : reader.GetString(7),
+                AttemptEventId: reader.GetString(0),
+                EvidenceCount: reader.GetInt32(8),
+                State: state,
+                Grounding: reader.IsDBNull(11)
+                    ? null
+                    : new DeliveryGroundingCounts(
+                        reader.GetInt32(11),
+                        reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
+                        reader.IsDBNull(13) ? 0 : reader.GetInt32(13),
+                        !reader.IsDBNull(14) && reader.GetInt64(14) != 0)));
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public async Task<LastReplyGrounding?> GetLastReplyGroundingAsync(string channelId, DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT json_extract(Payload, '$.grounding'), json_extract(Payload, '$.messageRowId')
+            FROM Events
+            WHERE ChannelId = @channel AND Ts >= @since AND Type = 'delivery_attempted'
+              AND json_extract(Payload, '$.via') = 'reply' AND json_extract(Payload, '$.grounding') IS NOT NULL
+            ORDER BY Seq DESC
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@channel", channelId);
+        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(since));
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            || JsonNode.Parse(reader.GetString(0)) is not JsonObject grounding)
+        {
+            return null;
+        }
+
+        return new LastReplyGrounding(grounding, reader.IsDBNull(1) ? null : reader.GetInt64(1));
     }
 
     /// <inheritdoc />
@@ -112,6 +214,7 @@ public sealed partial class MessageStore : IEventLog, IEventBackfillStore
             CREATE INDEX IF NOT EXISTS ix_events_run        ON Events (RunId);
             CREATE INDEX IF NOT EXISTS ix_events_message    ON Events (MessageRowId);
             CREATE INDEX IF NOT EXISTS ix_events_operation  ON Events (OperationId);
+            CREATE INDEX IF NOT EXISTS ix_events_type_ts    ON Events (Type, Ts);
 
             INSERT OR IGNORE INTO Meta (Key, Value) VALUES ('PurgeGeneration', '0');
             """;

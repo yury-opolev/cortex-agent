@@ -43,7 +43,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <see cref="Storage.NullMessageStore"/>, letting persistence call sites run unconditionally.
 /// </para>
 /// </remarks>
-public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
+public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore, Consolidation.ITurnActivitySource, Consolidation.IConversationMaintenance
 {
     private readonly AgentSessionStore sessions;
     private readonly ILlmClient llmClient;
@@ -106,6 +106,27 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// </summary>
     private readonly ConcurrentDictionary<string, Task> sessionLoops = new();
 
+    /// <summary>Messages currently inside <see cref="ProcessQueuedMessageAsync"/> (nightly consolidation busy signal).</summary>
+    private int turnsInFlight;
+
+    /// <summary>Invoked when a message is dispatched to a session; interrupts nightly LLM calls.</summary>
+    private Action? messageArrived;
+
+    /// <inheritdoc />
+    public int TurnsInFlight => Volatile.Read(ref this.turnsInFlight);
+
+    /// <inheritdoc />
+    public int PendingMessages => this.sessions.GetAll().Sum(s => s.PendingMessageCount);
+
+    /// <inheritdoc />
+    public DateTimeOffset? LastVoiceActivityAt => this.sessions.GetAll()
+        .Where(s => ConversationResolver.ParseConversationId(s.ConversationId).ChannelId is "voice-default" or "discord-voice")
+        .Select(s => (DateTimeOffset?)s.LastMessageAt)
+        .Max();
+
+    /// <inheritdoc />
+    public void SetMessageArrivedCallback(Action callback) => this.messageArrived = callback;
+
     private string defaultModel => modelProvider.DefaultModel;
     private int maxTokens = 8192;
     private double temperature = 0.7;
@@ -118,9 +139,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// </summary>
     private readonly string? reasoningEffort;
     private readonly Events.DeliveryRecorder? deliveries;
+    private readonly Outbound.IOutbox outbox;
+    private readonly IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions;
+    private readonly Events.ReplyOutcomeRecorder? replyOutcomes;
+    private readonly Func<bool>? notificationsGoverned;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
+    private readonly Events.Grounding.EvidenceCapture? evidenceCapture;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
+    private readonly Context.Digest.IConversationDigestStore digests;
 
     /// <summary>
     /// Safety-net round limit. The real termination signals are: model stops calling tools,
@@ -198,8 +225,20 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.DeliveryRecorder? deliveries = null,
         Events.DeliveryReportBuilder? deliveryReports = null,
         History.HistoryToolsSwitch? historyTools = null,
-        OwnerClock? ownerClock = null)
+        OwnerClock? ownerClock = null,
+        Context.StateSnapshotBuilder? stateSnapshots = null,
+        Context.Digest.IConversationDigestStore? digests = null,
+        Outbound.IOutbox? outbox = null,
+        IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions = null,
+        Events.ReplyOutcomeRecorder? replyOutcomes = null,
+        Func<bool>? notificationsGoverned = null,
+        Events.Grounding.EvidenceCapture? evidenceCapture = null)
     {
+        this.evidenceCapture = evidenceCapture;
+        this.replyRuleOptions = replyRuleOptions;
+        this.replyOutcomes = replyOutcomes;
+        this.notificationsGoverned = notificationsGoverned;
+        this.digests = digests ?? new Context.Digest.InMemoryConversationDigestStore();
         this.historyTools = historyTools;
         this.ownerClock = ownerClock;
         this.deliveries = deliveries;
@@ -227,6 +266,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         this.memoryService = memoryService;
         this.embeddingService = embeddingService;
         this.messageStore = messageStore ?? Storage.NullMessageStore.Instance;
+
+        // No durable outbox wired (tests, minimal hosts): today's send-then-persist behaviour.
+        this.outbox = outbox ?? new Outbound.PassthroughOutbox(
+            new Outbound.BridgeOutboundTransport(() => bridgeClientAccessor.Client, () => bridgeClientAccessor.SupportsDeliveryReports, static () => new Outbound.OutboxOptions(), TimeProvider.System),
+            this.messageStore,
+            TimeProvider.System,
+            deliveries);
         this.imageAgingOptions = imageAgingOptions;
         this.imageDescriber = imageDescriber;
         this.compactionOptions = compactionOptions;
@@ -250,7 +296,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             memoryExtraction,
             compactionOptions,
             imageDescriber,
-            memorySettingsStore);
+            memorySettingsStore,
+            ownerClock: ownerClock,
+            digests: this.digests);
         this.promptAssembler = new PromptAssembler(
             this.LoadPersonality,
             modelProvider,
@@ -259,12 +307,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<PromptAssembler>.Instance,
             selfNotesStore,
             skillRegistry,
-            subagentStore,
-            todoResolver,
             imageDescriber,
             systemPromptStore,
             historyTools,
-            ownerClock);
+            ownerClock,
+            stateSnapshots,
+            this.digests,
+            replyRuleNote: () => this.replyRuleOptions?.CurrentValue.Enabled == true,
+            notifyNote: () => this.notificationsGoverned?.Invoke() == true,
+            groundingNote: () => this.evidenceCapture?.Enabled == true);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -407,6 +458,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 var session = this.sessions.GetOrCreate(message.ConversationId);
                 session.EnqueuePending(message);
+                this.messageArrived?.Invoke();
 
                 // Ensure a processing loop is running for this session
                 this.EnsureSessionLoop(session, cancellationToken);
@@ -491,6 +543,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.EnqueuePending(messages[i]);
             }
 
+            Interlocked.Increment(ref this.turnsInFlight);
             try
             {
                 await this.ProcessQueuedMessageAsync(firstMessage, cancellationToken).ConfigureAwait(false);
@@ -500,6 +553,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 #pragma warning restore CA1031
             {
                 this.LogConsumerMessageError(session.ConversationId, firstMessage.CorrelationId, ex.Message);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref this.turnsInFlight);
             }
         }
     }
@@ -566,7 +623,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         if (isEphemeral)
         {
-            session = new AgentSession(message.ConversationId);
+            // Scheduled runs are isolated: they neither read nor write the conversation's digest.
+            session = new AgentSession(message.ConversationId) { PersistsDigest = false, ReadsDigest = false };
         }
         else
         {
@@ -625,6 +683,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             return;
         }
 
+        // Values the owner stated count as "from the owner" when this run's sends are labelled (grounding spec §2.2).
+        this.evidenceCapture?.CaptureOwner(Events.RunScope.Current, Events.Grounding.OwnerStatedText.For(message.Source, sanitizedText));
+
         // Add to session history. Scheduled task instructions and subagent completions
         // are marked as internal — they appear in LLM context but not in the user's chat history.
         var isInternal = behavior.IsInternalToHistory;
@@ -635,6 +696,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // live conversation only ever receives whatever the agent decides to say.
         AgentSession? liveConversation = null;
         AgentSession? composerSession = null;
+        long userRowId = 0;
         if (behavior.UsesFocusedComposer)
         {
             liveConversation = session;
@@ -662,8 +724,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // mouth in the stored history.
             var inboundCategory = isInternal
                 ? Contracts.Hub.MessageCategory.Internal
-                : Contracts.Hub.MessageCategory.Normal;
-            await this.messageStore.SaveMessageAsync(
+                : behavior.IsExternalInbound ? Contracts.Hub.MessageCategory.External : Contracts.Hub.MessageCategory.Normal;
+            userRowId = await this.messageStore.SaveMessageAsync(
                 userId: message.SenderIdHash ?? "unknown",
                 channelId: message.ChannelId,
                 role: "user",
@@ -672,6 +734,19 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 category: inboundCategory,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+
+        // A real user message is the source of whatever this turn remembers (memory_ingest/update,
+        // extraction). Scheduled-task instructions are internal and are nobody's words.
+        var userMessageSource = !isInternal && userRowId > 0 ? userRowId : 0;
+        using var turnScope = userMessageSource > 0 && Events.RunScope.Current is { } turnRun
+            ? Events.RunScope.Begin(turnRun with { UserMessageRowId = userMessageSource })
+            : null;
+
+        // A directed owner message must end with exactly one recorded outcome (spec Part B).
+        var replyObligation = new ReplyObligation(
+            directed: behavior.RequiresReplyOutcome,
+            enforced: this.replyRuleOptions?.CurrentValue.Enabled == true,
+            userMessageRowId: userMessageSource);
 
         // Reset compaction flag so it can trigger again in this new turn
         session.LastCompactionRound = -1;
@@ -704,7 +779,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // since clocks across processes aren't perfectly aligned.
             var queueWaitMs = (long)Math.Max(0, (DateTimeOffset.UtcNow - message.Timestamp).TotalMilliseconds);
 
-            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken)
+            // Subagent / coding-agent turns answer something the owner did not just say: their text is a follow-up.
+            var followupSourceId = message.Source is AgentMessageSource.SubagentCompletion or AgentMessageSource.CodingAgentInjection
+                ? message.SubagentTaskId ?? message.CorrelationId
+                : null;
+
+            var turn = await GenerateResponseAsync(session, message.ConversationId, message.ChannelId, message.CorrelationId, useProactiveDelivery, sanitizedText, message.IsVoice, queueWaitMs, consumedSubagentTaskIds, generationToken, followupSourceId, replyObligation)
                 .ConfigureAwait(false);
 
             // The composer session is discarded. Anything it produced but did NOT send is recorded
@@ -727,12 +807,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                         Role = "user",
                         Content = sanitizedText,
                         Timestamp = message.Timestamp,
+                        SourceRef = userMessageSource > 0 ? Memory.MemorySources.Message(userMessageSource) : null,
                     });
+                    var assistantRowId = session.LastAssistantRecordId;
                     session.AppendToExtractionBuffer(new ExtractionEntry
                     {
                         Role = "assistant",
                         Content = lastAssistant.Content,
                         Timestamp = DateTimeOffset.UtcNow,
+                        SourceRef = assistantRowId > 0 ? Memory.MemorySources.Message(assistantRowId) : null,
                     });
                 }
             }
@@ -740,6 +823,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         catch (OperationCanceledException)
         {
             this.LogGenerationCancelled(session.ConversationId);
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled).Outcome, sent: null).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
@@ -751,30 +836,29 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 var client = this.bridgeClientAccessor.Client;
                 if (client is not null)
                 {
-                    await client.OnError(new AgentErrorMessage
-                    {
-                        ConversationId = message.ConversationId,
-                        ErrorCode = ErrorCodes.InternalError,
-                        Message = ex.Message,
-                        IsRetryable = true,
-                        CorrelationId = message.CorrelationId,
-                    }).ConfigureAwait(false);
-
-                    // Persist error response to history
-                    await this.messageStore.SaveMessageAsync(
-                        userId: "assistant",
-                        channelId: message.ChannelId,
-                        role: "assistant",
-                        content: $"Error: {ex.Message}",
-                        timestamp: DateTimeOffset.UtcNow,
-                        category: Contracts.Hub.MessageCategory.System,
-                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await this.outbox.SendAsync(
+                        new Outbound.OutboundRequest
+                        {
+                            Kind = Outbound.OutboundKind.Notice,
+                            ChannelId = message.ChannelId,
+                            ConversationId = message.ConversationId,
+                            IdempotencyKey = "notice:" + message.CorrelationId,
+                            Text = ex.Message,
+                            PersistText = $"Error: {ex.Message}",
+                            CorrelationId = message.CorrelationId,
+                            Category = Contracts.Hub.MessageCategory.System,
+                            Hints = new Outbound.OutboundHints { ErrorCode = ErrorCodes.InternalError, IsVoice = message.IsVoice },
+                        },
+                        cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception callbackEx)
             {
                 this.LogGenerationError(session.ConversationId, $"Failed to report error to Bridge: {callbackEx.Message}");
             }
+
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Errored).Outcome, sent: null).ConfigureAwait(false);
         }
         finally
         {
@@ -805,6 +889,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// proactive send. Recording <paramref name="FinalText"/> as well would duplicate it.
     /// </param>
     private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation);
+
+    /// <summary>How <see cref="ExecuteToolRoundAsync"/> treats the round's text and calls.</summary>
+    /// <param name="TextAlreadyDelivered">The round's text was already sent as the reply (it won over <c>no_reply</c>).</param>
+    /// <param name="TextRecordId">Its payload row, for tool attribution.</param>
+    /// <param name="NudgeRound">The round answered the nudge: only <c>no_reply</c> runs; the turn ends after it.</param>
+    private readonly record struct ToolRoundMode(bool TextAlreadyDelivered, long? TextRecordId, bool NudgeRound);
 
     /// <summary>
     /// Records what a composer run (a fired timer) did, in the live conversation.
@@ -866,7 +956,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         bool isVoice,
         long queueWaitMs,
         HashSet<string> consumedSubagentTaskIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? followupSourceId = null,
+        ReplyObligation? obligation = null)
     {
         var client = this.bridgeClientAccessor.Client;
         if (client is null)
@@ -891,9 +983,16 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         var doomLoopDetector = new DoomLoopDetector();
         string? finalText = null;
+        var reply = obligation ?? new ReplyObligation(directed: false, enforced: false);
+        var replyOptions = this.replyRuleOptions?.CurrentValue ?? new ReplyRuleOptions { Enabled = false };
+        var turnEnd = ReplyTurnEnd.Completed;
+        var nudgeRound = false;
 
         var delivery = new TurnResponseDelivery(
-            client, this.messageStore, replyConversationId, channelId, correlationId, useProactiveDelivery, this.logger, this.deliveries);
+            client, this.messageStore, this.outbox,
+            new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId,
+                BufferStream: followupSourceId is not null && !isVoice && this.notificationsGoverned?.Invoke() == true),
+            this.logger);
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
         var latency = new TurnLatencyTracker(TimeProvider.System);
@@ -906,6 +1005,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             ConversationId = session.ConversationId,
             ChannelId = channelId,
             CorrelationId = correlationId,
+            Reply = reply,
         };
 
         for (var round = 0; round < MaxToolRounds; round++)
@@ -913,6 +1013,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // Build the LLM request with tool definitions
             var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
             var requestId = Guid.NewGuid().ToString("N");
+
+            // The nudge applies to this one request only.
+            var inNudgeRound = nudgeRound;
+            nudgeRound = false;
+            if (inNudgeRound)
+            {
+                // Ephemeral: only this request carries it — never the session history or the snapshot.
+                ReplyRule.InsertNudge(messages);
+            }
+
+            reply.CountRound();
 
             var request = new LlmCompletionRequest
             {
@@ -929,6 +1040,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
             if (streamed.Outcome == StreamOutcome.RetryAfterCompaction)
             {
+                nudgeRound = inNudgeRound;
                 continue;
             }
 
@@ -937,6 +1049,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 // Break, not return: the epilogue below still has to glue any send_message the
                 // turn already performed into history and report the conversation idle. finalText
                 // stays null, so nothing is recorded as the outcome.
+                turnEnd = ReplyTurnEnd.Errored;
                 break;
             }
 
@@ -951,9 +1064,30 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             if (streamed.ToolCalls.Count > 0)
             {
                 var assistantContent = streamed.Text.Length > 0 ? streamed.Text : null;
-                if (await this.ExecuteToolRoundAsync(session, delivery, turnContext, streamed.ToolCalls, assistantContent, doomLoopDetector, round, replyConversationId, latency, consumedSubagentTaskIds, cancellationToken).ConfigureAwait(false) == ToolRoundOutcome.DoomHalted)
+                var mode = new ToolRoundMode(TextAlreadyDelivered: false, TextRecordId: null, NudgeRound: inNudgeRound);
+                if (assistantContent is not null && reply.Required && streamed.ToolCalls.Any(c => ReplyRule.IsNoReply(c.Name)))
+                {
+                    // Text wins over no_reply: it is the reply (spec B2).
+                    var textResult = await delivery.DeliverFinalResponseAsync(
+                        session, assistantContent, instructionText, streamed.Usage, streamed.SequenceNumber, Guid.NewGuid().ToString("N"), cancellationToken).ConfigureAwait(false);
+                    reply.MarkReplied(textResult);
+                    reply.MarkNoReplyOverridden();
+                    this.LogNoReplyOverridden(session.ConversationId);
+                    mode = mode with { TextAlreadyDelivered = true, TextRecordId = textResult.MessageRowId };
+                }
+
+                var roundOutcome = await this.ExecuteToolRoundAsync(
+                    session, delivery, turnContext, streamed.ToolCalls, assistantContent, doomLoopDetector, round, replyConversationId,
+                    latency, consumedSubagentTaskIds, mode, cancellationToken).ConfigureAwait(false);
+                if (roundOutcome == ToolRoundOutcome.DoomHalted)
                 {
                     // As above: leave finalText null but still run the epilogue.
+                    turnEnd = ReplyTurnEnd.Errored;
+                    break;
+                }
+
+                if (roundOutcome == ToolRoundOutcome.EndTurn)
+                {
                     break;
                 }
 
@@ -969,13 +1103,40 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.AddMessage(new LlmMessage { Role = "assistant", Content = responseText });
             }
 
-            var messageId = Guid.NewGuid().ToString("N");
-            await delivery.DeliverFinalResponseAsync(
-                session, responseText, instructionText, streamed.Usage, streamed.SequenceNumber, messageId, cancellationToken).ConfigureAwait(false);
+            if (responseText.Length == 0 && ReplyRule.ShouldNudge(reply, replyOptions))
+            {
+                reply.MarkNudged();
+                nudgeRound = true;
+                this.LogReplyNudged(session.ConversationId);
+                continue;
+            }
 
-            // The final response is delivered — confirm every subagent completion
-            // notification this turn consumed so none is ever re-announced.
-            this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+            if (responseText.Length == 0 && reply.Required)
+            {
+                // Nothing to send; the turn-end decision below settles what the owner gets.
+                break;
+            }
+
+            if (followupSourceId is not null && !reply.Required && responseText.Length == 0)
+            {
+                // The agent chose silence on a follow-up: nothing to send and nothing to redeliver.
+                this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+                break;
+            }
+
+            var messageId = Guid.NewGuid().ToString("N");
+            var finalResult = await delivery.DeliverFinalResponseAsync(
+                session, responseText, instructionText, streamed.Usage, streamed.SequenceNumber, messageId, cancellationToken).ConfigureAwait(false);
+            reply.MarkReplied(finalResult);
+
+            // A written follow-up row owns delivery (retries, expiry), so it is confirmed in any state — releasing
+            // it would redeliver into the same idempotency key forever. Without a row (passthrough) and for
+            // replies, a send that definitely or possibly failed is released for redelivery, as before the outbox.
+            if ((followupSourceId is not null && !reply.Required && finalResult.OutboxId is not null)
+                || finalResult.State is not (Outbound.OutboxState.Ambiguous or Outbound.OutboxState.Failed))
+            {
+                this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
+            }
 
             // The text the turn actually finished on. Only set here, so every early return above
             // reports "no clean finish" rather than leaving a caller to guess from history.
@@ -983,6 +1144,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             // Done -- exit the tool loop
             break;
+        }
+
+        if (reply.Required)
+        {
+            await this.SettleReplyAsync(reply, delivery, session, instructionText, isVoice, channelId, correlationId, turnEnd, replyOptions).ConfigureAwait(false);
         }
 
         // Inject proactive messages sent during this turn into target sessions.
@@ -1049,6 +1215,83 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         return new TurnOutcome(finalText, deliveredToConversation);
     }
+
+    /// <summary>Applies the turn-end decision (spec B3): sends the fallback when one is due, then records the outcome.</summary>
+    private async Task SettleReplyAsync(
+        ReplyObligation reply,
+        TurnResponseDelivery delivery,
+        AgentSession session,
+        string? instructionText,
+        bool isVoice,
+        string channelId,
+        string correlationId,
+        ReplyTurnEnd turnEnd,
+        ReplyRuleOptions options)
+    {
+        var decision = ReplyRule.Decide(reply, turnEnd);
+        var sent = turnEnd == ReplyTurnEnd.Errored ? delivery.LastNotice : null;
+        switch (decision.Action)
+        {
+            case ReplyFallbackAction.SendUndeliveredText:
+                // Already in history (the nudge round's assistant message); only delivery was missing.
+                sent = await delivery.DeliverFinalResponseAsync(
+                    session, reply.UndeliveredText!, instructionText, usage: null, sequenceNumber: 0, Guid.NewGuid().ToString("N"), CancellationToken.None).ConfigureAwait(false);
+                break;
+            case ReplyFallbackAction.SendNotice:
+                var notice = ReplyRule.FallbackNoticeFor(options, isVoice);
+                session.AddMessage(new LlmMessage { Role = "assistant", Content = notice });
+                sent = await delivery.DeliverNoticeAsync(notice, CancellationToken.None).ConfigureAwait(false);
+                break;
+        }
+
+        if (decision.Action != ReplyFallbackAction.None)
+        {
+            this.LogReplyFallback(session.ConversationId, decision.Outcome);
+        }
+
+        await this.RecordReplyOutcomeAsync(reply, channelId, correlationId, decision.Outcome, sent).ConfigureAwait(false);
+    }
+
+    /// <summary>Records the turn's single <c>reply_outcome</c> and one <c>merged</c> per merged directed message.</summary>
+    private async Task RecordReplyOutcomeAsync(ReplyObligation reply, string channelId, string correlationId, string outcome, Outbound.OutboxResult? sent)
+    {
+        if (!reply.Required || this.replyOutcomes is null || !reply.TryClaimOutcome())
+        {
+            return;
+        }
+
+        // An upgraded turn (a directed message merged into a subagent turn) records under that message's id.
+        correlationId = reply.OutcomeCorrelationId ?? correlationId;
+
+        var result = sent ?? reply.Reply;
+        await this.replyOutcomes.RecordAsync(
+            new Events.ReplyOutcomeEvent(correlationId, channelId, outcome)
+            {
+                Reason = string.Equals(outcome, ReplyOutcomes.NoReply, StringComparison.Ordinal) ? reply.NoReplyReason : null,
+                Nudged = reply.Nudged,
+                Rounds = reply.Rounds,
+                OutboxId = result?.OutboxId,
+                Delivery = result is null ? null : Outbound.OutboxStates.ToWire(result.State),
+                UserMessageRowId = reply.UserMessageRowId,
+            },
+            CancellationToken.None).ConfigureAwait(false);
+
+        foreach (var merged in reply.MergedCorrelationIds)
+        {
+            await this.replyOutcomes.RecordAsync(
+                new Events.ReplyOutcomeEvent(merged, channelId, ReplyOutcomes.Merged) { Into = correlationId, Nudged = reply.Nudged, Rounds = reply.Rounds },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "reply rule: nudging {ConversationId} after an empty ending")]
+    private partial void LogReplyNudged(string conversationId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "reply rule: text overrode no_reply on {ConversationId}")]
+    private partial void LogNoReplyOverridden(string conversationId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "reply rule: {ConversationId} ended without a reply; fallback {Outcome}")]
+    private partial void LogReplyFallback(string conversationId, string outcome);
 
     private async Task<StreamedTurn> StreamLlmTurnAsync(
         LlmCompletionRequest request,
@@ -1160,6 +1403,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string replyConversationId,
         TurnLatencyTracker latency,
         HashSet<string> consumedSubagentTaskIds,
+        ToolRoundMode mode,
         CancellationToken cancellationToken)
     {
         // Add the assistant message with tool calls to history
@@ -1180,7 +1424,28 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // channels (e.g. Discord DM) actually post the narration instead of silently
         // dropping it. Without this, only the final post-tool text reached Discord and
         // users saw "only the last half" of multi-segment responses.
-        long? roundRecordId = await delivery.DeliverPreToolTextAsync(assistantContent, cancellationToken).ConfigureAwait(false);
+        long? roundRecordId;
+        if (mode.TextAlreadyDelivered)
+        {
+            roundRecordId = mode.TextRecordId;
+        }
+        else if (mode.NudgeRound)
+        {
+            // Not narration: tools will not run. Keep the text for the fallback (spec B3 3b).
+            roundRecordId = null;
+            if (assistantContent is not null)
+            {
+                turnContext.Reply.RecordUndeliveredText(assistantContent);
+            }
+        }
+        else
+        {
+            roundRecordId = await delivery.DeliverPreToolTextAsync(assistantContent, cancellationToken).ConfigureAwait(false);
+            if (assistantContent is not null && delivery.LastSegment is { ReachedOrUnconfirmed: true })
+            {
+                turnContext.Reply.MarkSegmentDelivered();
+            }
+        }
 
         this.LogToolCallsRequested(session.ConversationId, toolCalls.Count, round + 1);
 
@@ -1202,6 +1467,13 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         // Execute each tool call and add results to history
         foreach (var toolCall in toolCalls)
         {
+            if (mode.NudgeRound && !ReplyRule.IsNoReply(toolCall.Name))
+            {
+                // Reply required: answer the call without running it (keeps tool_call/tool pairing valid).
+                session.AddMessage(new LlmMessage { Role = "tool", Content = ReplyRule.SkippedToolResult, ToolCallId = toolCall.Id });
+                continue;
+            }
+
             // TELEMETRY-ONLY redaction: an mcp__* tool's args/output are sensitive by default
             // (incident content, PII, telemetry). Sanitized values are used ONLY for the
             // Bridge-facing ToolExecutionMessage, the log line below, and the persisted tool-call
@@ -1215,7 +1487,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             this.LogToolExecuting(session.ConversationId, toolCall.Name, sanitizedArguments);
             var stopwatch = Stopwatch.StartNew();
-            var result = await this.toolRegistry.ExecuteAsync(toolCall, turnContext, cancellationToken).ConfigureAwait(false);
+            // A per-call copy: ProactiveMessages (and later Reply) are shared references, so collection still works.
+            var callContext = turnContext with { ToolCallId = toolCall.Id, ToolRound = round };
+            var result = await this.toolRegistry.ExecuteAsync(toolCall, callContext, cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
             latency.AddToolMs(stopwatch.ElapsedMilliseconds);
             this.LogToolExecuted(session.ConversationId, toolCall.Name, result.Success, stopwatch.ElapsedMilliseconds);
@@ -1257,6 +1531,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         await delivery.FlushAttributionPatchesAsync(cancellationToken).ConfigureAwait(false);
 
         // Drain any user messages that arrived during tool execution
+        var mergedDirected = false;
         var pendingMessages = session.DrainPendingMessages();
         if (pendingMessages.Count > 0)
         {
@@ -1279,6 +1554,28 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                     session.EnqueuePending(pending);
                     this.LogComposerMessageDeferred(session.ConversationId, pending.Source);
                     continue;
+                }
+
+                if (pendingBehavior.RequiresReplyOutcome)
+                {
+                    if (turnContext.Reply.CanUpgrade)
+                    {
+                        // A directed message landed in a turn with no obligation (subagent completion): the turn now owes it a reply.
+                        turnContext.Reply.UpgradeToDirected(pending.CorrelationId);
+                        delivery.AnswerMerged(pending.CorrelationId);
+                    }
+                    else
+                    {
+                        // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
+                        turnContext.Reply.AddMerged(pending.CorrelationId);
+                        if (turnContext.Reply.Reply is not null)
+                        {
+                            // The turn already replied (text overrode no_reply): the next answer is this message's own reply.
+                            delivery.AnswerMerged(pending.CorrelationId);
+                        }
+                    }
+
+                    mergedDirected = true;
                 }
 
                 var userText = pendingBehavior.PendingInjectionLabelPrefix is { } prefix
@@ -1312,6 +1609,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             await this.compaction.CompactConversationAsync(session, cancellationToken).ConfigureAwait(false);
             session.LastCompactionRound = round;
+        }
+
+        var noReplyThisRound = turnContext.Reply.NoReplyRequested && toolCalls.Any(c => ReplyRule.IsNoReply(c.Name));
+        if ((mode.NudgeRound || noReplyThisRound) && !mergedDirected)
+        {
+            return ToolRoundOutcome.EndTurn;
         }
 
         // Loop back for next LLM call with tool results
@@ -1636,147 +1939,43 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         };
     }
 
-    // ── Conversation Compaction helpers (pure; used by CompactionOrchestrator + tests) ──
+    /// <inheritdoc />
+    public IReadOnlyList<string> ListIdleConversations(DateTimeOffset idleBefore) =>
+        [.. this.sessions.GetAll()
+            .Where(s => s.PersistsDigest
+                && s.MessageCount > 0
+                && !s.IsGenerating
+                && s.LastMessageAt <= idleBefore
+                && !SubagentConversationIds.IsSubagentConversation(s.ConversationId))
+            .Select(s => s.ConversationId)
+            .Order(StringComparer.Ordinal)];
 
-    /// <summary>
-    /// Splits conversation messages into (messages-to-summarize, preserved-tail).
-    /// When history ends with a completed tool round — <c>assistant(tool_calls)</c>
-    /// followed by one or more <c>tool</c> messages — the tail is preserved verbatim
-    /// after the summary so the model has concrete continuation context.
-    /// Otherwise returns <c>(all, [])</c>.
-    /// Internal for unit testing; pure function, no side effects.
-    /// </summary>
-    /// <summary>
-    /// Splits the conversation so the most recent <paramref name="preserveTurns"/>
-    /// user turns (plus the assistant/tool messages between them and at the end)
-    /// are preserved verbatim — provided their combined token count is at or
-    /// under <paramref name="budgetTokens"/>. Falls back to
-    /// <see cref="SplitAtLastToolRound"/> when:
-    /// <list type="bullet">
-    ///   <item><c>preserveTurns ≤ 0</c></item>
-    ///   <item>the conversation has fewer than <c>preserveTurns + 1</c> user
-    ///         turns (no meaningful prefix to summarize)</item>
-    ///   <item>the candidate tail exceeds the budget</item>
-    /// </list>
-    /// Internal for unit testing; pure function, no side effects.
-    /// </summary>
-    internal static (List<LlmMessage> ToSummarize, List<LlmMessage> PreservedTail) SplitPreservingRecentTurns(
-        IReadOnlyList<LlmMessage> messages,
-        int preserveTurns,
-        int budgetTokens)
+    /// <inheritdoc />
+    public int CountEvictableMessages(string conversationId) =>
+        this.sessions.TryGet(conversationId, out var session) && session is not null ? this.compaction.CountEvictable(session) : 0;
+
+    /// <inheritdoc />
+    public async Task<MaintenanceCompactionOutcome> CompactForMaintenanceAsync(string conversationId, int minSegmentMessages, CancellationToken cancellationToken)
     {
-        if (preserveTurns <= 0 || messages.Count == 0)
+        if (!this.sessions.TryGet(conversationId, out var session) || session is null)
         {
-            return SplitAtLastToolRound(messages);
+            return MaintenanceCompactionOutcome.NoSession;
         }
 
-        // Anchor = index of the (preserveTurns)-th user message from the end.
-        // Walking backwards counting user roles.
-        var anchor = -1;
-        var userTurnsSeen = 0;
-        for (var i = messages.Count - 1; i >= 0; i--)
+        if (!session.PersistsDigest)
         {
-            if (messages[i].Role != "user")
-            {
-                continue;
-            }
-
-            userTurnsSeen++;
-            if (userTurnsSeen == preserveTurns)
-            {
-                anchor = i;
-                break;
-            }
+            return MaintenanceCompactionOutcome.NotPersisted;
         }
 
-        // Need at least one message before the tail to make summarization worth doing.
-        if (anchor <= 0)
+        if (session.IsGenerating || session.PendingMessageCount > 0)
         {
-            return SplitAtLastToolRound(messages);
+            return MaintenanceCompactionOutcome.Busy;
         }
 
-        var tail = messages.Skip(anchor).ToList();
-        var tailTokens = TokenEstimator.EstimateTokens(tail);
-        if (tailTokens > budgetTokens)
-        {
-            return SplitAtLastToolRound(messages);
-        }
-
-        var toSummarize = messages.Take(anchor).ToList();
-        return (toSummarize, tail);
+        return await this.compaction.CompactForMaintenanceAsync(session, minSegmentMessages, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static (List<LlmMessage> ToSummarize, List<LlmMessage> PreservedTail) SplitAtLastToolRound(IReadOnlyList<LlmMessage> messages)
-    {
-        // Only preserve when history ends with tool messages.
-        if (messages.Count == 0 || messages[^1].Role != "tool")
-        {
-            return (messages.ToList(), []);
-        }
-
-        // Walk back past consecutive tool messages.
-        var toolStart = messages.Count - 1;
-        while (toolStart > 0 && messages[toolStart - 1].Role == "tool")
-        {
-            toolStart--;
-        }
-
-        // Preceding message must be assistant with tool_calls.
-        var assistantIdx = toolStart - 1;
-        if (assistantIdx < 0
-            || messages[assistantIdx].Role != "assistant"
-            || messages[assistantIdx].ToolCalls is not { Count: > 0 })
-        {
-            // Malformed — don't preserve.
-            return (messages.ToList(), []);
-        }
-
-        // Guard: don't preserve if it would leave nothing meaningful to summarize.
-        if (assistantIdx < 2)
-        {
-            return (messages.ToList(), []);
-        }
-
-        var toSummarize = messages.Take(assistantIdx).ToList();
-        var preservedTail = messages.Skip(assistantIdx).ToList();
-        return (toSummarize, preservedTail);
-    }
-
-    /// <summary>
-    /// Wraps a compaction summary in continuation instructions that match the
-    /// shape of the post-compaction history. Anti-replay language is included
-    /// so the model doesn't re-execute actions already described in the summary.
-    /// Internal for unit testing; pure function.
-    /// </summary>
-    internal static string WrapSummaryForContinuation(string summary, bool hasTail)
-    {
-        if (hasTail)
-        {
-            return $$"""
-                This session is being continued from a previous conversation that was compacted.
-                The summary below covers the earlier part of the conversation; the most recent
-                tool call and its results follow verbatim after this message.
-
-                Summary:
-                {{summary}}
-
-                Continue the task — respond to the tool results that follow. Do not repeat
-                actions that the summary describes as completed.
-                """;
-        }
-
-        return $$"""
-            This session is being continued from a previous conversation that was compacted.
-            The summary below covers the earlier part of the conversation.
-
-            Summary:
-            {{summary}}
-
-            Continue from where the summary ends. Resume directly — do not acknowledge the
-            summary, do not recap what was happening, and do not repeat actions that the
-            summary describes as completed. Pick up the next task as if the break never happened.
-            """;
-    }
+    // ── Conversation compaction helper (pure; used by CompactionOrchestrator + tests) ──
 
     /// <summary>
     /// Returns true when the post-strip history is small enough that running
@@ -1967,13 +2166,21 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             Timestamp = m.Timestamp,
         }).ToList();
 
-        this.sessions.Seed(channelId, llmMessages, this.sessionConfig.MaxHistory);
-        this.LogHistorySeeded(channelId, messages.Length);
+        // The digest already covers everything up to CoversThroughTs (the snapshot was lost but
+        // messages.db survived): re-feeding it would duplicate context.
+        var digest = await this.digests.GetDigestAsync(channelId, cancellationToken).ConfigureAwait(false);
+        if (digest is not null)
+        {
+            llmMessages = llmMessages.Where(m => m.Timestamp > digest.CoversThroughTs).ToList();
+        }
 
-        // Compact seeded history if it's large enough. This replaces older messages
-        // with a summary, keeping the most recent exchanges for immediate context.
+        this.sessions.Seed(channelId, llmMessages, this.sessionConfig.MaxHistory);
+        this.LogHistorySeeded(channelId, llmMessages.Count);
+
+        // Compact seeded history if it's large enough. This evicts older messages into the
+        // conversation digest, keeping the most recent exchanges for immediate context.
         // Important details are already preserved in long-term memory.
-        if (messages.Length >= SeedCompactionThreshold)
+        if (llmMessages.Count >= SeedCompactionThreshold)
         {
             if (this.sessions.TryGet(channelId, out var session) && session is not null)
             {
@@ -1988,35 +2195,50 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     }
 
     /// <inheritdoc />
-    public Task ResetSessionAsync(string channelId, CancellationToken cancellationToken)
+    public async Task ResetSessionAsync(string channelId, CancellationToken cancellationToken)
     {
         this.sessions.Reset(channelId);
         // Also drop any transfer snapshot for this channel — if the user is clearing
         // the channel they explicitly don't want the pre-transfer history coming back
         // via a later revert_transfer call.
         this.transferSnapshots.TryRemove(channelId, out _);
+
+        // The owner asked for a clean slate: the digest of the evicted past goes too.
+        if (await this.digests.DeleteDigestAsync(channelId, cancellationToken).ConfigureAwait(false))
+        {
+            this.LogDigestDeleted(channelId, "reset");
+        }
+
         this.LogSessionReset(channelId);
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
-    public Task ResetRecallExposedSessionsAsync(CancellationToken cancellationToken)
+    public async Task ResetRecallExposedSessionsAsync(CancellationToken cancellationToken)
     {
         foreach (var channelId in this.sessions.ResetRecallExposed())
         {
             this.transferSnapshots.TryRemove(channelId, out _);
-        }
 
-        return Task.CompletedTask;
+            // A digest may quote recalled, now-purged text.
+            if (await this.digests.DeleteDigestAsync(channelId, cancellationToken).ConfigureAwait(false))
+            {
+                this.LogDigestDeleted(channelId, "recall_reset");
+            }
+        }
     }
 
     /// <inheritdoc />
-    public Task ResetAllSessionsAsync(CancellationToken cancellationToken)
+    public async Task ResetAllSessionsAsync(CancellationToken cancellationToken)
     {
         this.sessions.ResetAll();
         this.transferSnapshots.Clear();
+        var deletedDigests = await this.digests.DeleteAllDigestsAsync(cancellationToken).ConfigureAwait(false);
+        if (deletedDigests > 0)
+        {
+            this.LogDigestDeleted("*", "reset_all");
+        }
+
         this.LogAllSessionsReset();
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -2400,6 +2622,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Session reset for channel {ChannelId}")]
     private partial void LogSessionReset(string channelId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[digest] {ConversationId} deleted ({Reason})")]
+    private partial void LogDigestDeleted(string conversationId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "All sessions reset")]
     private partial void LogAllSessionsReset();

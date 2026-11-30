@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Storage;
@@ -9,6 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Tool execution records call → result evidence attributed to the current run.</summary>
+[Collection("ToolOutputTruncator")]
 public sealed class ToolRegistryEventTests : IAsyncDisposable
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"tool-events-{Guid.NewGuid():N}");
@@ -17,6 +19,8 @@ public sealed class ToolRegistryEventTests : IAsyncDisposable
 
     public ToolRegistryEventTests()
     {
+        // Spill files of the large-output test go to this test's own directory (the truncator's directory is static).
+        ToolOutputTruncator.Initialize(this.tempDir);
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.secrets.Load(new LlmCredentials { Providers = [] });
     }
@@ -91,5 +95,33 @@ public sealed class ToolRegistryEventTests : IAsyncDisposable
 
         Assert.True(result.Success);
         Assert.Null(result.EvidenceId);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_TruncatedOutput_CapturesValuesFromTheFullBody()
+    {
+        var options = new GroundingOptions();
+        var cache = new EvidenceValueCache(() => options, TimeProvider.System);
+        var capture = new EvidenceCapture(cache, () => options, TimeZoneInfo.Utc, TimeProvider.System, NullLogger<EvidenceCapture>.Instance);
+        var body = string.Join('\n', Enumerable.Repeat("filler line", ToolOutputTruncator.MaxLines + 10)) + "\nasleep 467 min";
+        var registry = new ToolRegistry(
+            [Tool("run_command", AgentToolResult.Ok(body))],
+            new ActiveChannelStore(),
+            NullLogger<ToolRegistry>.Instance,
+            eventRecorder: new ToolEventRecorder(this.store, new ToolEventPayloads(this.secrets), NullLogger<ToolEventRecorder>.Instance, evidence: capture));
+
+        AgentToolResult result;
+        using (RunScope.Begin(new RunProvenance("run_cap", AuthorKinds.ScheduledTask, "t1", "ch", null)))
+        {
+            result = await registry.ExecuteAsync(new LlmToolCall { Id = "c1", Name = "run_command", Arguments = "{}" }, Context(), CancellationToken.None);
+        }
+
+        Assert.DoesNotContain("467 min", result.Content, StringComparison.Ordinal);
+        var item = Assert.Single(cache.Snapshot(new GroundingScope(["run_cap"])).Items);
+        Assert.Equal(result.EvidenceId, item.EvidenceId);
+        Assert.Contains(new EvidenceValue(GroundingValueKind.Duration, 467), item.Values);
+        var resultEvent = (await this.store.ListRunAsync("run_cap", CancellationToken.None))[^1];
+        // Not a bare "467": the payload holds a hex digest that can contain those characters by chance.
+        Assert.DoesNotContain("asleep", resultEvent.Payload.ToJsonString(), StringComparison.Ordinal);
     }
 }

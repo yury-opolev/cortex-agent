@@ -25,6 +25,7 @@ public sealed class BridgeClientAccessor : IBridgeClientProvider
 {
     private readonly IHubContext<AgentHub, IAgentHubClient> hubContext;
     private volatile string? connectionId;
+    private volatile bool supportsDeliveryReports;
 
     public BridgeClientAccessor(IHubContext<AgentHub, IAgentHubClient> hubContext)
     {
@@ -50,7 +51,18 @@ public sealed class BridgeClientAccessor : IBridgeClientProvider
     /// </summary>
     internal void SetConnectionId(string connectionId)
     {
+        this.supportsDeliveryReports = false;
         this.connectionId = connectionId;
+    }
+
+    /// <summary>The connected Bridge advertised delivery reports (reset on every new connection).</summary>
+    public bool SupportsDeliveryReports => this.connectionId is not null && this.supportsDeliveryReports;
+
+    /// <summary>Stores the capabilities the current Bridge advertised. Called by <see cref="AgentHub.ProvideBridgeCapabilities"/>.</summary>
+    internal void SetCapabilities(BridgeCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        this.supportsDeliveryReports = capabilities.SupportsDeliveryReports;
     }
 
     /// <summary>

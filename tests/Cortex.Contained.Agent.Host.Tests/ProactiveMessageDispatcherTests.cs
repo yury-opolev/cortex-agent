@@ -1,4 +1,6 @@
+using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Hubs;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Hub;
@@ -281,5 +283,53 @@ public class ProactiveMessageDispatcherTests : IAsyncDisposable
         var stored = await this.messageStore.GetMessagesAsync("voice-default", limit: 10);
         Assert.DoesNotContain(stored, m => m.Category == MessageCategory.Proactive);
         Assert.Empty(context.ProactiveMessages.Collected);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_SameToolCallTwice_SendsOnceAndRecordsOnce()
+    {
+        var mockClient = SetClient();
+        mockClient.OnProactiveMessage(Arg.Any<ProactiveMessage>()).Returns(new ProactiveMessageResult { Success = true });
+        var context = new ToolExecutionContext { ConversationId = "webchat-default", ChannelId = "webchat-default", ToolCallId = "call_1", ToolRound = 2 };
+
+        using (RunScope.Begin(new RunProvenance("run_p", AuthorKinds.Main, null, "webchat-default", null)))
+        {
+            Assert.True((await this.dispatcher.DispatchAsync("discord-dm", "hi", context, CancellationToken.None)).Success);
+            Assert.True((await this.dispatcher.DispatchAsync("discord-dm", "hi", context, CancellationToken.None)).Success);
+        }
+
+        await mockClient.Received(1).OnProactiveMessage(Arg.Any<ProactiveMessage>());
+        Assert.Single(context.ProactiveMessages.Collected);
+        Assert.NotNull(await this.messageStore.GetOutboxByKeyAsync("proactive:run_p:2:call_1", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DispatchAsync_BridgeThrows_UnconfirmedButRecordedForInjection()
+    {
+        var mockClient = SetClient();
+        mockClient.OnProactiveMessage(Arg.Any<ProactiveMessage>()).Throws(new InvalidOperationException("pipe broken"));
+        var context = new ToolExecutionContext { ConversationId = "webchat-default", ChannelId = "webchat-default" };
+
+        var result = await this.dispatcher.DispatchAsync("discord-dm", "hi", context, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.True(result.Unconfirmed);
+        Assert.Contains("Delivery unconfirmed", result.Error, StringComparison.Ordinal);
+        Assert.Single(context.ProactiveMessages.Collected);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_GreetingKind_KeyedByRunAndTargetChannel()
+    {
+        var mockClient = SetClient();
+        mockClient.OnProactiveMessage(Arg.Any<ProactiveMessage>()).Returns(new ProactiveMessageResult { Success = true });
+
+        using (RunScope.Begin(new RunProvenance("run_g", AuthorKinds.Main, null, "webchat-default", null)))
+        {
+            await this.dispatcher.DispatchAsync("voice-default", "Continuing here", context: null, CancellationToken.None, kind: OutboundKind.Greeting);
+        }
+
+        var row = await this.messageStore.GetOutboxByKeyAsync("greeting:run_g:voice-default", CancellationToken.None);
+        Assert.Equal(OutboundKind.Greeting, row!.Kind);
     }
 }

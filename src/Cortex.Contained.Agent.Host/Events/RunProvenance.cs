@@ -19,6 +19,15 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
 {
     private const string ScheduledConversationPrefix = "scheduled-";
 
+    /// <summary>
+    /// Row id of the user message that started this turn, once it is stored; null for runs without one
+    /// (scheduled tasks, timers, subagents, completions). Memory tools record it as the memory's source.
+    /// </summary>
+    public long? UserMessageRowId { get; init; }
+
+    /// <summary>The subagent whose completion this run processes (its runs' evidence backs the follow-up); null otherwise.</summary>
+    public string? SourceSubagentId { get; init; }
+
     /// <summary>The run that processes <paramref name="message"/>.</summary>
     public static RunProvenance ForMessage(AgentMessage message)
     {
@@ -40,7 +49,10 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
                 AuthorKinds.Main,
                 null,
                 message.ChannelId,
-                message.SubagentTaskId is { } taskId ? $"completion of subagent {taskId}" : message.TriggerLabel),
+                message.SubagentTaskId is { } taskId ? $"completion of subagent {taskId}" : message.TriggerLabel)
+            {
+                SourceSubagentId = message.SubagentTaskId,
+            },
             _ => new RunProvenance(runId, AuthorKinds.Main, null, message.ChannelId, message.TriggerLabel),
         };
     }

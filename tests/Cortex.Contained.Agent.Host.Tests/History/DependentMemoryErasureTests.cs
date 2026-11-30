@@ -124,7 +124,7 @@ public sealed class DependentMemoryErasureTests : IAsyncDisposable
     public void ForPurge_Delete_AddsTheStepBeforeVacuum()
     {
         Assert.Equal(
-            [ErasureSteps.Index, ErasureSteps.MessagesWal, ErasureSteps.ToolOutput, ErasureSteps.Subagents, ErasureSteps.SmokeArtifacts, ErasureSteps.DependentMemories, ErasureSteps.Vacuum],
+            [ErasureSteps.Index, ErasureSteps.MessagesWal, ErasureSteps.ToolOutput, ErasureSteps.Subagents, ErasureSteps.SmokeArtifacts, ErasureSteps.MemorySources, ErasureSteps.DependentMemories, ErasureSteps.Vacuum],
             ErasureSteps.ForPurge(HistoryPurgeScope.All, DependentMemoryAction.Delete));
     }
 }

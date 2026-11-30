@@ -168,6 +168,19 @@ public sealed class OwnerClockStampTests
     }
 
     [Fact]
+    public void StampUserMessages_StateTail_GetsNoStamp()
+    {
+        var prepared = new List<LlmMessage>
+        {
+            new() { Role = "user", Content = "<state_snapshot/>", MessageType = LlmMessageType.StateTail, Timestamp = T1645 },
+        };
+
+        NewClock().StampUserMessages(prepared);
+
+        Assert.Equal("<state_snapshot/>", prepared[0].Content);
+    }
+
+    [Fact]
     public void StampUserMessages_DaylightSaving_EachMessageUsesTheOffsetOfItsOwnInstant()
     {
         var prepared = new List<LlmMessage>

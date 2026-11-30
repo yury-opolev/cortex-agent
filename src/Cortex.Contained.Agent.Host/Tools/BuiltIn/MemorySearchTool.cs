@@ -21,9 +21,11 @@ internal sealed class MemorySearchTool : IAgentTool
     private readonly IEmbeddingService embeddingService;
     private readonly IOptionsMonitor<MemoryMcpOptions> options;
     private readonly IRerankStage? reranker;
+    private readonly Memory.MemorySourceRenderer? sourceRenderer;
 
-    public MemorySearchTool(IHybridMemorySearch search, IEmbeddingService embeddingService, IOptionsMonitor<MemoryMcpOptions> options, IRerankStage? reranker = null)
+    public MemorySearchTool(IHybridMemorySearch search, IEmbeddingService embeddingService, IOptionsMonitor<MemoryMcpOptions> options, IRerankStage? reranker = null, Memory.MemorySourceRenderer? sourceRenderer = null)
     {
+        this.sourceRenderer = sourceRenderer;
         this.search = search;
         this.embeddingService = embeddingService;
         this.options = options;
@@ -151,7 +153,10 @@ internal sealed class MemorySearchTool : IAgentTool
                 (result, _, rerankNote) = await HybridMemoryReranking.ApplyAsync(this.reranker, query, result, limit, rerank, cancellationToken).ConfigureAwait(false);
             }
 
-            return AgentToolResult.Ok(Render(result, fallback ?? result.Fallback, settings.SearchMaxContentLength, rerankNote));
+            var sourceLines = this.sourceRenderer is null || result.Hits.Count == 0
+                ? null
+                : await this.sourceRenderer.RenderLinesAsync(result.Hits.Select(h => (IReadOnlyList<string>)h.Memory.Sources).ToList(), cancellationToken).ConfigureAwait(false);
+            return AgentToolResult.Ok(Render(result, fallback ?? result.Fallback, settings.SearchMaxContentLength, rerankNote, sourceLines));
         }
         catch (InvalidOperationException ex) when (ex.InnerException is HttpRequestException)
         {
@@ -208,7 +213,7 @@ internal sealed class MemorySearchTool : IAgentTool
         _ => "semantic",
     };
 
-    private static string Render(HybridSearchResult result, string? fallback, int maxContentLength, string? rerankNote)
+    private static string Render(HybridSearchResult result, string? fallback, int maxContentLength, string? rerankNote, IReadOnlyList<string>? sourceLines)
     {
         // A plain semantic search renders exactly as memory_search always did.
         var annotated = result.EffectiveMode != MemorySearchMode.Dense || fallback is not null || rerankNote is not null;
@@ -222,8 +227,9 @@ internal sealed class MemorySearchTool : IAgentTool
         var sb = new StringBuilder();
         sb.AppendLine(CultureInfo.InvariantCulture, $"Found {result.Hits.Count} matching memories:\n");
 
-        foreach (var hit in result.Hits)
+        for (var i = 0; i < result.Hits.Count; i++)
         {
+            var hit = result.Hits[i];
             var memory = hit.Memory;
             sb.AppendLine(hit.Similarity is { } similarity
                 ? string.Create(CultureInfo.InvariantCulture, $"--- Memory: {memory.MemoryId} (Score: {similarity:F4}) ---")
@@ -244,6 +250,10 @@ internal sealed class MemorySearchTool : IAgentTool
             }
 
             sb.AppendLine(CultureInfo.InvariantCulture, $"Created: {memory.CreatedAt:u} | Updated: {memory.UpdatedAt:u}");
+            if (sourceLines is not null)
+            {
+                sb.AppendLine(sourceLines[i]);
+            }
 
             var content = memory.Content;
             if (content.Length > maxContentLength)

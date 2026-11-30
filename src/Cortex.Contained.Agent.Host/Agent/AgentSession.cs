@@ -256,9 +256,40 @@ public sealed class AgentSession : IDisposable
     public void TrimHistory(int maxMessages) =>
         this.history.Trim(maxMessages);
 
-    /// <summary>Clear all history (used for idle reset).</summary>
+    /// <summary>Clear all history (used for idle reset). Bumps <see cref="HistoryEpoch"/>.</summary>
     public void ClearHistory() =>
         this.history.Clear();
+
+    /// <summary>
+    /// Increments on every <see cref="ClearHistory"/> (reset, reseed, idle clear). A compaction captures it
+    /// with its snapshot and gives up when it changed, so it never resurrects history that was reset meanwhile.
+    /// </summary>
+    public long HistoryEpoch => this.history.Epoch;
+
+    /// <summary>A history snapshot together with the <see cref="HistoryEpoch"/> it belongs to.</summary>
+    public (IReadOnlyList<LlmMessage> Messages, long Epoch) GetHistoryWithEpoch() =>
+        this.history.SnapshotWithEpoch();
+
+    /// <summary>
+    /// Removes the first <paramref name="prefix"/>.Count messages when the epoch still equals
+    /// <paramref name="expectedEpoch"/> and they are still the very same message objects, keeping everything
+    /// appended or glued since the snapshot. Returns false (nothing removed) otherwise.
+    /// </summary>
+    public bool RemoveHistoryPrefix(IReadOnlyList<LlmMessage> prefix, long expectedEpoch) =>
+        this.history.RemovePrefix(prefix, expectedEpoch);
+
+    /// <summary>Removes <paramref name="message"/> (by reference) from the history; false when it is no longer there.</summary>
+    public bool RemoveHistoryMessage(LlmMessage message) =>
+        this.history.RemoveReference(message);
+
+    /// <summary>
+    /// False for sessions whose compaction must never write the conversation's digest (scheduled-task
+    /// ephemeral sessions, composer sessions): they evict in memory only.
+    /// </summary>
+    public bool PersistsDigest { get; init; } = true;
+
+    /// <summary>False for sessions that must not see the conversation's digest (scheduled-task ephemeral sessions).</summary>
+    public bool ReadsDigest { get; init; } = true;
 
     /// <summary>Get a snapshot of this session's info.</summary>
     public ConversationInfo ToConversationInfo() =>

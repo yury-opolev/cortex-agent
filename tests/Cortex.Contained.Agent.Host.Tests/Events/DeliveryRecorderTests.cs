@@ -1,6 +1,8 @@
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Hubs;
+using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Hub;
@@ -112,5 +114,73 @@ public sealed class DeliveryRecorderTests : IAsyncDisposable
         }
 
         return types;
+    }
+
+    [Fact]
+    public async Task OutboxAttempts_CarryOutboxIdentity_AndRetriesDoNotCollide()
+    {
+        var first = new OutboxEventInfo("ob_1", "op_1", "proactive", 1);
+        var a1 = await this.recorder.AttemptAsync(first, "discord-dm", "proactive", CancellationToken.None);
+        await this.recorder.AcknowledgedAsync(a1, first, "discord-dm", delivered: false, messageRowId: null, AckModes.ClientResult, interrupted: false, CancellationToken.None);
+        var second = first with { Attempt = 2 };
+        var a2 = await this.recorder.AttemptAsync(second, "discord-dm", "proactive", CancellationToken.None);
+        await this.recorder.AcknowledgedAsync(a2, second, "discord-dm", delivered: true, messageRowId: 7, AckModes.ClientResult, interrupted: false, CancellationToken.None);
+
+        var events = await this.store.ListOperationAsync("op_1", CancellationToken.None);
+        Assert.Equal(
+            [EventTypes.DeliveryAttempted, EventTypes.DeliveryAcknowledged, EventTypes.DeliveryAttempted, EventTypes.DeliveryAcknowledged],
+            events.Select(e => e.Type));
+        Assert.Equal("ob_1", (string?)events[0].Payload["outboxId"]);
+        Assert.Equal("proactive", (string?)events[0].Payload["kind"]);
+        Assert.Equal(2, (int?)events[2].Payload["attempt"]);
+        Assert.Equal("client_result", (string?)events[3].Payload["ackMode"]);
+        Assert.Equal(7, (long?)events[3].Payload["messageRowId"]);
+        Assert.Null(events[3].Payload["interrupted"]);
+    }
+
+    [Fact]
+    public async Task UnknownAndSuppressed_AreContentFree()
+    {
+        var info = new OutboxEventInfo("ob_2", "op_2", "greeting", 1);
+        var attempt = await this.recorder.AttemptAsync(info, "voice-default", "proactive", CancellationToken.None);
+        await this.recorder.UnknownAsync(attempt, info, "voice-default", "TimeoutException", UnknownReasons.Timeout, CancellationToken.None);
+        await this.recorder.SuppressedAsync(new OutboxEventInfo("ob_3", "op_3", "proactive", 0), "discord-dm", SuppressReasons.Dedup, CancellationToken.None);
+
+        var unknown = (await this.store.ListOperationAsync("op_2", CancellationToken.None)).Single(e => e.Type == EventTypes.DeliveryUnknown);
+        Assert.Equal(["errorClass", "outboxId", "reason"], unknown.Payload.Select(p => p.Key).Order());
+        var suppressed = Assert.Single(await this.store.ListOperationAsync("op_3", CancellationToken.None));
+        Assert.Equal(EventTypes.DeliverySuppressed, suppressed.Type);
+        Assert.Equal(["kind", "outboxId", "reason"], suppressed.Payload.Select(p => p.Key).Order());
+    }
+
+    [Fact]
+    public async Task OutboxAttempt_WithGrounding_StoresSpansAndTheMessageRow()
+    {
+        var grounding = GroundingSpanCodec.Encode(new GroundingResult
+        {
+            Spans = [new GroundingSpan(10, 5, GroundingValueKind.Duration, GroundingStatus.Grounded, "ev_1")],
+            TextSha = "0123456789abcdef",
+            Grounded = 1,
+        });
+        var info = new OutboxEventInfo("ob_g", "op_g", "proactive", 1);
+
+        await this.recorder.AttemptAsync(info, "discord-dm", "proactive", grounding, messageRowId: 42, CancellationToken.None);
+
+        var attempted = Assert.Single(await this.store.ListOperationAsync("op_g", CancellationToken.None));
+        Assert.Equal(42, (long?)attempted.Payload["messageRowId"]);
+        var stored = GroundingSpanCodec.Decode(attempted.Payload["grounding"]);
+        Assert.Equal(new GroundingSpan(10, 5, GroundingValueKind.Duration, GroundingStatus.Grounded, "ev_1"), Assert.Single(stored!.Spans));
+    }
+
+    [Fact]
+    public async Task OutboxAttempt_WithoutGrounding_StoresNeitherGroundingNorRow()
+    {
+        var info = new OutboxEventInfo("ob_n", "op_n", "proactive", 1);
+
+        await this.recorder.AttemptAsync(info, "discord-dm", "proactive", grounding: null, messageRowId: 42, CancellationToken.None);
+
+        var attempted = Assert.Single(await this.store.ListOperationAsync("op_n", CancellationToken.None));
+        Assert.Null(attempted.Payload["grounding"]);
+        Assert.Null(attempted.Payload["messageRowId"]);
     }
 }

@@ -14,7 +14,7 @@ internal static class MemoryFormatHelper
     /// Formats a <see cref="MemoryResult"/> into a human-readable string
     /// suitable for returning to the LLM.
     /// </summary>
-    public static string FormatMemoryResult(MemoryResult result)
+    public static string FormatMemoryResult(MemoryResult result, string? sourceLine = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine(CultureInfo.InvariantCulture, $"ID: {result.MemoryId}");
@@ -30,6 +30,11 @@ internal static class MemoryFormatHelper
 
         sb.AppendLine(CultureInfo.InvariantCulture, $"Created: {result.CreatedAt:u}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Updated: {result.UpdatedAt:u}");
+        if (sourceLine is not null)
+        {
+            sb.AppendLine(sourceLine);
+        }
+
         sb.AppendLine(CultureInfo.InvariantCulture, $"Content:\n{result.Content}");
         return sb.ToString().TrimEnd();
     }

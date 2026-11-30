@@ -76,18 +76,21 @@ Two-process system communicating over SignalR:
 | `MemoryCompactionService` | Periodic sweep merging near-duplicate memories. |
 | `MemoryConsolidationService` | Shared LLM-based dedup logic with `SemaphoreSlim` lock serializing all memory writes. |
 | `SchedulerService` | SQLite-backed one-shot and cron recurring tasks. 10s tick interval. |
+| `Outbox` | Durable outbound gateway: one `Outbox` row per send in `messages.db`, inline dispatch, policy (dedup/caps/breaker), Bridge delivery reports, `OutboxSweeper`. See `docs/event-log.md`. |
+| Reply rule | Directed owner messages end with exactly one `reply_outcome` (`no_reply`, one nudge, fallbacks); `ReplyRule`, `ReplyObligation`, `NoReplyTool`. |
 | `ModelProvider` | Shared model name provider (`IModelProvider`). Breaks circular DI between AgentRuntime and memory services. |
 
 ### Memory system flow
 
 1. After each response: user+assistant messages appended to extraction buffer on `AgentSession`
 2. Buffer accumulates throughout the conversation — no extraction while context is active
-3. On compaction (65% context window, idle, manual, emergency): buffer flushed → `MemoryExtractionService` → LLM extracts facts → `MemoryConsolidationService` decides ADD/UPDATE/DELETE/NOOP
+3. On compaction (65% context window, idle, manual, emergency, seeded): buffer flushed → `MemoryExtractionService` → LLM extracts facts → `MemoryConsolidationService` decides ADD/UPDATE/DELETE/NOOP
 4. All memory writes serialized through consolidation lock (shared by extraction, ingest tool, compaction)
+5. Nightly (owner zone, default 03:30–06:00): `NightlyConsolidationService` runs compaction, memory hygiene (guarded deletes recorded as `memory_invalidated`), digest refresh and a review that proposes line-level self-notes/skill edits for owner approval in Bridge Settings — see docs/consolidation.md
 
 ### Conversation compaction
 
-`AgentRuntime.CompactConversationAsync` replaces history with an LLM summary when context reaches 65% of window. Triggered at 5 sites: idle compaction, regular (tool loop), emergency (context overflow), manual `/compact`, seeded history. Extraction buffer is always flushed before compaction so pending messages are extracted to long-term memory before the history is summarized.
+`CompactionOrchestrator.CompactConversationAsync` evicts the turns older than the recent window (`PreserveRecentTurns`, budget `PreserveBudgetRatio`) into the conversation's rolling digest (`ConversationDigests` in `messages.db`, one LLM merge per compaction, store-then-mutate, fallback keeps the old text and records a gap) when context reaches 65% of the window. The digest is rendered as prompt message [1]; the per-call state tail is the last message. Triggered at 5 sites: idle, regular (tool loop), emergency (context overflow), manual `/compact`, seeded history. The extraction buffer is always flushed first. See docs/context-compiler.md.
 
 ### Cross-channel session transfer
 
@@ -137,6 +140,8 @@ scripts/
 - [Reranker](docs/reranker.md) — the opt-in `cortex-reranker` sidecar after hybrid history/memory fusion: exposure, Bridge key, Self-Update coverage, Gate R workflow
 - [History locator](docs/history-locator.md) — episodic history search (`history_search`/`history_read`), journal + FTS5 index, erasure workflow, D10 memory quarantine, smoke eval and behaviour gate
 - [Event log and provenance](docs/event-log.md) — content-free events for messages, tools and sends; delivery reports; `event_get`; backfill; encryption at rest
+- [Nightly consolidation](docs/consolidation.md) — owner-zone night job: hooks, memory hygiene, digest refresh, rule proposals and approval
+- [Context compiler](docs/context-compiler.md) — per-call state tail (user-role `<state_snapshot>`) and rolling conversation digest; prompt cache layout
 
 ## Build configuration
 

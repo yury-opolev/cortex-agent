@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 using Cortex.Contained.Agent.Host.History;
 
 namespace Cortex.Contained.Agent.Host.Events;
@@ -36,6 +37,12 @@ public static class EventResultRenderer
         else if (result.MessageDeleted)
         {
             body.Append("  message: (the source message no longer exists)\n");
+        }
+
+        if (record.Type == EventTypes.DeliveryAttempted && GroundingSpanCodec.Decode(record.Payload["grounding"]) is { } grounding)
+        {
+            var line = GroundingRenderer.EventLine(GroundingRenderer.Resolve(grounding, result.DeliveredText));
+            body.Append("  ").Append(HistoryResultRenderer.Escape(line, boundary)).Append('\n');
         }
 
         foreach (var link in result.Linked)
