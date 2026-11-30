@@ -10,9 +10,19 @@ namespace Cortex.Contained.Agent.Host.Events.Grounding;
 /// </summary>
 public sealed partial class EvidenceCapture
 {
-    // Tools whose result only echoes what the agent itself just said or did: not evidence for its own values.
+    // Tools whose result only echoes what the agent itself said, wrote or did (sends, stored messages, delivery
+    // reports, recalled memory, notes, todos, tasks, subagent output): never evidence for its own values.
     private static readonly FrozenSet<string> nonEvidenceTools = FrozenSet.ToFrozenSet(
-        ["send_message", "no_reply", "transfer_session", "revert_transfer"],
+        [
+            "send_message", "no_reply", "transfer_session", "revert_transfer",
+            "event_get", "history_read", "history_search", "history_list_channels",
+            "memory_search", "memory_get", "memory_ingest", "memory_update", "memory_delete",
+            "self_notes_read", "self_notes_write", "context_bootstrap_update",
+            "todos_read", "todos_write", "todos_delete",
+            "list_tasks", "schedule_task", "session_timer",
+            "sub_agent_read", "sub_agent_send", "sub_agent_set_goal", "sub_agent_start", "sub_agent_stop",
+            "notify_mutes_list", "notify_mute", "notify_unmute",
+        ],
         StringComparer.Ordinal);
 
     private readonly IEvidenceValueCache cache;

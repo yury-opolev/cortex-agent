@@ -39,6 +39,26 @@ public sealed class EvidenceCaptureTests
         Assert.Empty(this.cache.Snapshot(new GroundingScope(["run_c"])).Items);
     }
 
+    [Theory]
+    [InlineData("event_get")]
+    [InlineData("history_read")]
+    [InlineData("history_search")]
+    [InlineData("memory_search")]
+    [InlineData("memory_get")]
+    [InlineData("self_notes_read")]
+    [InlineData("todos_read")]
+    [InlineData("list_tasks")]
+    [InlineData("sub_agent_read")]
+    [InlineData("memory_ingest")]
+    public void CaptureResult_ToolsThatEchoStoredAgentContent_AreNotEvidence(string tool)
+    {
+        this.capture.CaptureResult(Run, "ev_1", tool, "grounding: not found in that run's data: \"92%\" (unverified, not necessarily wrong)");
+
+        var snapshot = this.cache.Snapshot(new GroundingScope(["run_c"]));
+        Assert.Empty(snapshot.Items);
+        var result = GroundingTestKit.Check("score 92%", evidence: []);
+        Assert.Equal(1, result.Ungrounded);
+    }
     [Fact]
     public void CaptureResult_Disabled_CapturesNothing()
     {
