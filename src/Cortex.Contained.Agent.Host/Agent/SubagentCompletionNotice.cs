@@ -35,8 +35,8 @@ internal static class SubagentCompletionNotice
                 bodyLabel: "Result",
                 body: body,
                 guidance:
-                    "Pass on only what the user needs from this result; skip unimportant technical details, "
-                    + "such as the fact that the task finished. "
+                    "Pass on only what the user needs from this result; leave out how it was produced "
+                    + "(that a background task ran or finished, task IDs, internal steps). "
                     + "If there is nothing for them, end your turn with no text: nothing is sent. "
                     + $"Next step: sub_agent_start. Details: sub_agent_read('{task.TaskId}')."),
 
