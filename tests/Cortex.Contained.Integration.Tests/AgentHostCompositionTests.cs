@@ -41,6 +41,26 @@ public sealed class AgentHostCompositionTests : IClassFixture<AgentHostFactory>
     }
 
     [Fact]
+    public void GovernedOutbox_Resolves_AndFailedDigestsAreObserved()
+    {
+        Assert.IsType<Cortex.Contained.Agent.Host.Outbound.Governance.GovernedOutbox>(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutbox>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>());
+        Assert.IsType<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyDigestRequeuer>(
+            this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Storage.MessageStore>().OutboxObserver);
+    }
+
+    [Fact]
+    public void AmbientServices_Resolve()
+    {
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.NightlyConsolidationService>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Agent.Context.StateSnapshotBuilder>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>());
+        Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
+    }
+
+    [Fact]
     public async Task AgentHub_ResolvesWithTheRecallService()
     {
         using var scope = this.factory.Services.CreateScope();
