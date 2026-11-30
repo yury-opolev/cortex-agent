@@ -121,6 +121,7 @@ public sealed class ToolRegistryEventTests : IAsyncDisposable
         Assert.Equal(result.EvidenceId, item.EvidenceId);
         Assert.Contains(new EvidenceValue(GroundingValueKind.Duration, 467), item.Values);
         var resultEvent = (await this.store.ListRunAsync("run_cap", CancellationToken.None))[^1];
-        Assert.DoesNotContain("467", resultEvent.Payload.ToJsonString(), StringComparison.Ordinal);
+        // Not a bare "467": the payload holds a hex digest that can contain those characters by chance.
+        Assert.DoesNotContain("asleep", resultEvent.Payload.ToJsonString(), StringComparison.Ordinal);
     }
 }

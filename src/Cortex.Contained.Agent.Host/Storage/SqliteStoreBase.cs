@@ -19,7 +19,7 @@ public abstract class SqliteStoreBase : IDisposable
     /// <param name="enableWalMode">When true, runs <c>PRAGMA journal_mode=WAL</c> after opening.</param>
     protected SqliteStoreBase(string databasePath, bool enableWalMode)
     {
-        this.connection = new SqliteConnection($"Data Source={databasePath}");
+        this.connection = new SqliteConnection($"Data Source={databasePath};Pooling={SqlitePooling.Enabled}");
         this.connection.Open();
         if (enableWalMode)
         {

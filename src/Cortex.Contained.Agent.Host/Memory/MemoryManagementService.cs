@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Cortex.Contained.Contracts.Hub;
+using Cortex.Contained.Agent.Host.Storage;
 using MemoryMcp.Core.Configuration;
 using MemoryMcp.Core.Models;
 using MemoryMcp.Core.Services;
@@ -118,6 +119,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         {
             DataSource = this.options.DatabasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = SqlitePooling.Enabled,
         };
         if (password is not null)
         {
@@ -248,6 +250,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
         {
             DataSource = this.options.DatabasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = SqlitePooling.Enabled,
         };
         if (password is not null)
         {

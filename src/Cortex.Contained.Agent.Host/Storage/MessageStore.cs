@@ -105,7 +105,7 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
             DataSource = this.dataSource,
             Mode = this.inMemory ? SqliteOpenMode.Memory : SqliteOpenMode.ReadOnly,
             Cache = this.inMemory ? SqliteCacheMode.Shared : SqliteCacheMode.Private,
-            Pooling = true,
+            Pooling = SqlitePooling.Enabled,
             Password = password,
         }.ToString();
 
