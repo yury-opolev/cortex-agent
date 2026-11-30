@@ -418,6 +418,12 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Outbound.IOutbox>(sp =
 builder.Services.AddSingleton(sp =>
 {
     var notifySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>();
+
+    // A digest that fails after its items settled puts them back in the queue.
+    sp.GetRequiredService<MessageStore>().OutboxObserver = new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyDigestRequeuer(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyDigestRequeuer>>());
     return new Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser(
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.INotifyQueueStore>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.IOutboxStore>(),

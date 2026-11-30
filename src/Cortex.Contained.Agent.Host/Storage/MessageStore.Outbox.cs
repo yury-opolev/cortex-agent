@@ -73,12 +73,15 @@ public sealed partial class MessageStore : IOutboxStore
         return this.ReadOneOutboxAsync("IdempotencyKey = @value", idempotencyKey, cancellationToken);
     }
 
+    /// <summary>Told after a row failed (set once at startup; the notify governance uses it to re-queue a failed digest's items).</summary>
+    public IOutboxTerminalObserver? OutboxObserver { get; set; }
+
     /// <inheritdoc />
-    public Task<bool> TransitionOutboxAsync(OutboxTransition transition, CancellationToken cancellationToken)
+    public async Task<bool> TransitionOutboxAsync(OutboxTransition transition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(transition);
         OutboxStates.EnsureTransition(transition.From, transition.To);
-        return this.WriteAsync(
+        var changed = await this.WriteAsync(
             async transaction =>
             {
                 object? matched;
@@ -120,7 +123,14 @@ public sealed partial class MessageStore : IOutboxStore
 
                 return true;
             },
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+
+        if (changed && transition.To == OutboxState.Failed && this.OutboxObserver is { } observer)
+        {
+            await observer.OutboxFailedAsync(transition.OutboxId, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return changed;
     }
 
     /// <inheritdoc />

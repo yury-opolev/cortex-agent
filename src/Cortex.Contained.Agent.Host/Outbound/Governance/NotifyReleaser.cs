@@ -178,7 +178,7 @@ public sealed partial class NotifyReleaser : IDisposable
             {
                 Kind = OutboundKind.Digest,
                 ChannelId = channel,
-                IdempotencyKey = DigestKey(included),
+                IdempotencyKey = await this.FreeDigestKeyAsync(included, cancellationToken).ConfigureAwait(false),
                 Text = digest.Text,
                 Attachments = digest.Attachments.Count > 0 ? digest.Attachments : null,
                 CorrelationId = Guid.NewGuid().ToString("N"),
@@ -187,6 +187,14 @@ public sealed partial class NotifyReleaser : IDisposable
             },
             CancellationToken.None).ConfigureAwait(false);
         var digestId = sent.OutboxId ?? sent.OperationId ?? "passthrough";
+        if (!sent.ReachedOrUnconfirmed)
+        {
+            // Pending (retry), sending, failed or suppressed: nothing reached the owner, so the items stay queued for the next tick.
+            this.LogDigestNotSent(digestId, sent.State.ToWire(), included.Count);
+            this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted));
+            return new NotifyReleaseResult(0, expired, null);
+        }
+
         await this.queue.MarkNotificationsDigestedAsync(included.ConvertAll(row => row.Id), digestId, now, CancellationToken.None).ConfigureAwait(false);
         if (this.events is not null)
         {
@@ -197,6 +205,23 @@ public sealed partial class NotifyReleaser : IDisposable
         this.metrics?.Digest(included.Count);
         this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted - included.Count));
         return new NotifyReleaseResult(included.Count, expired, digestId);
+    }
+
+    private async Task<string> FreeDigestKeyAsync(List<NotifyQueueRow> rows, CancellationToken cancellationToken)
+    {
+        // A failed digest keeps its key forever, so a retry of the same item set needs a fresh one; any other state replays.
+        var baseKey = DigestKey(rows);
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            var key = attempt == 0 ? baseKey : baseKey + ":" + attempt.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var existing = await this.outboxStore.GetOutboxByKeyAsync(key, cancellationToken).ConfigureAwait(false);
+            if (existing is null || existing.State is not (OutboxState.Failed or OutboxState.Suppressed))
+            {
+                return key;
+            }
+        }
+
+        return baseKey + ":" + Guid.NewGuid().ToString("N");
     }
 
     private async Task<string> PickChannelAsync(NotifySettings current, List<NotifyQueueRow> rows, CancellationToken cancellationToken)
@@ -228,6 +253,9 @@ public sealed partial class NotifyReleaser : IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "notify: digest {DigestId} sent with {Items} item(s); {Expired} expired")]
     private partial void LogDigested(string digestId, int items, int expired);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "notify: digest {DigestId} is {State}; {Items} item(s) stay queued")]
+    private partial void LogDigestNotSent(string digestId, string state, int items);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "notify: {Expired} queued item(s) expired")]
     private partial void LogExpired(int expired);

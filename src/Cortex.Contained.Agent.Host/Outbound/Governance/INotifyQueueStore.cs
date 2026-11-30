@@ -29,6 +29,12 @@ public interface INotifyQueueStore
     /// <summary>A queued row → <c>expired</c> (payload → <c>Undelivered</c>); false when it was not queued.</summary>
     Task<bool> ExpireNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// A failed digest's items (<c>digested</c> with that <paramref name="digestOutboxId"/>) → <c>queued</c> again
+    /// (payload → <c>Deferred</c>), or <c>expired</c> (payload → <c>Undelivered</c>) when already past their expiry.
+    /// </summary>
+    Task<NotifyRequeueResult> RequeueDigestedNotificationsAsync(string digestOutboxId, DateTimeOffset at, CancellationToken cancellationToken);
+
     /// <summary>A queued row → <c>suppressed</c> (payload → <c>Undelivered</c>); false when it was not queued.</summary>
     Task<bool> SuppressNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken);
 

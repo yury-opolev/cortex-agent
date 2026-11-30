@@ -19,6 +19,7 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
     {
         this.events = new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance);
         this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events, mutes: this.h.Store);
+        this.h.Store.OutboxObserver = new NotifyDigestRequeuer(this.h.Store, this.h.Time, NullLogger<NotifyDigestRequeuer>.Instance);
     }
 
     public async ValueTask DisposeAsync()
@@ -146,6 +147,66 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
         Assert.Equal(1, result.Expired);
         Assert.Equal(0, result.Digested);
         Assert.Empty(this.h.Transport.Sent);
+        Assert.Equal(NotifyQueueStates.Expired, (await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.State);
+        Assert.Equal(MessageCategory.Undelivered, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+    }
+
+    [Fact]
+    public async Task Release_DigestRejected_ItemsStayQueued_AndAreRetriedNextTick()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain");
+        this.h.Transport.Default = new TransportOutcome(TransportResult.Rejected);
+
+        var failed = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal(0, failed.Digested);
+        var queued = await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None);
+        Assert.Equal(NotifyQueueStates.Queued, queued!.State);
+        Assert.Equal(MessageCategory.Deferred, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+
+        this.h.Transport.Default = new TransportOutcome(TransportResult.Sent);
+        var retried = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal(1, retried.Digested);
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+        Assert.Equal(NotifyQueueStates.Digested, (await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.State);
+    }
+
+    [Fact]
+    public async Task Release_DigestLaterReportedUndelivered_ItemsAreRequeuedAndRedigested()
+    {
+        this.h.Transport.SupportsDeliveryReports = true;
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain");
+        var first = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+        Assert.Equal(1, first.Digested);
+
+        await this.h.Outbox.ApplyReportAsync(first.DigestOutboxId!, ok: false, DeliveryErrorKind.Rejected, CancellationToken.None);
+
+        var requeued = await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None);
+        Assert.Equal(NotifyQueueStates.Queued, requeued!.State);
+        Assert.Null(requeued.DigestOutboxId);
+        Assert.Equal(MessageCategory.Deferred, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
+
+        var second = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+
+        Assert.Equal(1, second.Digested);
+        Assert.NotEqual(first.DigestOutboxId, second.DigestOutboxId);
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Release_DigestFailsAfterItemExpiry_ItemsAreDroppedAsExpired()
+    {
+        this.h.Transport.SupportsDeliveryReports = true;
+        this.At(NotifyTestKit.Winter(23));
+        var rain = await this.QueueAsync("k1", "Rain");
+        var first = await this.releaser.ReleaseAsync(force: true, CancellationToken.None);
+        this.At((await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.ExpiresAt.AddMinutes(1));
+
+        await this.h.Outbox.ApplyReportAsync(first.DigestOutboxId!, ok: false, DeliveryErrorKind.Rejected, CancellationToken.None);
+
         Assert.Equal(NotifyQueueStates.Expired, (await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None))!.State);
         Assert.Equal(MessageCategory.Undelivered, (await this.h.MessageAsync("discord-dm", rain.MessageRowId!.Value)).Category);
     }

@@ -124,6 +124,61 @@ public sealed partial class MessageStore : INotifyQueueStore
     }
 
     /// <inheritdoc />
+    public Task<NotifyRequeueResult> RequeueDigestedNotificationsAsync(string digestOutboxId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(digestOutboxId);
+        return this.WriteAsync(
+            async transaction =>
+            {
+                var items = new List<(string Id, long MessageRowId, string ChannelId, DateTimeOffset ExpiresAt)>();
+                await using (var find = this.WriterCommand(transaction, "SELECT Id, MessageRowId, ChannelId, ExpiresAt FROM NotifyQueue WHERE State = 'digested' AND DigestOutboxId = @digest;"))
+                {
+                    find.Parameters.AddWithValue("@digest", digestOutboxId);
+                    await using var reader = await find.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        items.Add((reader.GetString(0), reader.GetInt64(1), reader.GetString(2), SqliteDateTimeText.Parse(reader.GetString(3))));
+                    }
+                }
+
+                var requeued = 0;
+                var expired = 0;
+                foreach (var (id, messageRowId, channelId, expiresAt) in items)
+                {
+                    var live = expiresAt > at;
+                    await using (var update = this.WriterCommand(transaction, "UPDATE NotifyQueue SET State = @state, DigestOutboxId = NULL, UpdatedAt = @at WHERE Id = @id AND State = 'digested';"))
+                    {
+                        update.Parameters.AddWithValue("@state", live ? NotifyQueueStates.Queued : NotifyQueueStates.Expired);
+                        update.Parameters.AddWithValue("@at", SqliteDateTimeText.Format(at));
+                        update.Parameters.AddWithValue("@id", id);
+                        if (await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+                        {
+                            continue;
+                        }
+                    }
+
+                    await using var mark = this.WriterCommand(transaction, "UPDATE Messages SET Category = @category WHERE Id = @id AND Category = @proactive;");
+                    mark.Parameters.AddWithValue("@category", (int)(live ? MessageCategory.Deferred : MessageCategory.Undelivered));
+                    mark.Parameters.AddWithValue("@proactive", (int)MessageCategory.Proactive);
+                    mark.Parameters.AddWithValue("@id", messageRowId);
+                    await mark.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    await this.AppendUpsertAsync(transaction, channelId, [messageRowId], cancellationToken).ConfigureAwait(false);
+                    if (live)
+                    {
+                        requeued++;
+                    }
+                    else
+                    {
+                        expired++;
+                    }
+                }
+
+                return new NotifyRequeueResult(requeued, expired);
+            },
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<bool> ExpireNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(queueId);

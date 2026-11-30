@@ -92,6 +92,11 @@ public static class NotifyQueueStates
 /// <param name="Created">False when the idempotency key already existed (nothing written).</param>
 public sealed record NotifyQueueInsertResult(NotifyQueueRow Row, bool Created);
 
+/// <summary>Result of <see cref="INotifyQueueStore.RequeueDigestedNotificationsAsync"/>.</summary>
+/// <param name="Requeued">Items put back in the queue.</param>
+/// <param name="Expired">Items already past their expiry (dropped).</param>
+public sealed record NotifyRequeueResult(int Requeued, int Expired);
+
 /// <summary>Budget counts derived from <c>Outbox</c> rows.</summary>
 /// <param name="SentToday">Since owner-local midnight.</param>
 /// <param name="SentLastHour">In the last 60 minutes.</param>
