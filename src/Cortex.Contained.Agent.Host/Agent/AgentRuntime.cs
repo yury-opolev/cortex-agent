@@ -724,7 +724,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // mouth in the stored history.
             var inboundCategory = isInternal
                 ? Contracts.Hub.MessageCategory.Internal
-                : Contracts.Hub.MessageCategory.Normal;
+                : behavior.IsExternalInbound ? Contracts.Hub.MessageCategory.External : Contracts.Hub.MessageCategory.Normal;
             userRowId = await this.messageStore.SaveMessageAsync(
                 userId: message.SenderIdHash ?? "unknown",
                 channelId: message.ChannelId,

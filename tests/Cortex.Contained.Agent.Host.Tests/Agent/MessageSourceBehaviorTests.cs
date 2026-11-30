@@ -102,7 +102,14 @@ public sealed class MessageSourceBehaviorTests
         Assert.False(behavior.RunsMemoryExtraction);
         Assert.Null(behavior.PendingInjectionLabelPrefix);
         Assert.Equal(LlmMessageType.ScheduledTaskInstruction, behavior.PendingInjectionMessageType);
+        Assert.True(behavior.IsExternalInbound);
     }
+
+    [Theory]
+    [InlineData(AgentMessageSource.User, false)]
+    [InlineData(AgentMessageSource.CodingAgentInjection, true)]
+    public void For_IsExternalInbound_OnlyForNonOwnerVisibleInbound(AgentMessageSource source, bool expected)
+        => Assert.Equal(expected, MessageSourceBehavior.For(source).IsExternalInbound);
 
     [Theory]
     [InlineData(AgentMessageSource.User, true)]

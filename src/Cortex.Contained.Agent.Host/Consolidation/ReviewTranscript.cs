@@ -38,7 +38,7 @@ public static class ReviewTranscript
 
         var lines = new List<(string Text, string Ref, bool NonOwner)>();
         lines.AddRange(signals.OrderBy(s => s.Ts).Select(s => (SignalLine(s, zone), s.Id, false)));
-        lines.AddRange(messages.Select(m => (MessageLine(m, zone), MemorySources.Message(m.Id), !string.Equals(m.Role, "user", StringComparison.Ordinal))));
+        lines.AddRange(messages.Select(m => (MessageLine(m, zone), MemorySources.Message(m.Id), !IsOwner(m))));
 
         var chunks = new List<ReviewChunk>();
         var builder = new StringBuilder();
@@ -67,9 +67,12 @@ public static class ReviewTranscript
         return chunks;
     }
 
+    private static bool IsOwner(MessageRecord message) =>
+        string.Equals(message.Role, "user", StringComparison.Ordinal) && message.Category != Contracts.Hub.MessageCategory.External;
+
     private static string MessageLine(MessageRecord message, TimeZoneInfo zone)
     {
-        var who = string.Equals(message.Role, "user", StringComparison.Ordinal) ? "owner" : "assistant";
+        var who = IsOwner(message) ? "owner" : string.Equals(message.Role, "user", StringComparison.Ordinal) ? "external" : "assistant";
         var content = message.Content.Replace('\r', ' ').Replace('\n', ' ').Replace("</", "<\\/", StringComparison.Ordinal);
         if (content.Length > MaxMessageChars)
         {

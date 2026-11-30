@@ -19,6 +19,7 @@ public sealed class RefTrustResolverTests
             [1] = new(1, "user", "webchat-default", at) { Category = MessageCategory.Normal },
             [2] = new(2, "assistant", "webchat-default", at) { Category = MessageCategory.Normal },
             [4] = new(4, "user", "webchat-default", at) { Category = MessageCategory.Internal },
+            [5] = new(5, "user", "webchat-default", at) { Category = MessageCategory.External },
         });
         this.Event("ev_mcp", EventTypes.ToolResult, "mcp__mail__read");
         this.Event("ev_file", EventTypes.ToolResult, "file_read");
@@ -46,6 +47,14 @@ public sealed class RefTrustResolverTests
         Assert.Equal(
             [RefOrigin.Owner, RefOrigin.Agent, RefOrigin.Unknown, RefOrigin.External, RefOrigin.External, RefOrigin.External, RefOrigin.System, RefOrigin.Unknown, RefOrigin.Unknown, RefOrigin.Unknown],
             origins);
+    }
+
+    [Fact]
+    public async Task ExternalInboundUserRow_IsNeverOwner()
+    {
+        var origins = await new RefTrustResolver(this.messages, this.events).ClassifyAsync(["msg:5"], CancellationToken.None);
+
+        Assert.Equal([RefOrigin.External], origins);
     }
 
     [Fact]

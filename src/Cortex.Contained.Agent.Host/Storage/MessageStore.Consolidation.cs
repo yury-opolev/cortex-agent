@@ -15,7 +15,7 @@ public sealed partial class MessageStore : IEventQuery, IOwnerMessageClock, IRev
         cmd.CommandText = """
             SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls
             FROM Messages
-            WHERE Timestamp >= @from AND Timestamp < @to AND Role IN ('user', 'assistant') AND Category IN (0, 3)
+            WHERE Timestamp >= @from AND Timestamp < @to AND Role IN ('user', 'assistant') AND Category IN (0, 3, 7)
             ORDER BY ChannelId, Id
             LIMIT @limit;
             """;

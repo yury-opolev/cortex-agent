@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
@@ -51,6 +52,20 @@ public sealed class ConsolidationQueriesTests : IAsyncDisposable
         await this.db.Store.SaveMessageAsync("scheduler", "webchat-default", "user", "task instruction", ConsolidationTestKit.Local(29, 11), category: MessageCategory.Internal);
 
         Assert.Equal(ConsolidationTestKit.Local(29, 9), await this.db.Store.GetLastOwnerMessageAtAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ExternalInbound_IsListedForConsolidation_ButIsNotAnOwnerMessage_AndStaysSeedable()
+    {
+        await this.db.Store.SaveMessageAsync("coding", "webchat-default", "user", "injected", ConsolidationTestKit.Local(29, 12), category: MessageCategory.External);
+
+        var listed = await this.db.Store.ListConversationMessagesAsync(ConsolidationTestKit.Local(29, 0), ConsolidationTestKit.Local(30, 0), 100, CancellationToken.None);
+        var seeding = await this.db.Store.GetMessagesAsync("webchat-default", 10, visibility: MessageVisibility.Seeding, cancellationToken: CancellationToken.None);
+
+        Assert.Equal(MessageCategory.External, Assert.Single(listed).Category);
+        Assert.Contains(seeding, m => m.Content == "injected");
+        Assert.Null(await this.db.Store.GetLastOwnerMessageAtAsync(CancellationToken.None));
+        Assert.Null(await this.db.Store.GetLatestOwnerChannelAsync(CancellationToken.None));
     }
 
     [Fact]

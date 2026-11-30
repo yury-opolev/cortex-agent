@@ -120,6 +120,11 @@ public enum MessageCategory
     /// seeding, recall and history injection; it becomes <see cref="Proactive"/> when digested and
     /// <see cref="Undelivered"/> when it expires.</summary>
     Deferred = 6,
+
+    /// <summary>Inbound text that is not the owner's (a coding-agent injection). Persisted as a <c>user</c> row so the
+    /// agent still sees it in seeding and the chat UI shows it, but consolidation, trust resolution and the owner clock
+    /// never treat it as the owner's words; excluded from the history index.</summary>
+    External = 7,
 }
 
 /// <summary>Information about tool execution.</summary>

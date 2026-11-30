@@ -51,9 +51,9 @@ public sealed partial class MessageStore : IMessageSourceLookup
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
             SELECT CASE WHEN EXISTS (
-                       SELECT 1 FROM Messages WHERE Id = @id AND ChannelId = @channelId AND Category IN (0, 2, 3, 4, 5))
+                       SELECT 1 FROM Messages WHERE Id = @id AND ChannelId = @channelId AND Category IN (0, 2, 3, 4, 5, 7))
                    THEN (SELECT COUNT(*) FROM Messages
-                         WHERE ChannelId = @channelId AND Category IN (0, 2, 3, 4, 5) AND Id > @id)
+                         WHERE ChannelId = @channelId AND Category IN (0, 2, 3, 4, 5, 7) AND Id > @id)
                    END;
             """;
         cmd.Parameters.AddWithValue("@channelId", channelId);

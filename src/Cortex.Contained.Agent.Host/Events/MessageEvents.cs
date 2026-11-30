@@ -15,7 +15,7 @@ public static class MessageEvents
     public static string TypeFor(string role, MessageCategory category) => category switch
     {
         MessageCategory.Internal or MessageCategory.Deferred => EventTypes.InternalNote,
-        MessageCategory.System or MessageCategory.Transfer => EventTypes.SystemNote,
+        MessageCategory.System or MessageCategory.Transfer or MessageCategory.External => EventTypes.SystemNote,
         _ when string.Equals(role, "user", StringComparison.Ordinal) => EventTypes.MessageReceived,
         _ when string.Equals(role, "assistant", StringComparison.Ordinal) => EventTypes.MessageSent,
         _ => EventTypes.SystemNote,
