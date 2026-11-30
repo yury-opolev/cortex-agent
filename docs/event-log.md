@@ -62,7 +62,7 @@ or change a send.
 - **Where the model sees them:** the delivery report (`Grounding (checked by the system …): grounded: "7h47m" (ev_…) ·
   not found in that run's data: "92%" (unverified, not necessarily wrong).`), the `send_message` result
   (`Grounding: 2 found in this run's data; not found: "92%" …`), the state tail (`· grounded 3/4`; with `replies` on,
-  `your last reply: 1 value not found in evidence ("92%")`), `event_get` on a delivery (`grounding: …`), and one
+  `your last reply: 1 value not checked against data ("92%") — unverified, not necessarily wrong; don't correct unless evidence contradicts`), `event_get` on a delivery (`grounding: …`), and one
   static system-prompt note. The nightly reviewer sees `delivery_attempted` signals with `not_found` counts.
 
 Configuration `Agent:Grounding` (YAML `agent.grounding`): `enabled` (true), `proactive` (true), `replies` (false),
