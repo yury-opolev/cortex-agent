@@ -227,7 +227,7 @@ public static class GroundingRenderer
         var noun = grounding.NotFound.Count == 1 ? "value" : "values";
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"your last reply: {grounding.NotFound.Count} {noun} not found in evidence ({List(grounding.NotFound, withEvidence: false, ref budget)})");
+            $"your last reply: {grounding.NotFound.Count} {noun} not checked against data ({List(grounding.NotFound, withEvidence: false, ref budget)}) — unverified, not necessarily wrong; don't correct unless evidence contradicts");
     }
 
     private static string List(IReadOnlyList<LabelledValue> values, bool withEvidence, ref int budget)

@@ -40,7 +40,7 @@ public sealed class ReplyGroundingProjectionTests
 
         var section = await this.Projection().RenderAsync(StateTestKit.Context(), 200, CancellationToken.None);
 
-        Assert.Equal("your last reply: 1 value not found in evidence (\"92%\")", section!.Body);
+        Assert.Equal("your last reply: 1 value not checked against data (\"92%\") — unverified, not necessarily wrong; don't correct unless evidence contradicts", section!.Body);
     }
 
     [Fact]

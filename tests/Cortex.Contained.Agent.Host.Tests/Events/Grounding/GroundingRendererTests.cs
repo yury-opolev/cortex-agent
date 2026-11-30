@@ -133,7 +133,7 @@ public sealed class GroundingRendererTests
         var (bad, badText) = Checked("score 92%");
         var (good, goodText) = Checked("You slept 7h47m");
 
-        Assert.Equal("your last reply: 1 value not found in evidence (\"92%\")", GroundingRenderer.ReplyTailLine(GroundingRenderer.Resolve(bad, badText)));
+        Assert.Equal("your last reply: 1 value not checked against data (\"92%\") — unverified, not necessarily wrong; don't correct unless evidence contradicts", GroundingRenderer.ReplyTailLine(GroundingRenderer.Resolve(bad, badText)));
         Assert.Null(GroundingRenderer.ReplyTailLine(GroundingRenderer.Resolve(good, goodText)));
     }
 }
