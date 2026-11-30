@@ -15,6 +15,29 @@ public class SubagentRunnerTests
         return new ToolRegistry(tools, new ActiveChannelStore(), NullLogger<ToolRegistry>.Instance);
     }
 
+    // ── Reply rule: a subagent has no owner to answer ──────────────────
+
+    [Fact]
+    public async Task RunAsync_EmptyFinalText_IsNeverNudgedAndOffersNoNoReplyTool()
+    {
+        var requests = new List<LlmCompletionRequest>();
+        _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                requests.Add(call.Arg<LlmCompletionRequest>());
+                return SingleChunkStream(string.Empty);
+            });
+
+        var runner = new SubagentRunner(_mockLlmClient, CreateRegistry(new FakeTool("date_time", "Gets date", "now")), 0, NullLogger<SubagentRunner>.Instance);
+
+        await runner.RunAsync("gpt-4o", "System", "Prompt", "conv-1", CancellationToken.None);
+
+        Assert.Single(requests);
+        Assert.DoesNotContain(requests[0].Messages, m => m.Content?.Contains("without replying to the owner", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(requests[0].Tools ?? [], t => t.Name == ReplyRule.NoReplyToolName);
+        Assert.DoesNotContain(requests[0].Messages, m => m.Content?.Contains(ReplyRule.SystemPromptNote.Trim(), StringComparison.Ordinal) == true);
+    }
+
     [Fact]
     public async Task RunAsync_NoToolCalls_ReturnsFinalText()
     {
