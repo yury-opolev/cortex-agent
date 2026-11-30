@@ -76,14 +76,22 @@ public sealed record NotifySettings
             problems.Add("activeHours.end must be HH:mm.");
         }
 
+        var daily = overrides.DailyBudget ?? options.DailyBudget;
+        var burst = overrides.BurstPerMinute ?? options.BurstPerMinute;
+        if (overrides is { DailyBudget: { } ownerDaily, BurstPerMinute: null } && ownerDaily >= 1 && burst > ownerDaily)
+        {
+            // A saved daily budget below the (unsaved) burst cap, e.g. a legacy file written before the burst cap existed.
+            burst = ownerDaily;
+        }
+
         var channel = overrides.DefaultChannel ?? options.DefaultChannel;
         var settings = new NotifySettings
         {
             Enabled = overrides.Enabled ?? options.Enabled,
             ActiveStart = start,
             ActiveEnd = end,
-            DailyBudget = overrides.DailyBudget ?? options.DailyBudget,
-            BurstPerMinute = overrides.BurstPerMinute ?? options.BurstPerMinute,
+            DailyBudget = daily,
+            BurstPerMinute = burst,
             UrgentPerDay = overrides.UrgentPerDay ?? options.UrgentPerDay,
             QueueTtlHours = options.QueueTtlHours,
             DigestItemChars = options.DigestItemChars,

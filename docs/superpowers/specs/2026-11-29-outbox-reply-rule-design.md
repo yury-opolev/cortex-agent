@@ -270,3 +270,7 @@ Integration tests (real SQLite `MessageStore`, one run with encryption on):
 - **Persist-before-send** changes the chat UI (undelivered rows appear, greyed) and the re-seed filter. `Undelivered` must be excluded everywhere `Proactive` is read.
 - **Breaker state in memory** resets on restart (accepted). The sliding caps are durable.
 - **Cross-source duplicates** between a task firing and a conversation in different dedup scopes remain possible (accepted for v1).
+
+## Amendment 2026-11-30
+
+The per-channel (12/h) and global (30/h) hourly proactive caps were removed; the governance burst and daily caps are the only volume limits. The per-run cap remains.

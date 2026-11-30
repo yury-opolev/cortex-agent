@@ -17,7 +17,7 @@ public sealed record PolicyVerdict(bool Allowed, string? Reason, string? Message
 
 /// <summary>
 /// Gate for policy-gated kinds (proactive, greeting, followup — spec A4): dedup within <c>dedupWindowMinutes</c> in
-/// the same scope, durable sliding rate caps (counted over <c>Outbox.CreatedAt</c>, so they survive restart), and the
+/// the same scope, the durable per-run cap (counted over <c>Outbox.CreatedAt</c>, so it survives restart; volume per minute/day is the governance layer's job), and the
 /// per-channel circuit breaker. Over a cap nothing is queued for later.
 /// </summary>
 internal sealed class OutboundPolicy
@@ -58,17 +58,6 @@ internal sealed class OutboundPolicy
             && await this.store.CountProactiveOutboxAsync(new OutboxCountScope(RunId: runId), now.AddDays(-1), cancellationToken).ConfigureAwait(false) >= settings.ProactivePerRun)
         {
             return PolicyVerdict.Reject(SuppressReasons.Rate, string.Create(CultureInfo.InvariantCulture, $"Rate limit: at most {settings.ProactivePerRun} proactive messages per run; not sent."));
-        }
-
-        var hourAgo = now.AddHours(-1);
-        if (await this.store.CountProactiveOutboxAsync(new OutboxCountScope(ChannelId: row.ChannelId), hourAgo, cancellationToken).ConfigureAwait(false) >= settings.ProactivePerChannelPerHour)
-        {
-            return PolicyVerdict.Reject(SuppressReasons.Rate, string.Create(CultureInfo.InvariantCulture, $"Rate limit: at most {settings.ProactivePerChannelPerHour} proactive messages per hour to {row.ChannelId}; not sent."));
-        }
-
-        if (await this.store.CountProactiveOutboxAsync(new OutboxCountScope(), hourAgo, cancellationToken).ConfigureAwait(false) >= settings.ProactiveGlobalPerHour)
-        {
-            return PolicyVerdict.Reject(SuppressReasons.Rate, string.Create(CultureInfo.InvariantCulture, $"Rate limit: at most {settings.ProactiveGlobalPerHour} proactive messages per hour; not sent."));
         }
 
         // Last, so a cap refusal never consumes the half-open probe.

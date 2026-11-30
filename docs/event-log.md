@@ -147,7 +147,7 @@ for later.
   `firing:{runId}` for scheduled-task and timer runs (a repeated cue in the next firing is legitimate); follow-ups
   use `conversation`.
 - **Rate caps** (counted over `Outbox.CreatedAt`, so they survive restart): `proactivePerRun` 3 (rows of the run in
-  the last 24 h), `proactivePerChannelPerHour` 12, `proactiveGlobalPerHour` 30 — `reason: rate`.
+  the last 24 h) — `reason: rate`. There are no hourly caps: volume per minute/day is governed by `burstPerMinute` and `dailyBudget` (see below).
 - **Circuit breaker** (per channel, in memory, `breaker.failureThreshold` 5, `openSeconds` 120, `maxOpenSeconds`
   1800): consecutive `failed`/`ambiguous` outcomes (replies included) open it; after the cool-down exactly one probe
   is let through (half-open) and a failed probe doubles the cool-down. A probe that ends neither way (still

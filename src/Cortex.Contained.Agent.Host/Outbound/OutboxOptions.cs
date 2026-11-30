@@ -38,12 +38,6 @@ public sealed class OutboxOptions
     /// <summary>Policy-gated sends per run.</summary>
     public int ProactivePerRun { get; set; } = 3;
 
-    /// <summary>Policy-gated sends per channel per hour.</summary>
-    public int ProactivePerChannelPerHour { get; set; } = 12;
-
-    /// <summary>Policy-gated sends per hour overall.</summary>
-    public int ProactiveGlobalPerHour { get; set; } = 30;
-
     /// <summary>Per-channel circuit breaker.</summary>
     public OutboxBreakerOptions Breaker { get; set; } = new();
 

@@ -18,18 +18,20 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 
-    private GovernedOutbox Governed() => new(
-        this.h.Outbox,
-        this.h.Store,
-        this.h.Store,
+    private GovernedOutbox Governed() => this.Governed(this.h);
+
+    private GovernedOutbox Governed(OutboxHarness harness) => new(
+        harness.Outbox,
+        harness.Store,
+        harness.Store,
         () => this.settings,
         () => this.outboxEnabled,
-        this.h.Time,
+        harness.Time,
         NotifyTestKit.Paris,
         this.urgentTasks.Contains,
         NullLogger<GovernedOutbox>.Instance,
-        new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance),
-        mutes: this.h.Store);
+        new NotifyEventRecorder(harness.Store, harness.Time, NullLogger<NotifyEventRecorder>.Instance),
+        mutes: harness.Store);
 
     private void At(DateTimeOffset instant) => this.h.Time.SetUtcNow(instant);
 
@@ -239,20 +241,39 @@ public sealed class GovernedOutboxTests : IAsyncDisposable
     [Fact]
     public async Task SendAsync_GymSessionTimers_AllSentThroughQuietHoursAndPastTheCaps()
     {
-        this.At(NotifyTestKit.Winter(6, 50, day: 30));
-        var dispatcher = new ProactiveMessageDispatcher(this.Governed(), NullLogger<ProactiveMessageDispatcher>.Instance);
+        await using var prod = new OutboxHarness(withPolicy: true);
+        prod.Time.SetUtcNow(NotifyTestKit.Winter(6, 50, day: 30));
+        var dispatcher = new ProactiveMessageDispatcher(this.Governed(prod), NullLogger<ProactiveMessageDispatcher>.Instance);
         var results = new List<ProactiveDispatchResult>();
 
         for (var i = 0; i < 25; i++)
         {
             using var run = RunScope.Begin(new RunProvenance($"run_tm{i}", AuthorKinds.Timer, null, "discord-dm", $"timer x{i}"));
             results.Add(await dispatcher.DispatchAsync("discord-dm", $"Rest over, set {i}", null, CancellationToken.None));
-            this.h.Time.Advance(TimeSpan.FromSeconds(144));
+            prod.Time.Advance(TimeSpan.FromSeconds(144));
         }
 
         Assert.All(results, r => Assert.True(r.Success, r.Error));
-        Assert.Equal(25, this.h.Transport.Sent.Count);
-        Assert.Equal(0, await this.h.Store.CountQueuedNotificationsAsync(CancellationToken.None));
+        Assert.Equal(25, prod.Transport.Sent.Count);
+        Assert.Equal(0, await prod.Store.CountQueuedNotificationsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SendAsync_ProactiveSendsSpreadOverAnHour_AllGoOutWithTheProductionPolicy()
+    {
+        await using var prod = new OutboxHarness(withPolicy: true);
+        var dispatcher = new ProactiveMessageDispatcher(this.Governed(prod), NullLogger<ProactiveMessageDispatcher>.Instance);
+        var results = new List<ProactiveDispatchResult>();
+
+        for (var i = 0; i < 20; i++)
+        {
+            using var run = TaskRun($"t{i}");
+            results.Add(await dispatcher.DispatchAsync("discord-dm", $"update {i}", null, CancellationToken.None));
+            prod.Time.Advance(TimeSpan.FromMinutes(2));
+        }
+
+        Assert.All(results, r => Assert.True(r.Success, r.Error));
+        Assert.Equal(20, prod.Transport.Sent.Count);
     }
 
     [Fact]

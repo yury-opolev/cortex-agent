@@ -36,6 +36,8 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     private readonly ReplyRuleOptions options = new();
     private readonly AgentMessageChannel queue = new();
     private readonly AgentRuntime runtime;
+    private readonly SubagentSessionStore subagents;
+    private bool rejectFollowups;
 
     public AgentRuntimeReplyRuleTests()
     {
@@ -71,7 +73,10 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         accessor.SetConnectionId("conn");
         var recorder = new DeliveryRecorder(this.store, TimeProvider.System, NullLogger<DeliveryRecorder>.Instance);
         var transport = new BridgeOutboundTransport(() => accessor.Client, static () => false, static () => new OutboxOptions(), TimeProvider.System);
-        var outbox = new Outbox(this.store, this.store, transport, static () => new OutboxOptions(), TimeProvider.System, NullLogger<Outbox>.Instance, recorder);
+        var inner = new Outbox(this.store, this.store, transport, static () => new OutboxOptions(), TimeProvider.System, NullLogger<Outbox>.Instance, recorder);
+        var outbox = new FollowupRejectingOutbox(inner, () => this.rejectFollowups);
+        Directory.CreateDirectory(this.dir);
+        this.subagents = new SubagentSessionStore(this.dir, NullLogger<SubagentSessionStore>.Instance);
         var replyOptions = Substitute.For<IOptionsMonitor<ReplyRuleOptions>>();
         replyOptions.CurrentValue.Returns(this.options);
         var imageAging = Substitute.For<IOptionsMonitor<ImageAgingConfig>>();
@@ -80,7 +85,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
             sessions, this.llm, new ToolRegistry([new NoReplyTool(), this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
             this.queue, accessor, activeChannels, Substitute.For<IHttpClientFactory>(), Path.GetTempPath(), this.dir,
             NullLogger<AgentRuntime>.Instance, new ModelProvider(), imageAging,
-            messageStore: this.store, deliveries: recorder, outbox: outbox,
+            messageStore: this.store, deliveries: recorder, outbox: outbox, subagentStore: this.subagents,
             replyRuleOptions: replyOptions,
             replyOutcomes: new ReplyOutcomeRecorder(this.store, TimeProvider.System, NullLogger<ReplyOutcomeRecorder>.Instance));
     }
@@ -92,6 +97,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         this.gateRelease.TrySetResult();
         await this.runtime.StopProcessingAsync(CancellationToken.None);
         await this.store.DisposeAsync();
+        this.subagents.Dispose();
         SqliteConnection.ClearAllPools();
         try { Directory.Delete(this.dir, recursive: true); } catch { /* best effort */ }
     }
@@ -264,6 +270,47 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         var events = await this.store.ListOperationAsync(await this.OperationOfAsync((string)outcome.Payload["outboxId"]!), CancellationToken.None);
         var row = Assert.Single(events, e => e.Type == EventTypes.DeliveryAttempted);
         Assert.Equal("reply", (string?)row.Payload["kind"]);
+    }
+
+    // Stands in for the governance burst/daily rejection: nothing sent, nothing stored, no outbox row.
+    private sealed class FollowupRejectingOutbox(IOutbox inner, Func<bool> reject) : IOutbox
+    {
+        public Task<OutboxResult> SendAsync(OutboundRequest request, CancellationToken cancellationToken) =>
+            request.Kind == OutboundKind.Followup && reject()
+                ? Task.FromResult(new OutboxResult(null, OutboxState.Suppressed, null) { Rejection = "Not sent: notification burst limit reached (12 per minute). Combine messages or try again shortly." })
+                : inner.SendAsync(request, cancellationToken);
+    }
+
+    [Fact]
+    public async Task Followup_RejectedByGovernance_StillConfirmsTheSubagentNotification()
+    {
+        this.rejectFollowups = true;
+        this.subagents.Create(new SubagentTask
+        {
+            TaskId = "sa-1",
+            ParentConversation = Conversation,
+            ParentChannel = Conversation,
+            Description = "worker",
+            Prompt = "do it",
+            State = SubagentTaskState.Running,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        this.subagents.TrySetTerminalResult("sa-1", new SubagentExecutionResult(SubagentTaskState.Completed, "done"));
+        this.Script(() => Text("The worker finished."));
+
+        await this.queue.EnqueueAsync(new AgentMessage
+        {
+            ConversationId = Conversation,
+            ChannelId = Conversation,
+            Text = "worker finished",
+            Source = AgentMessageSource.SubagentCompletion,
+            CorrelationId = "sa-1",
+            SubagentTaskId = "sa-1",
+        }, CancellationToken.None);
+        await this.WaitForRequestsAsync(1);
+
+        Assert.Empty(this.Completes());
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-1")!.NotificationState);
     }
 
     private async Task EnqueueBackgroundAsync() => await this.queue.EnqueueAsync(new AgentMessage
