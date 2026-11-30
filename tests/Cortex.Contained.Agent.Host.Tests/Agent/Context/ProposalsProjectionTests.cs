@@ -38,12 +38,14 @@ public sealed class ProposalsProjectionTests
     }
 
     [Fact]
-    public async Task Render_StorageLocked_NothingAndNoRead()
+    public async Task Render_StorageLocked_UnavailableAndNoRead()
     {
         var storage = Substitute.For<IStorageState>();
         storage.CanServeWithoutWaiting.Returns(false);
 
-        Assert.Null(await new ProposalsProjection(this.store, storage).RenderAsync(StateTestKit.Context(), 160, CancellationToken.None));
+        var section = await new ProposalsProjection(this.store, storage).RenderAsync(StateTestKit.Context(), 160, CancellationToken.None);
+
+        Assert.Equal("unavailable (storage locked)", section!.Body);
         await this.store.DidNotReceive().CountPendingProposalsAsync(Arg.Any<CancellationToken>());
     }
 }

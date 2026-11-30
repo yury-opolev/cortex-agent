@@ -6,7 +6,7 @@ namespace Cortex.Contained.Agent.Host.Agent.Context;
 
 /// <summary>
 /// One line when nightly rule-change proposals wait for the owner (spec §6), so the agent can mention them — and knows it
-/// cannot apply them. Nothing while none wait or storage is locked (a missing hint is harmless).
+/// cannot apply them. Nothing while none wait; "unavailable" while storage is locked (like the notifications line).
 /// </summary>
 public sealed class ProposalsProjection : IStateProjection
 {
@@ -35,7 +35,7 @@ public sealed class ProposalsProjection : IStateProjection
         ArgumentNullException.ThrowIfNull(context);
         if (this.storage is { CanServeWithoutWaiting: false })
         {
-            return null;
+            return new StateSection(this.Name, "unavailable (storage locked)", 0);
         }
 
         var pending = await this.store.CountPendingProposalsAsync(cancellationToken).ConfigureAwait(false);
