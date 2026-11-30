@@ -13,10 +13,10 @@ public sealed record NotifySettingsDto
     public string ActiveEnd { get; init; } = "22:00";
 
     /// <summary>Governed sends + digests per owner-local day.</summary>
-    public int DailyBudget { get; init; } = 12;
+    public int DailyBudget { get; init; } = 240;
 
-    /// <summary>Governed sends + digests per rolling hour.</summary>
-    public int HourlyBudget { get; init; } = 4;
+    /// <summary>Governed sends + digests per rolling minute; over it a send is rejected.</summary>
+    public int BurstPerMinute { get; init; } = 12;
 
     /// <summary>Urgent sends per owner-local day.</summary>
     public int UrgentPerDay { get; init; } = 6;
@@ -43,11 +43,11 @@ public sealed record NotifySettingsPatchDto
     /// <summary><c>HH:mm</c>.</summary>
     public string? ActiveEnd { get; init; }
 
-    /// <summary>1–100.</summary>
+    /// <summary>1–1000.</summary>
     public int? DailyBudget { get; init; }
 
-    /// <summary>1–100, at most the daily budget.</summary>
-    public int? HourlyBudget { get; init; }
+    /// <summary>1–1000, at most the daily budget.</summary>
+    public int? BurstPerMinute { get; init; }
 
     /// <summary>0–100.</summary>
     public int? UrgentPerDay { get; init; }
@@ -96,11 +96,11 @@ public sealed record NotifyStatusDto
     /// <summary>Daily budget.</summary>
     public int DailyBudget { get; init; }
 
-    /// <summary>Budget used in the last hour.</summary>
-    public int SentLastHour { get; init; }
+    /// <summary>Budget used in the last 60 seconds.</summary>
+    public int SentLastMinute { get; init; }
 
-    /// <summary>Hourly budget.</summary>
-    public int HourlyBudget { get; init; }
+    /// <summary>Burst cap per minute.</summary>
+    public int BurstPerMinute { get; init; }
 
     /// <summary>Urgent sends today.</summary>
     public int UrgentToday { get; init; }

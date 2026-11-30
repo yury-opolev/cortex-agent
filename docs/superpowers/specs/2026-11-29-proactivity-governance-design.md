@@ -220,3 +220,8 @@ Unit (`NotifyGovernorTests`, `ActiveHoursTests`, `DigestComposerTests`, `Governe
 - events: key sets asserted text-free; `notify_queued` carries the deferred operation id.
 Integration (real `MessageStore`, encryption on once): queue → restart → release → one outbox `digest` row; erasure of
 the channel deletes queue rows; Bridge endpoints round-trip settings and mutes (Bridge.Tests with a fake hub client).
+
+## Amendment 2026-11-30
+
+The hourly budget was removed and the daily budget raised to 240. A rolling-minute **burst cap** (urstPerMinute, 12) was added; over the burst cap or the daily budget a send is **rejected** (a send_message tool error; a follow-up is dropped and logged) instead of queued. Session-timer sends count as owner-requested: they bypass the caps, quiet hours and the urgent quota, but mutes still apply. Quiet-hour queueing and digests are unchanged. See `docs/event-log.md`.
+

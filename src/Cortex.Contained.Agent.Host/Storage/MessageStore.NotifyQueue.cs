@@ -197,21 +197,21 @@ public sealed partial class MessageStore : INotifyQueueStore
     }
 
     /// <inheritdoc />
-    public async Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset hourAgo, CancellationToken cancellationToken)
+    public async Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset minuteAgo, CancellationToken cancellationToken)
     {
         await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
             SELECT
               COALESCE(SUM(CASE WHEN CreatedAt >= @day THEN 1 ELSE 0 END), 0),
-              COALESCE(SUM(CASE WHEN CreatedAt >= @hour THEN 1 ELSE 0 END), 0),
+              COALESCE(SUM(CASE WHEN CreatedAt >= @minute THEN 1 ELSE 0 END), 0),
               COALESCE(SUM(CASE WHEN CreatedAt >= @day AND json_extract(ExtraJson, '$.urgent') = 1 THEN 1 ELSE 0 END), 0)
             FROM Outbox
             WHERE Kind IN {BudgetKinds} AND State IN {BudgetStates} AND CreatedAt >= @since;
             """;
         cmd.Parameters.AddWithValue("@day", SqliteDateTimeText.Format(dayStart));
-        cmd.Parameters.AddWithValue("@hour", SqliteDateTimeText.Format(hourAgo));
-        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(dayStart < hourAgo ? dayStart : hourAgo));
+        cmd.Parameters.AddWithValue("@minute", SqliteDateTimeText.Format(minuteAgo));
+        cmd.Parameters.AddWithValue("@since", SqliteDateTimeText.Format(dayStart < minuteAgo ? dayStart : minuteAgo));
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
         return new NotifyBudgetCounts(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2));

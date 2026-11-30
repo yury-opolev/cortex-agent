@@ -85,7 +85,7 @@ public sealed partial class NotifySettingsStore
         ActiveStart = patch.ActiveStart ?? baseOverrides.ActiveStart,
         ActiveEnd = patch.ActiveEnd ?? baseOverrides.ActiveEnd,
         DailyBudget = patch.DailyBudget ?? baseOverrides.DailyBudget,
-        HourlyBudget = patch.HourlyBudget ?? baseOverrides.HourlyBudget,
+        BurstPerMinute = patch.BurstPerMinute ?? baseOverrides.BurstPerMinute,
         UrgentPerDay = patch.UrgentPerDay ?? baseOverrides.UrgentPerDay,
         DefaultChannel = patch.DefaultChannel ?? baseOverrides.DefaultChannel,
     };

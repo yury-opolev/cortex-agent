@@ -38,8 +38,8 @@ public interface INotifyQueueStore
     /// <summary>A queued row → <c>suppressed</c> (payload → <c>Undelivered</c>); false when it was not queued.</summary>
     Task<bool> SuppressNotificationAsync(string queueId, DateTimeOffset at, CancellationToken cancellationToken);
 
-    /// <summary>Live <c>proactive|followup|digest</c> outbox rows since <paramref name="dayStart"/> / <paramref name="hourAgo"/>.</summary>
-    Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset hourAgo, CancellationToken cancellationToken);
+    /// <summary>Live <c>proactive|followup|digest</c> outbox rows     since <paramref name="dayStart"/> / <paramref name="minuteAgo"/>.</summary>
+        Task<NotifyBudgetCounts> CountNotifyBudgetAsync(DateTimeOffset dayStart, DateTimeOffset minuteAgo, CancellationToken cancellationToken);
 
     /// <summary>Channel of the newest owner message (role user, category Normal), or null.</summary>
     Task<string?> GetLatestOwnerChannelAsync(CancellationToken cancellationToken);

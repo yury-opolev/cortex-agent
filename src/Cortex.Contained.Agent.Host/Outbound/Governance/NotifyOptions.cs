@@ -13,10 +13,10 @@ public sealed class NotifyOptions
     public NotifyActiveHoursOptions ActiveHours { get; set; } = new();
 
     /// <summary>Governed sends + digests per owner-local day.</summary>
-    public int DailyBudget { get; set; } = 12;
+    public int DailyBudget { get; set; } = 240;
 
-    /// <summary>Governed sends + digests per rolling hour.</summary>
-    public int HourlyBudget { get; set; } = 4;
+    /// <summary>Governed sends + digests per rolling minute; over it a send is rejected.</summary>
+    public int BurstPerMinute { get; set; } = 12;
 
     /// <summary>Urgent sends per owner-local day.</summary>
     public int UrgentPerDay { get; set; } = 6;

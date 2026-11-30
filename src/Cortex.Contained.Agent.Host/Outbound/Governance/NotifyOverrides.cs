@@ -18,8 +18,8 @@ public sealed record NotifyOverrides
     /// <summary>Daily budget.</summary>
     public int? DailyBudget { get; init; }
 
-    /// <summary>Hourly budget.</summary>
-    public int? HourlyBudget { get; init; }
+    /// <summary>Burst cap per minute.</summary>
+    public int? BurstPerMinute { get; init; }
 
     /// <summary>Urgent quota.</summary>
     public int? UrgentPerDay { get; init; }

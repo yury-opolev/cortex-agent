@@ -13,8 +13,8 @@ public sealed class NotifySettingsTests
         Assert.True(settings.Enabled);
         Assert.Equal(new TimeOnly(8, 0), settings.ActiveStart);
         Assert.Equal(new TimeOnly(22, 0), settings.ActiveEnd);
-        Assert.Equal(12, settings.DailyBudget);
-        Assert.Equal(4, settings.HourlyBudget);
+        Assert.Equal(240, settings.DailyBudget);
+        Assert.Equal(12, settings.BurstPerMinute);
         Assert.Equal(6, settings.UrgentPerDay);
         Assert.Equal(18, settings.QueueTtlHours);
         Assert.Equal(400, settings.DigestItemChars);
@@ -44,17 +44,20 @@ public sealed class NotifySettingsTests
     }
 
     [Theory]
-    [InlineData("08:00", "08:00", 12, 4, "activeHours.start and activeHours.end must differ.")]
-    [InlineData("8am", "22:00", 12, 4, "activeHours.start must be HH:mm.")]
-    [InlineData("08:00", "22:00", 0, 0, "dailyBudget must be in [1, 100].")]
-    [InlineData("08:00", "22:00", 3, 4, "hourlyBudget must not exceed dailyBudget.")]
-    public void Resolve_Invalid_ReturnsDefaultsAndErrors(string start, string end, int daily, int hourly, string expected)
+    [InlineData("08:00", "08:00", 240, 12, "activeHours.start and activeHours.end must differ.")]
+    [InlineData("8am", "22:00", 240, 12, "activeHours.start must be HH:mm.")]
+    [InlineData("08:00", "22:00", 0, 1, "dailyBudget must be in [1, 1000].")]
+    [InlineData("08:00", "22:00", 1001, 12, "dailyBudget must be in [1, 1000].")]
+    [InlineData("08:00", "22:00", 240, 0, "burstPerMinute must be in [1, 1000].")]
+    [InlineData("08:00", "22:00", 240, 1001, "burstPerMinute must be in [1, 1000].")]
+    [InlineData("08:00", "22:00", 3, 4, "burstPerMinute must not exceed dailyBudget.")]
+    public void Resolve_Invalid_ReturnsDefaultsAndErrors(string start, string end, int daily, int burst, string expected)
     {
         var options = new NotifyOptions
         {
             ActiveHours = new NotifyActiveHoursOptions { Start = start, End = end },
             DailyBudget = daily,
-            HourlyBudget = hourly,
+            BurstPerMinute = burst,
         };
 
         var settings = NotifySettings.Resolve(options, NotifyOverrides.None, out var errors);

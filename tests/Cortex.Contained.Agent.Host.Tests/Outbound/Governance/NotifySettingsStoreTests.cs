@@ -32,10 +32,10 @@ public sealed class NotifySettingsStoreTests : IDisposable
     {
         var store = this.Store();
 
-        var result = store.Apply(NotifyOverrides.None with { HourlyBudget = 50 }, resetToDefaults: false, new NotifyOptions());
+        var result = store.Apply(NotifyOverrides.None with { BurstPerMinute = 500 }, resetToDefaults: false, new NotifyOptions());
 
         Assert.False(result.Applied);
-        Assert.Contains("hourlyBudget must not exceed dailyBudget.", result.Errors);
+        Assert.Contains("burstPerMinute must not exceed dailyBudget.", result.Errors);
         Assert.Same(NotifyOverrides.None, store.Current);
         Assert.False(File.Exists(this.FilePath));
     }
@@ -46,9 +46,9 @@ public sealed class NotifySettingsStoreTests : IDisposable
         var store = this.Store();
         store.Apply(NotifyOverrides.None with { DailyBudget = 20 }, resetToDefaults: false, new NotifyOptions());
 
-        store.Apply(NotifyOverrides.None with { HourlyBudget = 2 }, resetToDefaults: false, new NotifyOptions());
+        store.Apply(NotifyOverrides.None with { BurstPerMinute = 2 }, resetToDefaults: false, new NotifyOptions());
         Assert.Equal(20, store.Current.DailyBudget);
-        Assert.Equal(2, store.Current.HourlyBudget);
+        Assert.Equal(2, store.Current.BurstPerMinute);
 
         store.Apply(NotifyOverrides.None with { UrgentPerDay = 1 }, resetToDefaults: true, new NotifyOptions());
         Assert.Null(store.Current.DailyBudget);

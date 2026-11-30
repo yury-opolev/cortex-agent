@@ -174,12 +174,17 @@ decision (`NotifyGovernor`, pure) runs **before** dedup/caps; first match wins:
 
 1. `notify.enabled=false` (or `Agent:Outbox:Enabled=false`) → send.
 2. An active mute rule matches → suppressed (`muted`), nothing stored but the event; the rule's hit count grows.
-3. Urgent and the urgent quota (`urgentPerDay`, 6) is left → send (counts toward the daily budget). Urgent =
-   `send_message urgent` (+ `urgentReason`), a run of a scheduled task created with `urgent: true`, or a session
-   timer run. Over quota → governed as normal, and the tool result says so. Urgent never bypasses mutes.
-4. Outside active hours (default 08:00–22:00, owner zone) → queued until the next window start.
-5. `hourlyBudget` (4, rolling 60 min) used → queued until the next full hour, moved into active hours.
-6. `dailyBudget` (12, owner-local day) used → queued until tomorrow's window start.
+3. A send the owner asked for — a reply in a directed owner turn, or a **session-timer run** (a timer the owner set) —
+   → send, bypassing the caps, quiet hours and the urgent quota. A directed reply also ignores mutes; a timer send
+   does not (rule 2 applies to it).
+4. Urgent and the urgent quota (`urgentPerDay`, 6) is left → send. Urgent = `send_message urgent` (+ `urgentReason`)
+   or a run of a scheduled task created with `urgent: true`. Over quota → governed as normal, and the tool result
+   says so. Urgent never bypasses mutes. The quota only matters in quiet hours.
+5. Outside active hours (default 08:00–22:00, owner zone) → queued until the next window start.
+6. `burstPerMinute` (12, rolling 60 s) or `dailyBudget` (240, owner-local day) used → **rejected**: not sent, not
+   queued. `send_message` gets an immediate error (`Not sent: notification burst limit reached (12 per minute).
+   Combine messages or try again shortly.` / `Not sent: daily notification limit reached (240 per day).`); a follow-up
+   turn (no model to tell) is dropped and logged (metric `notify.decisions{decision=reject,reason}`).
 7. Otherwise → sent.
 
 The budget counts `Outbox` rows of kinds `proactive|followup|digest` in states
@@ -224,7 +229,7 @@ The digest's own outbox row records the usual `delivery_*` events; queued items 
 `notify.digest_items`, `notify.expired`, `notify.mute_hits{keyType}`, `notify.urgent{reason}`.
 
 Configuration `Agent:Notify` (YAML `agent.notify`): `enabled` (true), `activeHours.start`/`end` ("08:00"/"22:00"),
-`dailyBudget` 12, `hourlyBudget` 4 (≤ daily), `urgentPerDay` 6, `queueTtlHours` 18, `digestItemChars` 400,
+`dailyBudget` 240, `burstPerMinute` 12 (≤ daily; both 1–1000), `urgentPerDay` 6, `queueTtlHours` 18, `digestItemChars` 400,
 `digestMaxChars` 3000, `defaultChannel` (null = most recent), `releaseTickSeconds` 60, `retentionDays` 30. The
 Bridge card overrides `enabled`, the window, the budgets, the urgent quota and the digest channel
 (`<state>/notify-settings.json`). Rollback: `enabled:false` — the next tick sends everything queued as one digest.

@@ -13,7 +13,7 @@ public sealed class NotifySettingsProviderTests
     [Fact]
     public void Current_OverlaysOverrides()
     {
-        this.overrides = NotifyOverrides.None with { DailyBudget = 3, HourlyBudget = 2 };
+        this.overrides = NotifyOverrides.None with { DailyBudget = 3, BurstPerMinute = 2 };
 
         Assert.Equal(3, this.Provider().Current.DailyBudget);
     }
@@ -21,7 +21,7 @@ public sealed class NotifySettingsProviderTests
     [Fact]
     public void Current_InvalidCombination_FallsBackToDefaults()
     {
-        this.overrides = NotifyOverrides.None with { HourlyBudget = 50 };
+        this.overrides = NotifyOverrides.None with { BurstPerMinute = 500 };
 
         Assert.Same(NotifySettings.Default, this.Provider().Current);
     }
@@ -42,6 +42,6 @@ public sealed class NotifySettingsProviderTests
     {
         var provider = new NotifySettingsProvider(() => this.options, overrides: null, NullLogger<NotifySettingsProvider>.Instance);
 
-        Assert.Equal(12, provider.Current.DailyBudget);
+        Assert.Equal(240, provider.Current.DailyBudget);
     }
 }

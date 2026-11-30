@@ -99,6 +99,6 @@ public sealed record NotifyRequeueResult(int Requeued, int Expired);
 
 /// <summary>Budget counts derived from <c>Outbox</c> rows.</summary>
 /// <param name="SentToday">Since owner-local midnight.</param>
-/// <param name="SentLastHour">In the last 60 minutes.</param>
+/// <param name="SentLastMinute">In the last 60 seconds.</param>
 /// <param name="UrgentToday">Urgent ones since owner-local midnight.</param>
-public sealed record NotifyBudgetCounts(int SentToday, int SentLastHour, int UrgentToday);
+public sealed record NotifyBudgetCounts(int SentToday, int SentLastMinute, int UrgentToday);

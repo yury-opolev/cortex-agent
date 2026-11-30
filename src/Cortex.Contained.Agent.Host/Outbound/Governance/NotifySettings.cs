@@ -18,10 +18,10 @@ public sealed record NotifySettings
     public TimeOnly ActiveEnd { get; init; } = new(22, 0);
 
     /// <summary>Governed sends + digests per owner-local day.</summary>
-    public int DailyBudget { get; init; } = 12;
+    public int DailyBudget { get; init; } = 240;
 
-    /// <summary>Governed sends + digests per rolling hour.</summary>
-    public int HourlyBudget { get; init; } = 4;
+    /// <summary>Governed sends + digests per rolling minute; over it a send is rejected.</summary>
+    public int BurstPerMinute { get; init; } = 12;
 
     /// <summary>Urgent sends per owner-local day.</summary>
     public int UrgentPerDay { get; init; } = 6;
@@ -83,7 +83,7 @@ public sealed record NotifySettings
             ActiveStart = start,
             ActiveEnd = end,
             DailyBudget = overrides.DailyBudget ?? options.DailyBudget,
-            HourlyBudget = overrides.HourlyBudget ?? options.HourlyBudget,
+            BurstPerMinute = overrides.BurstPerMinute ?? options.BurstPerMinute,
             UrgentPerDay = overrides.UrgentPerDay ?? options.UrgentPerDay,
             QueueTtlHours = options.QueueTtlHours,
             DigestItemChars = options.DigestItemChars,
@@ -112,11 +112,11 @@ public sealed record NotifySettings
             errors.Add("activeHours.start and activeHours.end must differ.");
         }
 
-        Range(errors, "dailyBudget", settings.DailyBudget, 1, 100);
-        Range(errors, "hourlyBudget", settings.HourlyBudget, 1, 100);
-        if (settings.HourlyBudget > settings.DailyBudget)
+        Range(errors, "dailyBudget", settings.DailyBudget, 1, 1000);
+        Range(errors, "burstPerMinute", settings.BurstPerMinute, 1, 1000);
+        if (settings.BurstPerMinute > settings.DailyBudget)
         {
-            errors.Add("hourlyBudget must not exceed dailyBudget.");
+            errors.Add("burstPerMinute must not exceed dailyBudget.");
         }
 
         Range(errors, "urgentPerDay", settings.UrgentPerDay, 0, 100);

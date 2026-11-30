@@ -134,7 +134,7 @@ nudge when the model ends empty, then a fallback text or notice; `ReplyOutcomeRe
 
 `send_message` sends and subagent/coding follow-ups pass `GovernedOutbox` (an `IOutbox` decorator) before the outbox:
 `NotifyGovernor` decides send / queue / suppress from mute rules, urgency, the owner's active hours (owner zone,
-`History:TimeZone`) and a daily/hourly budget counted from `Outbox` rows. Queued items wait in `NotifyQueue` (text in
+`History:TimeZone`) and a burst cap (per minute) and daily budget counted from `Outbox` rows (over either, a send is rejected, not queued; session-timer cues bypass the caps). Queued items wait in `NotifyQueue` (text in
 `Messages`, category `Deferred`) and `NotifyReleaseService` sends them as one code-built digest (outbox kind `digest`)
 at the next allowed time; stale ones expire. A digest that did not reach the owner (rejected, failed, still pending) leaves its
 items queued for the next tick; one that fails after being sent or ambiguous puts its items back (text only) until their own

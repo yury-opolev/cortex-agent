@@ -114,12 +114,12 @@ public sealed class NotifyQueueStoreTests : IAsyncDisposable
         this.h.Transport.Default = new TransportOutcome(TransportResult.Rejected) { ErrorClass = "rejected" };
         await this.h.Outbox.SendAsync(OutboxHarness.Proactive("p3", "three"), CancellationToken.None);
 
-        var counts = await this.h.Store.CountNotifyBudgetAsync(now.AddHours(-10), now.AddHours(-1), CancellationToken.None);
-        Assert.Equal(new NotifyBudgetCounts(SentToday: 3, SentLastHour: 3, UrgentToday: 1), counts);
+        var counts = await this.h.Store.CountNotifyBudgetAsync(now.AddHours(-10), now.AddSeconds(-60), CancellationToken.None);
+        Assert.Equal(new NotifyBudgetCounts(SentToday: 3, SentLastMinute: 3, UrgentToday: 1), counts);
 
         this.h.Time.Advance(TimeSpan.FromHours(2));
         var later = this.h.Time.GetUtcNow();
-        Assert.Equal(new NotifyBudgetCounts(3, 0, 1), await this.h.Store.CountNotifyBudgetAsync(now.AddHours(-10), later.AddHours(-1), CancellationToken.None));
+        Assert.Equal(new NotifyBudgetCounts(3, 0, 1), await this.h.Store.CountNotifyBudgetAsync(now.AddHours(-10), later.AddSeconds(-60), CancellationToken.None));
     }
 
     [Fact]
