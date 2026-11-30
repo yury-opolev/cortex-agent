@@ -29,6 +29,7 @@ public sealed partial class HistoryPurgeService
     private readonly HistoryProjector projector;
     private readonly Dictionary<string, IErasureStep> steps;
     private readonly MemoryQuarantine? quarantine;
+    private readonly Events.Grounding.IEvidenceValueCache? evidence;
     private readonly IOptionsMonitor<HistoryOptions> options;
     private readonly TimeProvider time;
     private readonly ILogger<HistoryPurgeService> logger;
@@ -41,9 +42,11 @@ public sealed partial class HistoryPurgeService
         IOptionsMonitor<HistoryOptions> options,
         TimeProvider time,
         ILogger<HistoryPurgeService> logger,
-        MemoryQuarantine? quarantine = null)
+        MemoryQuarantine? quarantine = null,
+        Events.Grounding.IEvidenceValueCache? evidence = null)
     {
         ArgumentNullException.ThrowIfNull(steps);
+        this.evidence = evidence;
         this.store = store;
         this.gate = gate;
         this.projector = projector;
@@ -113,6 +116,9 @@ public sealed partial class HistoryPurgeService
                 : await this.quarantine.CountInWindowsAsync(outcome.Windows, cancellationToken).ConfigureAwait(false) + sourceDependents.Count;
             pending = await this.RunPendingLockedAsync(request.ErasureId, cancellationToken).ConfigureAwait(false);
         }
+
+        // Cached evidence values were extracted from text that is now gone.
+        this.evidence?.Forget(scope.ChannelId);
 
         var erased = dependentMemories == DependentMemoryAction.Delete && !pending.Contains(ErasureSteps.DependentMemories);
         var quarantined = erased ? 0 : affected;

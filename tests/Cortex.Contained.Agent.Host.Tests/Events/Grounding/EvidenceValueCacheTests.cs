@@ -31,6 +31,35 @@ public sealed class EvidenceValueCacheTests
     }
 
     [Fact]
+    public void Forget_DropsOnlyTheChannelsRuns_AndALaterCheckOfThemIsPartial()
+    {
+        var cache = this.Cache();
+        cache.AddResult(Run("run_a", channel: "discord-dm"), "ev_1", Minutes(1), failed: false);
+        cache.AddResult(Run("run_b", channel: "webchat-default"), "ev_2", Minutes(2), failed: false);
+
+        cache.Forget("discord-dm");
+
+        Assert.Equal(1, cache.RunCount);
+        var forgotten = cache.Snapshot(new GroundingScope(["run_a"]));
+        Assert.Empty(forgotten.Items);
+        Assert.True(forgotten.Partial);
+        Assert.Equal(["ev_2"], cache.Snapshot(new GroundingScope(["run_b"])).Items.Select(i => i.EvidenceId));
+    }
+
+    [Fact]
+    public void Clear_DropsEveryRun()
+    {
+        var cache = this.Cache();
+        cache.AddResult(Run("run_a"), "ev_1", Minutes(1), failed: false);
+        cache.AddOwner(Run("run_b", channel: null), [new EvidenceValue(GroundingValueKind.Duration, 5)]);
+
+        cache.Clear();
+
+        Assert.Equal(0, cache.RunCount);
+        Assert.Empty(cache.Snapshot(new GroundingScope(["run_b"])).Owner);
+    }
+
+    [Fact]
     public void Snapshot_FollowupScope_IncludesTheSubagentsRuns()
     {
         var cache = this.Cache();

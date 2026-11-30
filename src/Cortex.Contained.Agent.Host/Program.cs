@@ -210,7 +210,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<IOptionsMonitor<HistoryOptions>>(),
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<HistoryPurgeService>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>()));
 builder.Services.AddSingleton<HistoryHealthReporter>();
 builder.Services.AddHostedService<HistoryProjectorService>();
 builder.Services.AddHostedService<HistoryMaintenanceService>();

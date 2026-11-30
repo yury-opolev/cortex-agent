@@ -90,6 +90,21 @@ public sealed class HistoryPurgeServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task PurgeAsync_ForgetsTheCachedEvidenceOfTheChannel()
+    {
+        var cache = new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceValueCache(() => new Cortex.Contained.Agent.Host.Events.Grounding.GroundingOptions(), TimeProvider.System);
+        var run = new Cortex.Contained.Agent.Host.Events.RunProvenance("run_a", Cortex.Contained.Agent.Host.Events.AuthorKinds.Main, null, "secret", null);
+        cache.AddOwner(run, [new Cortex.Contained.Agent.Host.Events.Grounding.EvidenceValue(Cortex.Contained.Agent.Host.Events.Grounding.GroundingValueKind.Duration, 5)]);
+        var purge = new HistoryPurgeService(this.h.Store, this.h.Gate, this.h.Projector, [], this.h.Monitor, TimeProvider.System, NullLogger<HistoryPurgeService>.Instance, evidence: cache);
+        await this.h.SayAsync("hello", 0, channel: "secret");
+        await this.IndexAsync();
+
+        await purge.PurgeAsync(new HistoryPurgeScope("secret", null), null, CancellationToken.None);
+
+        Assert.Equal(0, cache.RunCount);
+    }
+
+    [Fact]
     public async Task PurgeAsync_BetweenDates_DeletesOnlyRowsInRange()
     {
         await this.h.SayAsync("before", 0);

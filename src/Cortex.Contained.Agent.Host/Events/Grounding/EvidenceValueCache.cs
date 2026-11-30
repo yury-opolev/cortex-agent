@@ -17,6 +17,12 @@ public interface IEvidenceValueCache
 
     /// <summary>Runs currently cached.</summary>
     int RunCount { get; }
+
+    /// <summary>Drops the evidence of runs on <paramref name="channelId"/> (every run when null), e.g. after a purge erased the messages it came from.</summary>
+    void Forget(string? channelId);
+
+    /// <summary>Drops all evidence.</summary>
+    void Clear();
 }
 
 /// <summary>
@@ -56,6 +62,22 @@ public sealed class EvidenceValueCache : IEvidenceValueCache
             }
         }
     }
+
+    /// <inheritdoc />
+    public void Forget(string? channelId)
+    {
+        lock (this.gate)
+        {
+            // Evicted (not just removed): a later check of a forgotten run is partial, never ungrounded.
+            foreach (var entry in this.runs.Values.Where(entry => channelId is null || string.Equals(entry.ChannelId, channelId, StringComparison.Ordinal)).ToList())
+            {
+                this.Evict(entry);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void Clear() => this.Forget(null);
 
     /// <inheritdoc />
     public void AddResult(RunProvenance run, string evidenceId, IReadOnlyList<EvidenceValue> values, bool failed)
