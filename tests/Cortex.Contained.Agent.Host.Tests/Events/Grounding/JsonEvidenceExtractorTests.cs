@@ -70,7 +70,7 @@ public sealed class JsonEvidenceExtractorTests
         var values = GroundingTestKit.Evidence("""{"line":"Blue Line","note":"rain from 07:00, 6°C"}""");
 
         Assert.Contains(new EvidenceValue(GroundingValueKind.Name, 0, Text: "blue line"), values);
-        Assert.Contains(new EvidenceValue(GroundingValueKind.ClockTime, 420), values);
+        Assert.Contains(new EvidenceValue(GroundingValueKind.ClockTime, 420, GroundingMatcher.BareClock), values);
         Assert.Contains(new EvidenceValue(GroundingValueKind.Quantity, 6, "C"), values);
     }
 

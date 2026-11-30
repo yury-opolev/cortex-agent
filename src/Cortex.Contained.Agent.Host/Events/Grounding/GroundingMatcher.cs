@@ -19,6 +19,9 @@ public static class GroundingMatcher
 
     private const double Epsilon = 1e-9;
 
+    /// <summary>Unit of a clock time written as bare <c>H:MM</c> (no <c>kl.</c>/<c>at</c>/am-pm): it may be a duration of the same minutes.</summary>
+    internal const string BareClock = "hm";
+
     private const string AmbiguousHour = "12h";
 
     private static readonly GroundingValueKind[] NumericKinds =
@@ -93,12 +96,19 @@ public static class GroundingMatcher
             case GroundingValueKind.CalendarDate:
                 return candidate.Kind == GroundingValueKind.CalendarDate && Math.Abs(candidate.Value - value.Value) <= tolerance;
             case GroundingValueKind.ClockTime:
-                return candidate.Kind == GroundingValueKind.ClockTime
+                return (candidate.Kind == GroundingValueKind.ClockTime
                     && (Math.Abs(candidate.Value - value.Value) <= tolerance
-                        || (value.Unit == AmbiguousHour && Math.Abs(candidate.Value - (value.Value + 720)) <= tolerance));
+                        || (value.Unit == AmbiguousHour && Math.Abs(candidate.Value - (value.Value + 720)) <= tolerance)))
+                    || (value.Unit == BareClock && candidate.Kind == GroundingValueKind.Duration && Math.Abs(candidate.Value - value.Value) <= tolerance);
             case GroundingValueKind.Number:
                 return Array.IndexOf(NumericKinds, candidate.Kind) >= 0 && Math.Abs(candidate.Value - value.Value) <= tolerance;
             default:
+                if (value.Kind == GroundingValueKind.Duration && candidate.Kind == GroundingValueKind.ClockTime && candidate.Unit == BareClock
+                    && Math.Abs(candidate.Value - value.Value) <= tolerance)
+                {
+                    return true;
+                }
+
                 if (candidate.Kind == value.Kind && string.Equals(candidate.Unit, value.Unit, StringComparison.Ordinal))
                 {
                     return Math.Abs(candidate.Value - value.Value) <= tolerance;
@@ -241,9 +251,10 @@ public static class GroundingMatcher
                 case GroundingValueKind.CalendarDate:
                     return this.Range(GroundingValueKind.CalendarDate, lo, hi, unit: null, anyUnit: true);
                 case GroundingValueKind.ClockTime:
-                    return value.Unit == AmbiguousHour
+                    var clock = value.Unit == AmbiguousHour
                         ? Newest(this.Range(GroundingValueKind.ClockTime, lo, hi, null, true), this.Range(GroundingValueKind.ClockTime, lo + 720, hi + 720, null, true))
                         : this.Range(GroundingValueKind.ClockTime, lo, hi, null, true);
+                    return value.Unit == BareClock ? Newest(clock, this.Range(GroundingValueKind.Duration, lo, hi, null, true)) : clock;
                 case GroundingValueKind.Number:
                     var best = -1;
                     foreach (var kind in NumericKinds)
@@ -254,6 +265,11 @@ public static class GroundingMatcher
                     return best;
                 default:
                     var found = this.Range(value.Kind, lo, hi, value.Unit, anyUnit: false);
+                    if (value.Kind == GroundingValueKind.Duration)
+                    {
+                        found = Newest(found, this.Range(GroundingValueKind.ClockTime, lo, hi, BareClock, anyUnit: false));
+                    }
+
                     var factors = UnitTable.CommonFactors(value.Kind, value.Unit);
                     for (var i = 0; i < factors.Count; i++)
                     {

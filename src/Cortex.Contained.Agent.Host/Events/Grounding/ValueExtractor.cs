@@ -348,6 +348,10 @@ public static partial class ValueExtractor
             }
         }
 
+        private bool AfterAt(int index) =>
+            this.text.AsSpan(0, index).TrimEnd().EndsWith("at", StringComparison.OrdinalIgnoreCase)
+            && (this.text.AsSpan(0, index).TrimEnd().Length == 2 || !char.IsLetter(this.text.AsSpan(0, index).TrimEnd()[^3]));
+
         private void ClockTimes()
         {
             foreach (Match match in ClockRegex().Matches(this.text))
@@ -370,7 +374,7 @@ public static partial class ValueExtractor
                     hour = (hour % 12) + (char.ToLowerInvariant(match.Groups["ap"].Value[0]) == 'p' ? 12 : 0);
                 }
 
-                this.Add(match.Index, match.Length, GroundingValueKind.ClockTime, (hour * 60) + Int(match.Groups["m"]), 0);
+                this.Add(match.Index, match.Length, GroundingValueKind.ClockTime, (hour * 60) + Int(match.Groups["m"]), 0, hasPrefix || amPm || this.AfterAt(match.Index) ? null : GroundingMatcher.BareClock);
             }
 
             foreach (Match match in HourAmPmRegex().Matches(this.text))

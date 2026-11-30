@@ -46,6 +46,20 @@ public sealed class GroundingMatcherTests
         Assert.Equal(expected, Assert.Single(result.Spans).Status);
     }
 
+    [Theory]
+    [InlineData("You slept 7:47", """{"minutesAsleep":467}""", GroundingStatus.Grounded)]
+    [InlineData("You slept 7:47", """{"minutesAsleep":400}""", GroundingStatus.Ungrounded)]
+    [InlineData("You slept 7h47m", "asleep 7:47", GroundingStatus.Grounded)]
+    [InlineData("You slept 7h 47m", "asleep 7:47", GroundingStatus.Grounded)]
+    [InlineData("You slept 7h47m", "asleep 7:50", GroundingStatus.Ungrounded)]
+    [InlineData("You fell asleep at 23:10", "asleep 23:10", GroundingStatus.Grounded)]
+    public void Match_BareHourMinute_MatchesDurationOfTheSameMinutes(string text, string evidence, GroundingStatus expected)
+    {
+        var result = GroundingTestKit.Check(text, evidence: [("ev_1", evidence)]);
+
+        Assert.Equal(expected, Assert.Single(result.Spans).Status);
+    }
+
     [Fact]
     public void Match_YesterdayResolvedAtSendTime_MatchesYesterdaysDate()
     {
