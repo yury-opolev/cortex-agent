@@ -50,7 +50,7 @@ public sealed partial class RuleReviewStep : IConsolidationStep
         [EventTypes.ReplyOutcome, EventTypes.NotifyMuteAdded, EventTypes.NotifySuppressed, EventTypes.MemoryInvalidated, EventTypes.RuleApplied];
 
     private static readonly FrozenSet<string> FailureOutcomes = FrozenSet.ToFrozenSet(
-        [ReplyOutcomes.FallbackText, ReplyOutcomes.FallbackNotice, ReplyOutcomes.ErrorNotice, ReplyOutcomes.ReplyFailed],
+        [ReplyOutcomes.Empty, ReplyOutcomes.ErrorNotice, ReplyOutcomes.ReplyFailed],
         StringComparer.Ordinal);
 
     private readonly IReviewSource messages;

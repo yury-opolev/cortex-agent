@@ -82,7 +82,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         var imageAging = Substitute.For<IOptionsMonitor<ImageAgingConfig>>();
         imageAging.CurrentValue.Returns(new ImageAgingConfig());
         this.runtime = new AgentRuntime(
-            sessions, this.llm, new ToolRegistry([new NoReplyTool(), this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
+            sessions, this.llm, new ToolRegistry([this.work, gate], activeChannels, NullLogger<ToolRegistry>.Instance), sessionConfig,
             this.queue, accessor, activeChannels, Substitute.For<IHttpClientFactory>(), Path.GetTempPath(), this.dir,
             NullLogger<AgentRuntime>.Instance, new ModelProvider(), imageAging,
             messageStore: this.store, deliveries: recorder, outbox: outbox, subagentStore: this.subagents,
@@ -219,31 +219,6 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         .Count(m => m.Role == "assistant");
 
     [Fact]
-    public async Task TextWithNoReply_ThenMergedDirectedMessage_BothAnswersSent()
-    {
-        this.Script(
-            () => Calls("Sure, noted.", ("gate", "{}"), ("no_reply", """{"reason":"ack_only"}""")),
-            () => Text("Second answer."));
-
-        await this.SendAsync("n1");
-        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await this.SendAsync("n2");
-        await this.WaitForPendingAsync();
-        this.gateRelease.TrySetResult();
-
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(await this.OutcomeAsync("n1")));
-        Assert.Equal(ReplyOutcomes.Merged, Outcome(await this.OutcomeAsync("n2")));
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (this.Completes().Count(c => !c.IsThinking) < 2 && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.Equal(["Sure, noted.", "Second answer."], this.Completes().Where(c => !c.IsThinking).Select(c => c.FullText).ToArray());
-        Assert.Equal(2, this.AssistantRows());
-    }
-
-    [Fact]
     public async Task DirectedMessageMergedIntoSubagentTurn_UpgradesToReplyWithOutcome()
     {
         this.Script(
@@ -343,20 +318,6 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task NoReply_InBackgroundTurn_EndsTheTurnAfterOneCallAndSendsNothing()
-    {
-        this.Script(
-            () => Call(null, "no_reply", """{"reason":"other"}"""),
-            () => Text("must not be asked for"));
-
-        await this.EnqueueBackgroundAsync();
-        await this.WaitForRequestsAsync(1);
-
-        Assert.Single(this.requests);
-        Assert.Empty(this.Completes());
-    }
-
-    [Fact]
     public async Task DoomLoop_InBackgroundTurn_StopsQuietlyWithoutSpeakingToTheOwner()
     {
         this.Script(
@@ -391,7 +352,7 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     // ── tests ───────────────────────────────────────────────────────
 
     [Fact]
-    public async Task Text_Replied_AndSystemPromptCarriesTheRule()
+    public async Task Text_Replied()
     {
         this.Script(() => Text("answer"));
 
@@ -399,100 +360,54 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
         var outcome = await this.OutcomeAsync("t1");
 
         Assert.Equal(ReplyOutcomes.Replied, Outcome(outcome));
-        Assert.False((bool)outcome.Payload["nudged"]!);
         Assert.Equal("sent", (string?)outcome.Payload["delivery"]);
         Assert.Equal("answer", Assert.Single(this.Completes()).FullText);
-        Assert.Contains("no_reply(reason)", this.requests[0].Messages[0].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("no_reply", this.requests[0].Messages[0].Content, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task EmptyThenText_OneNudge_NeverStoredInHistory()
+    public async Task EmptyFinalText_DirectedTurn_SendsNothingAndRecordsEmpty()
     {
-        this.Script(Empty, () => Text("here you go"));
+        this.Script(Empty, () => Text("must not be asked for"));
 
         await this.SendAsync("t2");
         var outcome = await this.OutcomeAsync("t2");
 
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(outcome));
-        Assert.True((bool)outcome.Payload["nudged"]!);
-        Assert.DoesNotContain(this.requests[0].Messages, m => m.Content == ReplyRule.NudgeText);
-        Assert.Contains(this.requests[1].Messages, m => m.Content == ReplyRule.NudgeText);
-        Assert.DoesNotContain(this.runtime.GetOrCreateSessionForTest(Conversation).GetHistory(), m => m.Content == ReplyRule.NudgeText);
-    }
-
-    [Fact]
-    public async Task EmptyTwice_FallbackNotice()
-    {
-        this.Script(Empty, Empty);
-
-        await this.SendAsync("t3");
-
-        Assert.Equal(ReplyOutcomes.FallbackNotice, Outcome(await this.OutcomeAsync("t3")));
-        Assert.Equal(this.options.FallbackNotice, this.Completes()[^1].FullText);
-        Assert.Equal(2, this.requests.Count);
-    }
-
-    [Fact]
-    public async Task SegmentThenSilence_SegmentOnly_NothingMoreSent()
-    {
-        this.Script(() => Call("Let me check…", "work", "{}"), Empty, Empty);
-
-        await this.SendAsync("t4");
-
-        Assert.Equal(ReplyOutcomes.SegmentOnly, Outcome(await this.OutcomeAsync("t4")));
-        var sent = Assert.Single(this.Completes());
-        Assert.True(sent.IsThinking);
-    }
-
-    [Fact]
-    public async Task NoReply_NothingSent_ReasonRecorded_NoFurtherLlmCall()
-    {
-        this.Script(() => Call(null, "no_reply", """{"reason":"ack_only"}"""));
-
-        await this.SendAsync("t5");
-        var outcome = await this.OutcomeAsync("t5");
-
-        Assert.Equal(ReplyOutcomes.NoReply, Outcome(outcome));
-        Assert.Equal("ack_only", (string?)outcome.Payload["reason"]);
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(outcome));
+        Assert.Null(outcome.Payload["outboxId"]);
         Assert.Empty(this.Completes());
         Assert.Single(this.requests);
     }
 
     [Fact]
-    public async Task TextWithNoReply_TextWins()
+    public async Task ToolThenEmptyFinalText_DirectedTurn_OneRoundAfterTheToolsAndNothingSent()
     {
-        this.Script(() => Call("Sure, noted.", "no_reply", """{"reason":"ack_only"}"""));
+        this.Script(() => Call(null, "work", "{}"), Empty, () => Text("must not be asked for"));
 
-        await this.SendAsync("t6");
+        await this.SendAsync("t3");
 
-        Assert.Equal(ReplyOutcomes.Replied, Outcome(await this.OutcomeAsync("t6")));
-        var sent = Assert.Single(this.Completes());
-        Assert.Equal("Sure, noted.", sent.FullText);
-        Assert.False(sent.IsThinking);
-        Assert.Single(this.requests);
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(await this.OutcomeAsync("t3")));
+        Assert.Empty(this.Completes());
+        Assert.Equal(2, this.requests.Count);
     }
 
     [Fact]
-    public async Task NudgeRoundTools_NotExecuted_TheirTextBecomesTheReply()
+    public async Task ToolThenEmptyFinalText_TimerRun_OneRoundAfterTheToolsAndNothingSent()
     {
-        this.Script(Empty, () => Call("Partial answer.", "work", "{}"));
+        this.Script(() => Call(null, "work", "{}"), Empty, () => Text("must not be asked for"));
 
-        await this.SendAsync("t7");
+        await this.queue.EnqueueAsync(new AgentMessage
+        {
+            ConversationId = Conversation,
+            ChannelId = Conversation,
+            Text = "rest over",
+            Source = AgentMessageSource.SessionTimer,
+            CorrelationId = "tm1",
+        }, CancellationToken.None);
+        await this.WaitForRequestsAsync(2);
 
-        Assert.Equal(ReplyOutcomes.FallbackText, Outcome(await this.OutcomeAsync("t7")));
-        await this.work.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ToolExecutionContext>(), Arg.Any<CancellationToken>());
-        Assert.Equal("Partial answer.", this.Completes()[^1].FullText);
-    }
-
-    [Fact]
-    public async Task Voice_UsesVoiceFallbackNotice()
-    {
-        this.Script(Empty, Empty);
-
-        await this.SendAsync("t8", isVoice: true);
-
-        Assert.Equal(ReplyOutcomes.FallbackNotice, Outcome(await this.OutcomeAsync("t8")));
-        Assert.Equal("Done.", this.Completes()[^1].FullText);
+        Assert.Equal(2, this.requests.Count);
+        Assert.Empty(this.Completes());
     }
 
     [Fact]

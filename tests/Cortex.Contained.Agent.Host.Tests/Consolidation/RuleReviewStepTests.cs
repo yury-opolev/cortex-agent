@@ -162,7 +162,7 @@ public sealed class RuleReviewStepTests : IDisposable
 
     [Theory]
     [InlineData(EventTypes.ReplyOutcome, "outcome", "replied", false)]
-    [InlineData(EventTypes.ReplyOutcome, "outcome", "fallback_notice", true)]
+    [InlineData(EventTypes.ReplyOutcome, "outcome", "empty", true)]
     [InlineData(EventTypes.ReplyOutcome, "outcome", "reply_failed", true)]
     [InlineData(EventTypes.NotifySuppressed, "reason", "expired", false)]
     [InlineData(EventTypes.NotifySuppressed, "reason", "muted", true)]

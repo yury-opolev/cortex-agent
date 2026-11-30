@@ -48,7 +48,7 @@ necessarily wrong** (computed or recalled values land here). Names are only grou
 or change a send.
 
 - **Capture.** `ToolEventRecorder` extracts values from the **full** tool body (before context truncation) of every
-  successful result except `send_message`/`no_reply`/`transfer_session`/`revert_transfer`, into an in-memory
+  successful result except `send_message`/`transfer_session`/`revert_transfer`, into an in-memory
   `EvidenceValueCache` (≤ 500 values/result, ≤ 2,000/run, TTL `cacheTtlHours`, LRU `cacheMaxRuns`). Values are never
   written to disk.
 - **Check.** `DeliveryGrounding` checks the stored text when the outbox enqueues the send, inside the sending run
@@ -242,39 +242,29 @@ timers, subagent completions and coding-agent injections carry no obligation: an
 simply not sent. Slash commands (`/compact`, `/context`) and rejected empty messages never reach the LLM and record no
 outcome.
 
-**`no_reply`** (built-in, always registered on the main runtime so the tool list stays cache-stable; excluded from
-subagents): `{reason: ack_only|handled_by_action|owner_asked_silence|duplicate|other, note?: ≤120}`. The round runs, then
-the turn ends with no further LLM call and nothing is sent. If the same assistant message also has text, the text wins
-(it is delivered as the reply, outcome `replied`, `no_reply_overridden` is logged). On a turn without an enforced
-obligation (timer, scheduled task, follow-up, or the rule disabled) it still ends the turn silently after the round
-(no outcome is recorded); otherwise the model repeats the call until the doom-loop guard fires. That guard, in a turn
-that does not answer a directed owner message, stops the turn quietly (warning log only) instead of sending the "stuck
-in a loop" apology. The note is never stored or logged. When a directed message was merged into the same round, the turn does not end.
+There is no `no_reply` tool and no nudge or fallback: a turn that ends with empty final text sends nothing. A doom loop
+(three identical tool calls) in a turn that does not answer a directed owner message (timer, scheduled task,
+follow-up) stops the turn quietly — a warning log only — instead of sending the "stuck in a loop" apology; directed
+turns still send it.
 
 **Turn-end decision** (`ReplyRule.Decide`, applied by `AgentRuntime`):
 
 1. A reply row exists → `replied`, or `reply_failed` when the inline result is `failed` (an `ambiguous` row is still
    `replied` with `delivery: ambiguous`; a later failure report shows only in `delivery_acknowledged`).
-2. Cancelled before any reply → `cancelled` (no nudge). LLM error or doom loop → `error_notice`.
-3. `no_reply` called → `no_reply`.
-4. Otherwise (empty text, tool-only ending, empty completion) — **one nudge**: an ephemeral user-role
-   `<harness>…</harness>` note inserted into the built prompt just before a trailing state tail (never stored in
-   history or the snapshot) and one more LLM call with the same tool list. In that round only `no_reply` runs; other
-   calls get a `skipped: reply required` tool result and the round's text is kept as undelivered text. If the nudge also
-   yields nothing: a delivered segment → `segment_only` (nothing more is sent); undelivered text → sent as the reply,
-   `fallback_text`; else `fallbackNotice` (voice: `voiceFallbackNotice`) as a `notice`, `fallback_notice`. An exhausted
-   tool-round budget goes straight to the fallback (no nudge).
+2. Cancelled before any reply → `cancelled`. LLM error or doom loop → `error_notice`.
+3. Otherwise (empty text, tool-only ending, empty completion, exhausted round budget) → `empty`: nothing is sent, one
+   Information log line (conversation and correlation ids) is written.
 
-**`reply_outcome` payload** (content-free): `outcome`, `nudged`, `rounds`, optionally `reason` (the `no_reply` enum
-value), `outboxId`, `delivery` (`pending|sent|delivered|ambiguous|failed`), `into`. `CausationId` is the directed
+**`reply_outcome` payload** (content-free): `outcome`, `rounds`, optionally `outboxId`, `delivery`
+(`pending|sent|delivered|ambiguous|failed`), `into`. Older events may also carry `nudged` and `reason`, and the
+retired outcomes `no_reply`, `segment_only`, `fallback_text`, `fallback_notice`. `CausationId` is the directed
 `user_message` event; the idempotency key `reply_outcome:{correlationId}` makes it one event per directed message. A
 directed message merged into another turn gets `reply_outcome{outcome: merged, into: <corr>}`.
 
-Reply drop rate = (`fallback_text` + `fallback_notice` + `reply_failed`) / directed turns, computed from
-`reply_outcome` events; the meter also counts outcomes and nudges (`ReplyOutcomeRecorder`).
+Reply drop rate = (`empty` + `reply_failed`) / directed turns, computed from `reply_outcome` events; the meter counts
+outcomes (`reply.outcome`, `ReplyOutcomeRecorder`).
 
-`Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true, `nudge` true, `fallbackNotice`,
-`voiceFallbackNotice` ("Done."). With the rule disabled the runtime behaves as before.
+`Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true. With the rule disabled no outcome is recorded.
 
 ## Nightly consolidation
 

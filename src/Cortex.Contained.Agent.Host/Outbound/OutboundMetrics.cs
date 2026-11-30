@@ -18,8 +18,6 @@ public sealed class OutboundMetrics : IDisposable
     private readonly Counter<long> retries;
     private readonly Histogram<double> ackLatency;
     private readonly Counter<long> replyOutcome;
-    private readonly Counter<long> replyNudges;
-    private readonly Counter<long> replyFallbacks;
 
     /// <summary>Creates the instruments; <paramref name="breaker"/> backs the per-channel breaker-state gauge.</summary>
     public OutboundMetrics(ChannelCircuitBreaker? breaker = null)
@@ -30,8 +28,6 @@ public sealed class OutboundMetrics : IDisposable
         this.retries = this.meter.CreateCounter<long>("outbox.retries");
         this.ackLatency = this.meter.CreateHistogram<double>("outbox.ack_latency_ms", unit: "ms");
         this.replyOutcome = this.meter.CreateCounter<long>("reply.outcome");
-        this.replyNudges = this.meter.CreateCounter<long>("reply.nudges");
-        this.replyFallbacks = this.meter.CreateCounter<long>("reply.fallbacks");
         if (breaker is not null)
         {
             this.meter.CreateObservableGauge("outbox.breaker_state", () => breaker.Snapshot()
@@ -56,20 +52,11 @@ public sealed class OutboundMetrics : IDisposable
     public void AckLatency(OutboundKind kind, TimeSpan latency) =>
         this.ackLatency.Record(latency.TotalMilliseconds, new KeyValuePair<string, object?>("kind", kind.ToWire()));
 
-    /// <summary>A directed turn's outcome (and its nudge/fallback).</summary>
-    public void ReplyOutcome(string outcome, bool nudged)
+    /// <summary>A directed turn's outcome.</summary>
+    public void ReplyOutcome(string outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
         this.replyOutcome.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
-        if (nudged)
-        {
-            this.replyNudges.Add(1);
-        }
-
-        if (outcome.StartsWith("fallback_", StringComparison.Ordinal))
-        {
-            this.replyFallbacks.Add(1, new KeyValuePair<string, object?>("kind", outcome));
-        }
     }
 
     /// <inheritdoc />

@@ -8,7 +8,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable
 {
-    private static readonly string[] AllowedKeys = ["delivery", "into", "nudged", "outboxId", "outcome", "reason", "rounds"];
+    private static readonly string[] AllowedKeys = ["delivery", "into", "outboxId", "outcome", "rounds"];
 
     private readonly string dir = Path.Combine(Path.GetTempPath(), $"reply-outcome-{Guid.NewGuid():N}");
     private readonly MessageStore store;
@@ -47,10 +47,8 @@ public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable
         var userRow = await this.store.SaveMessageAsync("u", "webchat-default", "user", "secret question", DateTimeOffset.UtcNow);
         var userEvent = await this.store.FindMessageEventIdAsync(userRow, CancellationToken.None);
 
-        var outcome = new ReplyOutcomeEvent("corr-1", "webchat-default", ReplyOutcomes.NoReply)
+        var outcome = new ReplyOutcomeEvent("corr-1", "webchat-default", ReplyOutcomes.Empty)
         {
-            Reason = "ack_only",
-            Nudged = true,
             Rounds = 2,
             UserMessageRowId = userRow,
         };
@@ -60,8 +58,7 @@ public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable
         var recorded = await this.OutcomeAsync("corr-1");
         Assert.Equal(EventTypes.ReplyOutcome, recorded!.Type);
         Assert.Equal(userEvent, recorded.CausationId);
-        Assert.Equal(ReplyOutcomes.NoReply, (string?)recorded.Payload["outcome"]);
-        Assert.Equal("ack_only", (string?)recorded.Payload["reason"]);
+        Assert.Equal(ReplyOutcomes.Empty, (string?)recorded.Payload["outcome"]);
         Assert.All(recorded.Payload.Select(p => p.Key), key => Assert.Contains(key, AllowedKeys));
         Assert.DoesNotContain("secret", recorded.Payload.ToJsonString(), StringComparison.Ordinal);
     }

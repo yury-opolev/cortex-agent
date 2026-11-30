@@ -77,7 +77,7 @@ Two-process system communicating over SignalR:
 | `MemoryConsolidationService` | Shared LLM-based dedup logic with `SemaphoreSlim` lock serializing all memory writes. |
 | `SchedulerService` | SQLite-backed one-shot and cron recurring tasks. 10s tick interval. |
 | `Outbox` | Durable outbound gateway: one `Outbox` row per send in `messages.db`, inline dispatch, policy (dedup/caps/breaker), Bridge delivery reports, `OutboxSweeper`. See `docs/event-log.md`. |
-| Reply rule | Directed owner messages end with exactly one `reply_outcome` (`no_reply`, one nudge, fallbacks); `ReplyRule`, `ReplyObligation`, `NoReplyTool`. |
+| Reply rule | Directed owner messages end with exactly one `reply_outcome` (`replied`, `empty`, `error_notice`, `reply_failed`, `cancelled`, `merged`); `ReplyRule`, `ReplyObligation`. |
 | `ModelProvider` | Shared model name provider (`IModelProvider`). Breaks circular DI between AgentRuntime and memory services. |
 
 ### Memory system flow

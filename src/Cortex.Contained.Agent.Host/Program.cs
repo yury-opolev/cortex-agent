@@ -663,7 +663,6 @@ builder.Services.AddSingleton<IAgentTool>(sp =>
 
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesReadTool(selfNotesStore));
 builder.Services.AddSingleton<IAgentTool>(new SelfNotesWriteTool(selfNotesStore));
-builder.Services.AddSingleton<IAgentTool>(new NoReplyTool());
 builder.Services.AddSingleton<IAgentTool>(sp => new Cortex.Contained.Agent.Host.Tools.BuiltIn.NotifyMuteTool(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMuteService>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyRefResolver>(),

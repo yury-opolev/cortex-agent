@@ -126,8 +126,7 @@ an old agent without the hub methods makes the capabilities push fail per tenant
 ### Reply rule
 
 A directed owner message (`AgentMessageSource.User`) carries a per-turn `ReplyObligation` (on `ToolExecutionContext.Reply`).
-`AgentRuntime` ends such a turn with exactly one recorded outcome: the reply, a deliberate `no_reply`, a single ephemeral
-nudge when the model ends empty, then a fallback text or notice; `ReplyOutcomeRecorder` appends the content-free
+`AgentRuntime` ends such a turn with exactly one recorded outcome: the reply, or `empty` when the model ends without text (nothing is sent); `ReplyOutcomeRecorder` appends the content-free
 `reply_outcome` event. Pure decisions live in `ReplyRule`. See [event-log.md](event-log.md#reply-rule).
 
 ### Proactivity governance
