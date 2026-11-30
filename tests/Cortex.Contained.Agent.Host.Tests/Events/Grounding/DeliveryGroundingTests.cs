@@ -106,6 +106,24 @@ public sealed class DeliveryGroundingTests
         }
     }
 
+    [Theory]
+    [InlineData(OutboundKind.Proactive)]
+    [InlineData(OutboundKind.Greeting)]
+    public void ScopeFor_ProactiveAndGreeting_IncludeTheSourceSubagent(OutboundKind kind)
+    {
+        var run = TaskRun with { SourceSubagentId = "t_9" };
+
+        var scope = DeliveryGrounding.ScopeFor(kind, run, this.options, GroundingTestKit.Now);
+
+        Assert.Equal("t_9", scope!.SubagentTaskId);
+    }
+
+    [Fact]
+    public void ScopeFor_ProactiveWithoutSourceSubagent_HasNoSubagentScope()
+    {
+        Assert.Null(DeliveryGrounding.ScopeFor(OutboundKind.Proactive, TaskRun, this.options, GroundingTestKit.Now)!.SubagentTaskId);
+    }
+
     [Fact]
     public void ScopeFor_Followup_IncludesTheSourceSubagent()
     {

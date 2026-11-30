@@ -70,8 +70,8 @@ public sealed partial class DeliveryGrounding
 
         return kind switch
         {
-            OutboundKind.Proactive or OutboundKind.Greeting when options.Proactive => new GroundingScope([run.RunId]),
-            OutboundKind.Followup when options.Proactive => new GroundingScope([run.RunId]) { SubagentTaskId = run.SourceSubagentId },
+            OutboundKind.Proactive or OutboundKind.Greeting or OutboundKind.Followup when options.Proactive =>
+                new GroundingScope([run.RunId]) { SubagentTaskId = run.SourceSubagentId },
             OutboundKind.Reply when options.Replies => new GroundingScope([run.RunId])
             {
                 ChannelId = run.ChannelId,
