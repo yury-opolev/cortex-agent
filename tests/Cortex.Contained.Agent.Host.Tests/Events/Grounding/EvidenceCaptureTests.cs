@@ -60,6 +60,43 @@ public sealed class EvidenceCaptureTests
         Assert.Equal(1, result.Ungrounded);
     }
     [Fact]
+    public void CaptureResult_MoreValuesThanTheCap_MarksTheRunIncomplete()
+    {
+        var numbers = string.Join(',', Enumerable.Range(1000, 600));
+        this.capture.CaptureResult(Run, "ev_1", "run_command", $$"""{"values":[{{numbers}}],"minutesAsleep":467}""");
+
+        Assert.True(this.cache.Snapshot(new GroundingScope(["run_c"])).Partial);
+    }
+
+    [Fact]
+    public void CaptureResult_BodyCutAtTheCharacterCap_MarksTheRunIncomplete()
+    {
+        this.options = new GroundingOptions { MaxEvidenceBytes = 50 };
+
+        this.capture.CaptureResult(Run, "ev_1", "run_command", new string('x', 40) + " 467 min " + new string('y', 100));
+
+        Assert.True(this.cache.Snapshot(new GroundingScope(["run_c"])).Partial);
+    }
+
+    [Fact]
+    public void CaptureResult_LongTextWithoutMatches_IsBoundedAndIncomplete()
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        this.capture.CaptureResult(Run, "ev_1", "run_command", new string('a', 600_000));
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.True(this.cache.Snapshot(new GroundingScope(["run_c"])).Partial);
+    }
+
+    [Fact]
+    public void CaptureResult_ShortCompleteBody_StaysComplete()
+    {
+        this.capture.CaptureResult(Run, "ev_1", "run_command", """{"minutesAsleep":467}""");
+
+        Assert.False(this.cache.Snapshot(new GroundingScope(["run_c"])).Partial);
+    }
+    [Fact]
     public void CaptureResult_Disabled_CapturesNothing()
     {
         this.options = new GroundingOptions { Enabled = false };

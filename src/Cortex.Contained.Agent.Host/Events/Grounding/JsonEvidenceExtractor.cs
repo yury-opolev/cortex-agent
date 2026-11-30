@@ -21,6 +21,9 @@ public static partial class JsonEvidenceExtractor
 
     private const int MaxDepth = 64;
 
+    /// <summary>Characters of a non-JSON body (or of one long string leaf) scanned at most.</summary>
+    private const int MaxScanChars = 100_000;
+
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = MaxDepth, AllowTrailingCommas = true };
 
     /// <summary>The evidence values of <paramref name="body"/>.</summary>
@@ -28,18 +31,62 @@ public static partial class JsonEvidenceExtractor
     /// <param name="context">Owner zone and instant.</param>
     /// <param name="maxValues">Values returned at most.</param>
     /// <param name="maxChars">Characters of <paramref name="body"/> read at most.</param>
-    public static IReadOnlyList<EvidenceValue> Extract(string body, ExtractionContext context, int maxValues, int maxChars)
+    public static IReadOnlyList<EvidenceValue> Extract(string body, ExtractionContext context, int maxValues, int maxChars) =>
+        ExtractWithStatus(body, context, maxValues, maxChars).Values;
+
+    /// <summary>
+    /// The evidence values of <paramref name="body"/> and whether the extraction lost any: <c>Truncated</c> when the
+    /// body was cut at <paramref name="maxChars"/>, a cap was hit or the text scan was cut; <c>TimedOut</c> when a
+    /// pattern hit its timeout. Either makes the run's evidence incomplete.
+    /// </summary>
+    public static ExtractionOutcome ExtractWithStatus(string body, ExtractionContext context, int maxValues, int maxChars)
     {
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(context);
-        var text = body.Length > maxChars ? body[..maxChars] : body;
+        var state = new State { Truncated = body.Length > maxChars };
+        var text = state.Truncated ? body[..maxChars] : body;
         var values = new List<EvidenceValue>();
-        if (!TryJson(text, context, maxValues, values))
+        if (!TryJson(text, context, maxValues, values, state))
         {
-            values.AddRange(ValueExtractor.Extract(text, context, maxValues, maxChars).Values.Select(EvidenceValue.From));
+            values.Clear();
+            ScanText(text, context, maxValues, values, state);
         }
 
-        return values.Count > maxValues ? values.GetRange(0, maxValues) : values;
+        if (values.Count > maxValues)
+        {
+            values.RemoveRange(maxValues, values.Count - maxValues);
+            state.Truncated = true;
+        }
+
+        return new ExtractionOutcome(values, state.Truncated, state.TimedOut);
+    }
+
+    // Text scan: bounded well below the body cap, in chunks that end at a line or word break.
+    private static void ScanText(string text, ExtractionContext context, int maxValues, List<EvidenceValue> values, State state)
+    {
+        var limit = Math.Min(text.Length, MaxScanChars);
+        state.Truncated |= text.Length > limit;
+        var position = 0;
+        while (position < limit && values.Count < maxValues)
+        {
+            var length = Math.Min(ValueExtractor.MaxTextChars, limit - position);
+            if (position + length < limit)
+            {
+                var cut = text.LastIndexOfAny(['\n', ' '], position + length - 1, length);
+                if (cut > position)
+                {
+                    length = cut - position + 1;
+                }
+            }
+
+            var result = ValueExtractor.Extract(text.Substring(position, length), context, maxValues - values.Count, length);
+            values.AddRange(result.Values.Select(EvidenceValue.From));
+            state.Truncated |= result.Truncated;
+            state.TimedOut |= result.TimedOut;
+            position += length;
+        }
+
+        state.Truncated |= position < limit;
     }
 
     /// <summary>The lower-case words of a JSON key: <c>minutesAsleep</c> → <c>minutes, asleep</c>.</summary>
@@ -113,7 +160,7 @@ public static partial class JsonEvidenceExtractor
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$", RegexOptions.CultureInvariant, 50)]
     private static partial Regex IsoTimestampRegex();
 
-    private static bool TryJson(string text, ExtractionContext context, int maxValues, List<EvidenceValue> values)
+    private static bool TryJson(string text, ExtractionContext context, int maxValues, List<EvidenceValue> values, State state)
     {
         var trimmed = text.AsSpan().TrimStart();
         if (trimmed.Length == 0 || trimmed[0] is not ('{' or '['))
@@ -124,7 +171,7 @@ public static partial class JsonEvidenceExtractor
         try
         {
             using var document = JsonDocument.Parse(text, DocumentOptions);
-            Walk(document.RootElement, key: null, context, maxValues, values);
+            Walk(document.RootElement, key: null, context, maxValues, values, state);
             return true;
         }
         catch (JsonException)
@@ -133,10 +180,11 @@ public static partial class JsonEvidenceExtractor
         }
     }
 
-    private static void Walk(JsonElement element, string? key, ExtractionContext context, int maxValues, List<EvidenceValue> values)
+    private static void Walk(JsonElement element, string? key, ExtractionContext context, int maxValues, List<EvidenceValue> values, State state)
     {
         if (values.Count >= maxValues)
         {
+            state.Truncated = true;
             return;
         }
 
@@ -145,14 +193,14 @@ public static partial class JsonEvidenceExtractor
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    Walk(property.Value, property.Name, context, maxValues, values);
+                    Walk(property.Value, property.Name, context, maxValues, values, state);
                 }
 
                 break;
             case JsonValueKind.Array:
                 foreach (var item in element.EnumerateArray())
                 {
-                    Walk(item, key, context, maxValues, values);
+                    Walk(item, key, context, maxValues, values, state);
                 }
 
                 break;
@@ -160,7 +208,7 @@ public static partial class JsonEvidenceExtractor
                 AddNumber(number, key, context, values);
                 break;
             case JsonValueKind.String:
-                AddString(element.GetString() ?? string.Empty, context, values);
+                AddString(element.GetString() ?? string.Empty, context, values, state);
                 break;
         }
     }
@@ -182,7 +230,7 @@ public static partial class JsonEvidenceExtractor
         values.Add(new EvidenceValue(GroundingValueKind.Number, number));
     }
 
-    private static void AddString(string value, ExtractionContext context, List<EvidenceValue> values)
+    private static void AddString(string value, ExtractionContext context, List<EvidenceValue> values, State state)
     {
         var text = value.Trim();
         if (text.Length == 0)
@@ -209,12 +257,16 @@ public static partial class JsonEvidenceExtractor
             values.Add(new EvidenceValue(GroundingValueKind.Name, 0, Text: text.ToLowerInvariant()));
         }
 
-        if (text.Length <= MaxStringLeafChars)
-        {
-            values.AddRange(ValueExtractor.Extract(text, context, ValueExtractor.DefaultMaxValues, MaxStringLeafChars).Values
-                .Where(v => v.Kind != GroundingValueKind.Name)
-                .Select(EvidenceValue.From));
-        }
+        var found = new List<EvidenceValue>();
+        ScanText(text, context, ValueExtractor.DefaultMaxValues, found, state);
+        values.AddRange(found.Where(v => v.Kind != GroundingValueKind.Name));
+    }
+
+    private sealed class State
+    {
+        public bool Truncated { get; set; }
+
+        public bool TimedOut { get; set; }
     }
 
     private static void AddInstant(DateTime local, List<EvidenceValue> values)

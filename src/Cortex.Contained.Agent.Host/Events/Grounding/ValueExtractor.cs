@@ -83,7 +83,7 @@ public static partial class ValueExtractor
         return false;
     }
 
-    [GeneratedRegex(@"(?s)```.*?```|`[^`\r\n]*`|(?<!\w)(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?<!\w)(?:ev|ob|op|nq|mr|rp|run)_[0-9A-Za-z]+|(?<!\w)msg:\d+|(?m:^[ \t]*\d+[.)][ \t])|(?<!\w)v?\d+\.\d+\.\d+(?:\.\d+)?(?!\w)(?<!(?<![\d.])\d{1,2}\.\d{1,2}\.\d{4})", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex(@"(?s)```.*?```|`[^`\r\n]*`|(?<!\w)(?:https?://|www\.)\S+|(?<![\w.+-])[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+|(?<!\w)(?:ev|ob|op|nq|mr|rp|run)_[0-9A-Za-z]+|(?<!\w)msg:\d+|(?m:^[ \t]*\d+[.)][ \t])|(?<!\w)v?\d+\.\d+\.\d+(?:\.\d+)?(?!\w)(?<!(?<![\d.])\d{1,2}\.\d{1,2}\.\d{4})", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex MaskRegex();
 
     [GeneratedRegex(@"(?<![\w-])(?<y>\d{4})-(?<mo>\d{2})-(?<d>\d{2})(?:[T ](?<h>\d{2}):(?<mi>\d{2})(?::\d{2}(?:\.\d+)?)?(?<z>Z|[+-]\d{2}:?\d{2})?)?(?![\w-])", RegexOptions.CultureInvariant, RegexTimeoutMs)]

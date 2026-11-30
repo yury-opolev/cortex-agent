@@ -36,3 +36,9 @@ public sealed record ExtractionContext(TimeZoneInfo Zone, DateTimeOffset Now)
 /// <param name="Truncated">The text or the value list was cut at its cap.</param>
 /// <param name="TimedOut">A pattern hit its match timeout; the values are incomplete.</param>
 public sealed record ExtractionResult(IReadOnlyList<ExtractedValue> Values, bool Truncated, bool TimedOut);
+
+/// <summary>Evidence values of one tool result and whether the extraction lost any.</summary>
+/// <param name="Values">The values found.</param>
+/// <param name="Truncated">The body or the value list was cut at a cap.</param>
+/// <param name="TimedOut">A pattern hit its match timeout.</param>
+public sealed record ExtractionOutcome(IReadOnlyList<EvidenceValue> Values, bool Truncated, bool TimedOut);

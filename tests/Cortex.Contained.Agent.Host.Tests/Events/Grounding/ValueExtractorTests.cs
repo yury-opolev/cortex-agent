@@ -211,4 +211,12 @@ public sealed class ValueExtractorTests
         Assert.True(result.Truncated);
         Assert.Equal(10, result.Values[0].Value);
     }
+
+    [Fact]
+    public void Extract_LongTextWithoutAtSign_DoesNotTimeOut()
+    {
+        var result = ValueExtractor.Extract(new string('a', ValueExtractor.MaxTextChars), GroundingTestKit.Context);
+
+        Assert.False(result.TimedOut);
+    }
 }

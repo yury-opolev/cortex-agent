@@ -62,8 +62,13 @@ public sealed partial class EvidenceCapture
         var context = new ExtractionContext(this.zone, this.time.GetUtcNow());
         try
         {
-            var values = JsonEvidenceExtractor.Extract(body, context, opts.MaxValuesPerResult, opts.MaxEvidenceBytes);
-            this.cache.AddResult(run, evidenceId, values, failed: false);
+            var outcome = JsonEvidenceExtractor.ExtractWithStatus(body, context, opts.MaxValuesPerResult, opts.MaxEvidenceBytes);
+            if (outcome.TimedOut)
+            {
+                this.metrics?.ExtractFailure("timeout");
+            }
+
+            this.cache.AddResult(run, evidenceId, outcome.Values, failed: outcome.Truncated || outcome.TimedOut);
         }
         catch (Exception ex) when (ex is RegexMatchTimeoutException or InvalidOperationException or ArgumentException or FormatException or OverflowException)
         {

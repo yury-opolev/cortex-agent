@@ -72,6 +72,25 @@ public sealed class EvidenceValueCacheTests
     }
 
     [Fact]
+    public void AddResult_PerRunTrim_MarksTheRunIncomplete()
+    {
+        this.options = new GroundingOptions { MaxValuesPerRun = 3 };
+        var cache = this.Cache();
+        cache.AddResult(Run("run_a"), "ev_1", Minutes(1, 2), failed: false);
+        cache.AddResult(Run("run_a"), "ev_2", Minutes(3, 4), failed: false);
+
+        Assert.True(cache.Snapshot(new GroundingScope(["run_a"])).Partial);
+    }
+
+    [Fact]
+    public void AddResult_WithinRunCap_StaysComplete()
+    {
+        var cache = this.Cache();
+        cache.AddResult(Run("run_a"), "ev_1", Minutes(1, 2), failed: false);
+
+        Assert.False(cache.Snapshot(new GroundingScope(["run_a"])).Partial);
+    }
+    [Fact]
     public void AddResult_OverRunCap_DropsOldestResults()
     {
         this.options = new GroundingOptions { MaxValuesPerRun = 3 };

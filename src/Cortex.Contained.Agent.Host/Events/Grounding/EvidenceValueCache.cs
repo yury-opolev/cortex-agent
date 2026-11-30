@@ -68,6 +68,9 @@ public sealed class EvidenceValueCache : IEvidenceValueCache
         {
             var entry = this.EntryFor(run, opts);
             var kept = values.Count > opts.MaxValuesPerRun ? values.Take(opts.MaxValuesPerRun).ToList() : values;
+
+            // Values dropped by a cap are lost evidence: unmatched values of this run become unchecked.
+            entry.Failed |= kept.Count < values.Count;
             entry.Items.Add((++this.sequence, new EvidenceItem(evidenceId, kept)));
             entry.ValueCount += kept.Count;
             entry.Failed |= failed;
@@ -75,6 +78,7 @@ public sealed class EvidenceValueCache : IEvidenceValueCache
             {
                 entry.ValueCount -= entry.Items[0].Item.Values.Count;
                 entry.Items.RemoveAt(0);
+                entry.Failed = true;
             }
         }
     }
