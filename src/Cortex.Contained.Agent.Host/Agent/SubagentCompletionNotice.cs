@@ -35,7 +35,11 @@ internal static class SubagentCompletionNotice
                 bodyLabel: "Result",
                 body: body,
                 guidance:
-                    "Review the result and respond to the user. "
+                    "Tell the user only what matters to them: the result they asked for, or anything "
+                    + "that needs their attention or decision. Do not announce that the task finished, "
+                    + "and do not describe internal steps. If the result needs no message (for example "
+                    + "an intermediate step you will use yourself, or something the user already has), "
+                    + "end your turn without any text: nothing is sent. "
                     + "If there is a follow-up task to do, use sub_agent_start. "
                     + $"Use sub_agent_read('{task.TaskId}') if you need more details."),
 
