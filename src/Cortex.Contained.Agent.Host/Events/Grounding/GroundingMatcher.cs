@@ -113,7 +113,7 @@ public static class GroundingMatcher
                 var factors = UnitTable.CommonFactors(value.Kind, value.Unit);
                 for (var i = 0; i < factors.Count; i++)
                 {
-                    if (Math.Abs((candidate.Value * factors[i]) - value.Value) <= tolerance)
+                    if (UnitlessMatches(candidate.Value, factors[i], value.Value))
                     {
                         return true;
                     }
@@ -141,6 +141,21 @@ public static class GroundingMatcher
 
         var half = value.Precision / 2;
         return (value.Hedged ? Math.Max(half, Math.Abs(value.Value) * 0.05) : half) + Epsilon;
+    }
+
+    /// <summary>
+    /// A unit-less number backs a message value only when it expresses it exactly: <c>number × factor</c> equals the
+    /// value within half of the number's own last digit (not the message's rounding window).
+    /// </summary>
+    private static bool UnitlessMatches(double number, double factor, double target) =>
+        Math.Abs((number * factor) - target) <= (HalfLastDigit(number) * factor) + Epsilon;
+
+    /// <summary>Half of the last shown digit of <paramref name="number"/>: 0.5 for an integer, 0.05 for one decimal.</summary>
+    private static double HalfLastDigit(double number)
+    {
+        var text = number.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        return text.Contains('E', StringComparison.Ordinal) || dot < 0 ? 0.5 : 0.5 * Math.Pow(10, -(text.Length - dot - 1));
     }
 
     private static (GroundingStatus Status, string? EvidenceId) Label(ExtractedValue value, IReadOnlyList<EvidenceValue> owner, EvidenceIndex index, bool partial)
@@ -242,7 +257,7 @@ public static class GroundingMatcher
                     var factors = UnitTable.CommonFactors(value.Kind, value.Unit);
                     for (var i = 0; i < factors.Count; i++)
                     {
-                        found = Newest(found, this.Range(GroundingValueKind.Number, Math.Max(MinUnitlessMatch, lo / factors[i]), hi / factors[i], null, true));
+                        found = Newest(found, this.UnitlessRange(value.Value, factors[i]));
                     }
 
                     return found;
@@ -276,6 +291,42 @@ public static class GroundingMatcher
             for (var i = left; i < entries.Length && entries[i].Value <= hi; i++)
             {
                 if ((anyUnit || string.Equals(entries[i].Unit, unit, StringComparison.Ordinal)) && (best < 0 || entries[i].Item < best))
+                {
+                    best = entries[i].Item;
+                }
+            }
+
+            return best;
+        }
+
+        // The newest unit-less number that expresses target exactly at the given factor (see UnitlessMatches).
+        private int UnitlessRange(double target, double factor)
+        {
+            if (!this.buckets.TryGetValue(GroundingValueKind.Number, out var entries))
+            {
+                return -1;
+            }
+
+            var center = target / factor;
+            double lo = center - 0.5 - Epsilon, hi = center + 0.5 + Epsilon;
+            int left = 0, right = entries.Length;
+            while (left < right)
+            {
+                var mid = (left + right) / 2;
+                if (entries[mid].Value < lo)
+                {
+                    left = mid + 1;
+                }
+                else
+                {
+                    right = mid;
+                }
+            }
+
+            var best = -1;
+            for (var i = left; i < entries.Length && entries[i].Value <= hi; i++)
+            {
+                if (entries[i].Value >= MinUnitlessMatch && (best < 0 || entries[i].Item < best) && UnitlessMatches(entries[i].Value, factor, target))
                 {
                     best = entries[i].Item;
                 }

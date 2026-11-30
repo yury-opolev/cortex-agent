@@ -33,6 +33,19 @@ public sealed class GroundingMatcherTests
         Assert.Equal(expected, Assert.Single(result.Spans).Status);
     }
 
+    [Theory]
+    [InlineData("2 hours", """{"value":120}""", GroundingStatus.Grounded)]
+    [InlineData("2 hours", """{"value":97}""", GroundingStatus.Ungrounded)]
+    [InlineData("467 min", "28020", GroundingStatus.Grounded)]
+    [InlineData("3 km", """{"value":3000}""", GroundingStatus.Grounded)]
+    [InlineData("3 km", """{"value":2500}""", GroundingStatus.Ungrounded)]
+    public void Match_UnitlessEvidence_MustExpressTheValueExactly(string text, string evidence, GroundingStatus expected)
+    {
+        var result = GroundingTestKit.Check(text, evidence: [("ev_1", evidence)]);
+
+        Assert.Equal(expected, Assert.Single(result.Spans).Status);
+    }
+
     [Fact]
     public void Match_YesterdayResolvedAtSendTime_MatchesYesterdaysDate()
     {
