@@ -38,7 +38,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
 4. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
    `delivery_attempted` events whose grounding found values not in their run's data — counts and author only)
    plus the owner's directed turns, chunked; the reviewer extracts short lessons with refs (`msg:<id>`, `ev_…`), stored
-   encrypted in `RuleLessons`.
+   encrypted in `RuleLessons`. Coding-agent injections are stored as `user` rows of category `External` (visible to the agent
+   and in the chat UI, never the owner's words): the transcript labels them `external`, they count as non-owner content, and
+   a `msg:` ref to one resolves to an external origin.
 5. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
    (`add` after an existing heading, `replace`/`remove` a numbered line with its exact old text). Code validates every
    op (precondition, single line ≤ 300 chars, no near-duplicate, size cap, not previously rejected), classifies risk
