@@ -15,16 +15,17 @@ public sealed class ReplyRuleTests
         var failed = Directed();
         failed.MarkReplied(new OutboxResult("ob_2", OutboxState.Failed, 2));
 
-        Assert.Equal(ReplyOutcomes.Replied, ReplyRule.Decide(replied, ReplyTurnEnd.Completed));
-        Assert.Equal(ReplyOutcomes.ReplyFailed, ReplyRule.Decide(failed, ReplyTurnEnd.Cancelled));
+        Assert.Equal(ReplyOutcomes.Replied, ReplyRule.Decide(replied, ReplyTurnEnd.Completed, false));
+        Assert.Equal(ReplyOutcomes.ReplyFailed, ReplyRule.Decide(failed, ReplyTurnEnd.Cancelled, false));
     }
 
     [Fact]
     public void Decide_WithoutReply_ReportsHowTheTurnEnded()
     {
-        Assert.Equal(ReplyOutcomes.Cancelled, ReplyRule.Decide(Directed(), ReplyTurnEnd.Cancelled));
-        Assert.Equal(ReplyOutcomes.ErrorNotice, ReplyRule.Decide(Directed(), ReplyTurnEnd.Errored));
-        Assert.Equal(ReplyOutcomes.Empty, ReplyRule.Decide(Directed(), ReplyTurnEnd.Completed));
+        Assert.Equal(ReplyOutcomes.Cancelled, ReplyRule.Decide(Directed(), ReplyTurnEnd.Cancelled, false));
+        Assert.Equal(ReplyOutcomes.ErrorNotice, ReplyRule.Decide(Directed(), ReplyTurnEnd.Errored, true));
+        Assert.Equal(ReplyOutcomes.Empty, ReplyRule.Decide(Directed(), ReplyTurnEnd.Completed, false));
+        Assert.Equal(ReplyOutcomes.SegmentOnly, ReplyRule.Decide(Directed(), ReplyTurnEnd.Completed, true));
     }
 
     [Fact]

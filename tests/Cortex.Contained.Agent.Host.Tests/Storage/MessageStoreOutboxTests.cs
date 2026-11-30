@@ -129,7 +129,7 @@ public sealed class MessageStoreOutboxTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task CountProactiveOutboxAsync_FiltersByRunAndChannel_ExcludesSuppressedAndReplies()
+    public async Task CountProactiveOutboxAsync_FiltersByRun_ExcludesSuppressedAndReplies()
     {
         await this.store.InsertOutboxAsync(Row("1", OutboundKind.Proactive, "discord-dm", OutboxState.Delivered, T0, runId: "run_a"), null, CancellationToken.None);
         await this.store.InsertOutboxAsync(Row("2", OutboundKind.Greeting, "voice-default", OutboxState.Sent, T0, runId: "run_a"), null, CancellationToken.None);
@@ -138,7 +138,6 @@ public sealed class MessageStoreOutboxTests : IAsyncDisposable
 
         var since = T0.AddHours(-1);
         Assert.Equal(2, await this.store.CountProactiveOutboxAsync(new OutboxCountScope(RunId: "run_a"), since, CancellationToken.None));
-        Assert.Equal(1, await this.store.CountProactiveOutboxAsync(new OutboxCountScope(ChannelId: "discord-dm"), since, CancellationToken.None));
         Assert.Equal(2, await this.store.CountProactiveOutboxAsync(new OutboxCountScope(), since, CancellationToken.None));
     }
 

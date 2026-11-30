@@ -20,7 +20,7 @@ internal sealed class SendMessageTool : IAgentTool
     private const int MaxAttachments = 4;
 
     private const string GovernanceNote =
-        " Proactive messages are governed: outside the owner's active hours or over the notification budget they are queued for one digest (the result says so; never resend)."
+        " Proactive messages are governed: outside the owner's active hours they are queued for one digest (the result says so; do not resend). Over the per-minute burst limit or the daily limit the send is rejected with an error: combine messages or retry later."
         + " Set urgent only when the owner asked to be told at that time, or it is time-critical or about safety.";
 
     private readonly ActiveChannelStore activeChannelStore;
@@ -103,7 +103,7 @@ internal sealed class SendMessageTool : IAgentTool
                                           },
                                           "urgent": {
                                             "type": "boolean",
-                                            "description": "Only when the owner asked to be told at this time, or it is time-critical or about safety: bypasses quiet hours and the budget (limited per day). Requires urgentReason."
+                                            "description": "Only when the owner asked to be told at this time, or it is time-critical or about safety: bypasses quiet hours (limited per day). Requires urgentReason."
                                           },
                                           "urgentReason": {
                                             "type": "string",

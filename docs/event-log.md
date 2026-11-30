@@ -252,16 +252,17 @@ turns still send it.
 1. A reply row exists → `replied`, or `reply_failed` when the inline result is `failed` (an `ambiguous` row is still
    `replied` with `delivery: ambiguous`; a later failure report shows only in `delivery_acknowledged`).
 2. Cancelled before any reply → `cancelled`. LLM error or doom loop → `error_notice`.
-3. Otherwise (empty text, tool-only ending, empty completion, exhausted round budget) → `empty`: nothing is sent, one
-   Information log line (conversation and correlation ids) is written.
+3. Otherwise (empty text, tool-only ending, empty completion, exhausted round budget) nothing is sent and one
+   Information log line (conversation and correlation ids) is written; the outcome is `segment_only` when a pre-tool
+   segment reached the owner, else `empty`.
 
 **`reply_outcome` payload** (content-free): `outcome`, `rounds`, optionally `outboxId`, `delivery`
 (`pending|sent|delivered|ambiguous|failed`), `into`. Older events may also carry `nudged` and `reason`, and the
-retired outcomes `no_reply`, `segment_only`, `fallback_text`, `fallback_notice`. `CausationId` is the directed
+retired outcomes `no_reply`, `fallback_text`, `fallback_notice`. `CausationId` is the directed
 `user_message` event; the idempotency key `reply_outcome:{correlationId}` makes it one event per directed message. A
 directed message merged into another turn gets `reply_outcome{outcome: merged, into: <corr>}`.
 
-Reply drop rate = (`empty` + `reply_failed`) / directed turns, computed from `reply_outcome` events; the meter counts
+Reply drop rate = (`empty` + `reply_failed`; `segment_only` is not a drop) / directed turns, computed from `reply_outcome` events; the meter counts
 outcomes (`reply.outcome`, `ReplyOutcomeRecorder`).
 
 `Agent:ReplyRule` settings (`agent.replyRule` in YAML): `enabled` true. With the rule disabled no outcome is recorded.

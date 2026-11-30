@@ -826,7 +826,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             this.LogGenerationCancelled(session.ConversationId);
             await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
-                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled), sent: null).ConfigureAwait(false);
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled, segmentDelivered: false), sent: null).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
@@ -860,7 +860,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             }
 
             await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
-                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Errored), sent: null).ConfigureAwait(false);
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Errored, segmentDelivered: false), sent: null).ConfigureAwait(false);
         }
         finally
         {
@@ -1077,7 +1077,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
             if (responseText.Length == 0 && reply.Required)
             {
-                // Nothing to send; the turn-end decision below settles what the owner gets.
+                // Nothing to send; the turn-end decision below records the outcome. The turn did process any consumed completions.
+                this.ConfirmSubagentNotificationsDelivered(consumedSubagentTaskIds);
                 break;
             }
 
@@ -1189,7 +1190,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string correlationId,
         ReplyTurnEnd turnEnd)
     {
-        var outcome = ReplyRule.Decide(reply, turnEnd);
+        var outcome = ReplyRule.Decide(reply, turnEnd, delivery.LastSegment is { ReachedOrUnconfirmed: true });
         if (outcome == ReplyOutcomes.Empty)
         {
             this.LogReplyEmpty(session.ConversationId, correlationId);

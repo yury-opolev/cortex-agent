@@ -8,8 +8,11 @@ public static class ReplyOutcomes
     /// <summary>The final text was sent.</summary>
     public const string Replied = "replied";
 
-    /// <summary>The turn ended without text; nothing was sent.</summary>
+    /// <summary>The turn ended without final text; nothing was sent.</summary>
     public const string Empty = "empty";
+
+    /// <summary>The turn ended without final text, but a pre-tool segment reached the owner.</summary>
+    public const string SegmentOnly = "segment_only";
 
     /// <summary>An LLM error or doom-loop notice ended the turn.</summary>
     public const string ErrorNotice = "error_notice";
@@ -43,7 +46,8 @@ public static class ReplyRule
     /// <summary>The <see cref="ReplyOutcomes"/> value of a turn.</summary>
     /// <param name="obligation">The turn's obligation.</param>
     /// <param name="end">How generation ended.</param>
-    public static string Decide(ReplyObligation obligation, ReplyTurnEnd end)
+    /// <param name="segmentDelivered">A pre-tool segment reached (or may have reached) the owner.</param>
+    public static string Decide(ReplyObligation obligation, ReplyTurnEnd end, bool segmentDelivered)
     {
         ArgumentNullException.ThrowIfNull(obligation);
         if (obligation.Reply is { } reply)
@@ -55,7 +59,7 @@ public static class ReplyRule
         {
             ReplyTurnEnd.Cancelled => ReplyOutcomes.Cancelled,
             ReplyTurnEnd.Errored => ReplyOutcomes.ErrorNotice,
-            _ => ReplyOutcomes.Empty,
+            _ => segmentDelivered ? ReplyOutcomes.SegmentOnly : ReplyOutcomes.Empty,
         };
     }
 }

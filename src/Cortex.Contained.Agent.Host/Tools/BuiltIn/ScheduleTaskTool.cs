@@ -94,7 +94,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
                     },
                     "urgent": {
                       "type": "boolean",
-                      "description": "True only when the owner asked to be told at exactly this time: the task's messages then bypass quiet hours and the notification budget."
+                      "description": "True only when the owner asked to be told at exactly this time: the task's messages then bypass quiet hours."
                     },
                     "task_id": {
                       "type": "string",

@@ -98,4 +98,4 @@ public sealed record OutboxInsertResult(OutboxRow Row, bool Created);
 /// <summary>Filter for policy counts; null members do not filter.</summary>
 /// <param name="RunId">Only rows of this run.</param>
 /// <param name="ChannelId">Only rows to this channel.</param>
-public sealed record OutboxCountScope(string? RunId = null, string? ChannelId = null);
+public sealed record OutboxCountScope(string? RunId = null);

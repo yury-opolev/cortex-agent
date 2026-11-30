@@ -331,6 +331,76 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
 
         Assert.Equal(3, this.requests.Count);
         Assert.Empty(this.Completes());
+        var history = this.runtime.GetOrCreateSessionForTest(Conversation).GetHistory();
+        var answered = history.Where(m => m.Role == "tool").GroupBy(m => m.ToolCallId).ToDictionary(g => g.Key!, g => g.Count());
+        foreach (var call in history.Where(m => m.Role == "assistant").SelectMany(m => m.ToolCalls ?? []).GroupBy(c => c.Id))
+        {
+            Assert.Equal(call.Count(), answered.GetValueOrDefault(call.Key));
+        }
+    }
+
+    private void CreateFinishedSubagent(string taskId)
+    {
+        this.subagents.Create(new SubagentTask
+        {
+            TaskId = taskId,
+            ParentConversation = Conversation,
+            ParentChannel = Conversation,
+            Description = "worker",
+            Prompt = "do it",
+            State = SubagentTaskState.Running,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        this.subagents.TrySetTerminalResult(taskId, new SubagentExecutionResult(SubagentTaskState.Completed, "done"));
+    }
+
+    private Task EnqueueCompletionAsync(string taskId) => this.queue.EnqueueAsync(new AgentMessage
+    {
+        ConversationId = Conversation,
+        ChannelId = Conversation,
+        Text = "worker finished",
+        Source = AgentMessageSource.SubagentCompletion,
+        CorrelationId = taskId,
+        SubagentTaskId = taskId,
+    }, CancellationToken.None).AsTask();
+
+    [Fact]
+    public async Task DoomLoop_InFollowupTurn_ConfirmsTheCompletionSoItIsNotRedelivered()
+    {
+        this.CreateFinishedSubagent("sa-3");
+        this.Script(() => Call(null, "work", "{}"), () => Call(null, "work", "{}"), () => Call(null, "work", "{}"));
+
+        await this.EnqueueCompletionAsync("sa-3");
+        await this.WaitForRequestsAsync(3);
+
+        Assert.Empty(this.Completes());
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-3")!.NotificationState);
+    }
+
+    [Fact]
+    public async Task EmptyFinalText_DirectedTurnThatConsumedACompletion_ConfirmsItSoItIsNotRedelivered()
+    {
+        this.CreateFinishedSubagent("sa-4");
+        this.Script(() => Call(null, "gate", "{}"), Empty);
+
+        await this.SendAsync("t10");
+        await this.gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await this.EnqueueCompletionAsync("sa-4");
+        await this.WaitForPendingAsync();
+        this.gateRelease.TrySetResult();
+
+        Assert.Equal(ReplyOutcomes.Empty, Outcome(await this.OutcomeAsync("t10")));
+        Assert.Equal(SubagentNotificationState.Delivered, this.subagents.GetById("sa-4")!.NotificationState);
+    }
+
+    [Fact]
+    public async Task SegmentThenEmptyFinalText_DirectedTurn_RecordsSegmentOnly()
+    {
+        this.Script(() => Call("Let me check…", "work", "{}"), Empty);
+
+        await this.SendAsync("t11");
+
+        Assert.Equal(ReplyOutcomes.SegmentOnly, Outcome(await this.OutcomeAsync("t11")));
     }
 
     [Fact]
