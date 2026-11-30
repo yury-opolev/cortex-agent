@@ -93,8 +93,37 @@ public static class MemorySources
             }
         }
 
-        return merged.Count > MaxSources ? merged.GetRange(merged.Count - MaxSources, MaxSources) : merged;
+        return merged.Count > MaxSources ? Cap(merged) : merged;
     }
+
+    // Owner-edit markers rank first when choosing what survives: they guard a memory against automatic deletion
+    // (mirrors the memory store's pinned prefixes), so newer references never push them out.
+    private static List<string> Cap(List<string> merged)
+    {
+        var pinned = merged.Count(IsOwnerEdit);
+        var budget = Math.Max(MaxSources - pinned, 0);
+        var skip = merged.Count - pinned - budget;
+        var result = new List<string>(MaxSources);
+        foreach (var reference in merged)
+        {
+            if (IsOwnerEdit(reference))
+            {
+                result.Add(reference);
+            }
+            else if (skip > 0)
+            {
+                skip--;
+            }
+            else
+            {
+                result.Add(reference);
+            }
+        }
+
+        return result.Count > MaxSources ? result.GetRange(result.Count - MaxSources, MaxSources) : result;
+    }
+
+    private static bool IsOwnerEdit(string reference) => reference.StartsWith(OwnerEditPrefix, StringComparison.Ordinal);
 
     /// <summary>Classifies <paramref name="reference"/>.</summary>
     public static MemorySourceRef Parse(string reference)

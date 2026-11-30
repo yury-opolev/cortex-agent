@@ -33,6 +33,20 @@ public sealed class MemorySourcesTests
     }
 
     [Fact]
+    public void Merge_OwnerEditMarker_IsNeverDroppedByTheCap()
+    {
+        var existing = Enumerable.Range(0, 20).Select(i => i == 0 ? "owner-edit:2026-11-01" : $"msg:{i}").ToList();
+
+        var merged = MemorySources.Merge(existing, ["msg:100", "msg:101"]);
+
+        Assert.Equal(MemorySources.MaxSources, merged.Count);
+        Assert.Equal("owner-edit:2026-11-01", merged[0]);
+        Assert.Equal("msg:101", merged[^1]);
+        Assert.DoesNotContain("msg:1", merged);
+        Assert.DoesNotContain("msg:2", merged);
+    }
+
+    [Fact]
     public void Merge_NullsAndBlanks_Ignored()
     {
         Assert.Equal(["msg:1"], MemorySources.Merge(null, ["", "msg:1", " "]));

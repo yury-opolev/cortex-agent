@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Consolidation;
+using Cortex.Contained.Agent.Host.Memory;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
@@ -45,6 +46,17 @@ public sealed class HygieneGuardsTests
     {
         var result = Apply([new("old", true, HygieneReasons.Contradicted, "new")], [Memory("old", "a", 20, "owner-edit:2026-11-20"), Memory("new", "b", 29)]);
 
+        Assert.Equal(HygieneGuardNames.OwnerEdit, Assert.Single(result.Blocked).Guard);
+    }
+
+    [Fact]
+    public void OwnerEditedVictim_StillGuarded_AfterManyLaterSourcesWereMerged()
+    {
+        var sources = MemorySources.Merge(["owner-edit:2026-11-01"], Enumerable.Range(1, 25).Select(i => $"msg:{i}"));
+
+        var result = Apply([new("old", true, HygieneReasons.Contradicted, "new")], [Memory("old", "a", 20, [.. sources]), Memory("new", "b", 29)]);
+
+        Assert.Equal(MemorySources.MaxSources, sources.Count);
         Assert.Equal(HygieneGuardNames.OwnerEdit, Assert.Single(result.Blocked).Guard);
     }
 
