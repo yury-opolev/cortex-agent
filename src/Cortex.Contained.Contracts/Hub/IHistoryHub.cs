@@ -44,10 +44,14 @@ public interface IHistoryHub
     Task<EventBackfillResultDto> BackfillHistoryEvents();
 
     /// <summary>
-    /// Run the one-time memory source backfill: each memory without sources gets the history message it most
-    /// likely came from, as an inferred source. Idempotent; logs counts only.
+    /// Start the memory source backfill as a background job on the agent: each memory without sources gets the
+    /// history message it most likely came from, as an inferred source. Returns at once with the job's status;
+    /// a job already running is not an error (its status is returned). Idempotent; logs counts only.
     /// </summary>
-    Task<MemorySourceBackfillResultDto> BackfillMemorySources();
+    Task<MemorySourceBackfillStatusDto> StartMemorySourceBackfill();
+
+    /// <summary>State and live progress of the memory source backfill job (poll while running).</summary>
+    Task<MemorySourceBackfillStatusDto> GetMemorySourceBackfillStatus();
 
     /// <summary>
     /// Where message <paramref name="messageId"/> sits in channel <paramref name="channelId"/>'s History view: the

@@ -47,6 +47,10 @@ setting off and on again.
 Shows the history index build, the embedding progress, the reranker's health, the last event backfill
 (with a button to run it) and how many memories wait for review. It refreshes every 5 seconds.
 
+### Memory sources
+
+**Find memory sources** looks, for every memory that has no source, for the history message it most likely came from and stores it as an *inferred* source. It runs in the background on the agent, so it keeps going if you leave the page or close the browser; the page shows "Checked X of Y" with a progress bar while it runs and a summary afterwards. It is safe to run again: only memories still without a source are retried.
+
 ## Delete history
 
 Choose a channel (or all), and everything, everything older than a date, or a date range. Before you

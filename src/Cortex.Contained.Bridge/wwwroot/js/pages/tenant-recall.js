@@ -30,8 +30,9 @@ function tenantRecallPage() {
         connected: true,
         statusTimer: null,
         backfillRunning: false,
-        sourceBackfillRunning: false,
-        sourceBackfillResult: "",
+        sourceBackfill: null,
+        sourceBackfillTimer: null,
+        sourceBackfillPollFailures: 0,
 
         // ── Off-machine evaluation copies to delete (D3) ─────────
         offsite: { password: "", busy: "" },
@@ -58,13 +59,14 @@ function tenantRecallPage() {
         showBulkDeleteModal: false,
 
         async init() {
-            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine()]);
+            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill()]);
             this.statusTimer = setInterval(() => this.loadStatus(), 5000);
             await this.refreshPreview();
         },
 
         destroy() {
             if (this.statusTimer) clearInterval(this.statusTimer);
+            this.stopSourceBackfillPolling();
         },
 
         // ── Settings ─────────────────────────────────────────────
@@ -228,17 +230,67 @@ function tenantRecallPage() {
             await this.loadStatus();
         },
 
-        async runSourceBackfill() {
-            if (!(await Alpine.store("confirm").ask({ title: "Memory sources", message: "Search the history for the likely source of every memory that has none? This can take a few minutes; matches are stored as inferred sources.", confirmText: "Find sources" }))) return;
-            this.sourceBackfillRunning = true;
-            try {
-                const r = await api.post(`/api/tenants/${encodeURIComponent(this.tenantId)}/memories/source-backfill`);
-                this.sourceBackfillResult = `Last run: ${r.matched} of ${r.scanned} memories without sources got an inferred source (${r.elapsedMs} ms).`;
-                Alpine.store("toast").success(this.sourceBackfillResult);
-            } catch (e) {
-                Alpine.store("toast").error("Memory source backfill failed: " + e.message);
+        sourceBackfillBase() {
+            return `/api/tenants/${encodeURIComponent(this.tenantId)}/memories/source-backfill`;
+        },
+
+        get sourceBackfillRunning() {
+            return this.sourceBackfill?.state === "running";
+        },
+
+        get sourceBackfillPercent() {
+            const s = this.sourceBackfill;
+            return s && s.total > 0 ? Math.min(100, Math.round((s.checked / s.total) * 100)) : 0;
+        },
+
+        get sourceBackfillText() {
+            const s = this.sourceBackfill;
+            if (s?.state === "running") return `Checked ${s.checked} of ${s.total} · ${s.matched} matched`;
+            if (s?.state === "completed") {
+                const when = s.finishedAt ? new Date(s.finishedAt).toLocaleString() : "";
+                return `Last run ${when}: ${s.matched} of ${s.total} memories without sources got an inferred source (${Math.round(s.elapsedMs / 1000)} s)`;
             }
-            this.sourceBackfillRunning = false;
+            if (s?.state === "failed") return `Last run failed: ${s.error === "cancelled" ? "the agent was shut down" : (s.error || "unknown error")}`;
+            return "Find the likely source message of memories stored before sources were recorded (one-time; marked as inferred).";
+        },
+
+        stopSourceBackfillPolling() {
+            if (this.sourceBackfillTimer) clearInterval(this.sourceBackfillTimer);
+            this.sourceBackfillTimer = null;
+        },
+
+        applySourceBackfill(status) {
+            const wasRunning = this.sourceBackfillRunning;
+            this.sourceBackfill = status;
+            if (status.state === "running") {
+                if (!this.sourceBackfillTimer) this.sourceBackfillTimer = setInterval(() => this.pollSourceBackfill(), 2000);
+                return;
+            }
+            this.stopSourceBackfillPolling();
+            if (wasRunning) {
+                if (status.state === "completed") Alpine.store("toast").success(this.sourceBackfillText);
+                else Alpine.store("toast").error("Memory source backfill failed: " + (status.error || "unknown error"));
+            }
+        },
+
+        async pollSourceBackfill() {
+            try {
+                this.applySourceBackfill(await api.get(this.sourceBackfillBase()));
+                this.sourceBackfillPollFailures = 0;
+            } catch {
+                // Transient (agent restarting): the next tick retries; give up after ~30 s so a gone agent
+                // or tenant does not keep a 2 s loop alive.
+                if (++this.sourceBackfillPollFailures >= 15) this.stopSourceBackfillPolling();
+            }
+        },
+
+        async runSourceBackfill() {
+            if (!(await Alpine.store("confirm").ask({ title: "Memory sources", message: "Search the history for the likely source of every memory that has none? This can take a few minutes and keeps running if you leave this page; matches are stored as inferred sources.", confirmText: "Find sources" }))) return;
+            try {
+                this.applySourceBackfill(await api.post(this.sourceBackfillBase()));
+            } catch (e) {
+                Alpine.store("toast").error("Memory source backfill failed to start: " + e.message);
+            }
         },
 
         // ── Delete history ───────────────────────────────────────

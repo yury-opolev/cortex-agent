@@ -66,6 +66,11 @@ filters them, nothing more.
    memory with empty sources, a hybrid history search (with the reranker when on) for its title + content, limited to
    messages before the memory's `CreatedAt` (+24 h); the top hit above a score threshold is stored as
    `inferred:msg:<rowId>`. Idempotent; content-free log line (counts only).
+   *Amendment:* it runs as a background job owned by `MemorySourceBackfillService` (`StartMemorySourceBackfill` /
+   `GetMemorySourceBackfillStatus`, `POST`/`GET /api/tenants/{id}/memories/source-backfill`), because on a large
+   store a synchronous hub call timed out and closing the page cancelled it. State is idle/running/completed/failed
+   with live total/checked/matched; agent shutdown ends it as failed with error `cancelled`; the Recall page polls
+   every 2 s while running.
 
 ## Using it
 

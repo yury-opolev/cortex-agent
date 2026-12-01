@@ -39,7 +39,8 @@
 | PUT | `/api/tenants/{tenantId}/history/recall-tools` | Yes | Body `{ enabled }`: show/hide `history_search` / recall-mode `history_read` at runtime (no effect unless `History:Enabled`) |
 | POST | `/api/tenants/{tenantId}/history/event-backfill` | Yes | Run the explicit event backfill (maintenance window). Returns `{ scanned, inserted, elapsedMs }`. Driven by `scripts/Invoke-HistoryBackfill.ps1` and the Recall page |
 | GET | `/api/tenants/{tenantId}/history/{channelId}/locate/{messageId}` | Yes | `{ newer }`: visible messages after that message in the channel's History view (to open the page holding it, e.g. a memory's source); `404` when it is not a visible message of that channel |
-| POST | `/api/tenants/{tenantId}/memories/source-backfill` | Yes | One-time memory source backfill: memories without sources get the history message they most likely came from as `inferred:msg:<id>`. Idempotent. Returns `{ scanned, matched, elapsedMs }`. Driven by the Recall page |
+| POST | `/api/tenants/{tenantId}/memories/source-backfill` | Yes | Starts the memory source backfill as a background job on the agent (memories without sources get the history message they most likely came from as `inferred:msg:<id>`; idempotent) and returns `202` with the status; a job already running is not an error (its status is returned). Driven by the Recall page |
+| GET | `/api/tenants/{tenantId}/memories/source-backfill` | Yes | Status of that job: `{ state: idle\|running\|completed\|failed, total, checked, matched, startedAt, finishedAt, elapsedMs, error }`. Polled every 2 s by the Recall page while running. `404` tenant missing, `503` agent unreachable |
 | GET | `/api/tenants/{tenantId}/memories/quarantine` | Yes | Memories quarantined after a history deletion (D10), awaiting review |
 | POST | `/api/tenants/{tenantId}/memories/{memoryId}/keep` | Yes | Keep a quarantined memory (visible to the agent again) |
 | GET | `/api/tenants/{tenantId}/recall/settings` | Yes | Effective recall settings of the tenant's agent: `{ historyEnabled, historySearchMode, historyDenseEnabled, memorySearchMode, rerankHistoryTopN, rerankHistoryMaxDocChars, rerankMemoryTopN, rerankMemoryMaxDocChars, rerankTimeoutMs, overridden[] }`. `503` while the agent is disconnected |
@@ -269,11 +270,17 @@ Show or hide the history recall tools at runtime; returns the effective state.
 Visible messages after `messageId` in the channel's newest-first History view (one indexed count), or null when
 it is not a visible message of that channel.
 
-#### `BackfillMemorySources()` -> `MemorySourceBackfillResultDto`
+#### `StartMemorySourceBackfill()` / `GetMemorySourceBackfillStatus()` -> `MemorySourceBackfillStatusDto`
 
-One-time memory source backfill (`{ scanned, matched, elapsedMs }`): for each memory without sources, a
-hybrid history search for its title and content before `CreatedAt` + 24 h; a confident top hit becomes
-`inferred:msg:<rowId>`. Idempotent; a second concurrent run is a `HubException`.
+The memory source backfill is a background job owned by the agent (it survives the hub call and the page).
+`StartMemorySourceBackfill` returns at once with the status; a start while running returns the current status
+(no error). `GetMemorySourceBackfillStatus` is polled. `MemorySourceBackfillStatusDto` is `{ state, total,
+checked, matched, startedAt, finishedAt, elapsedMs, error }` with `state` one of `idle`, `running`,
+`completed`, `failed` (like `EvaluationJobDto`, but one job at a time); `total` is the number of memories
+without sources found at start. `error` is an exception type name only, or `cancelled` when the agent shut
+down mid-run (reported as `failed`; a re-run resumes, since matched memories are skipped). Per memory the
+job does a hybrid history search for its title and content before `CreatedAt` + 24 h; a confident top hit
+becomes `inferred:msg:<rowId>`. Idempotent; logs counts only.
 
 #### `ProvideStorageKey(StorageKeyGrant)` -> `bool`
 

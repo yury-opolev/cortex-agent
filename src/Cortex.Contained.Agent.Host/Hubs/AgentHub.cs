@@ -627,31 +627,33 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     }
 
     /// <inheritdoc />
-    public async Task<MemorySourceBackfillResultDto> BackfillMemorySources()
+    public Task<MemorySourceBackfillStatusDto> StartMemorySourceBackfill() =>
+        Task.FromResult(ToDto(this.RequireMemorySourceBackfill().Start()));
+
+    /// <inheritdoc />
+    public Task<MemorySourceBackfillStatusDto> GetMemorySourceBackfillStatus() =>
+        Task.FromResult(ToDto(this.RequireMemorySourceBackfill().GetStatus()));
+
+    private static MemorySourceBackfillStatusDto ToDto(MemorySourceBackfillStatus status) => new()
     {
-        if (this.memorySourceBackfill is null)
+        State = status.State switch
         {
-            throw new HubException("The memory source backfill is not available on this agent.");
-        }
+            MemorySourceBackfillState.Running => MemorySourceBackfillStates.Running,
+            MemorySourceBackfillState.Completed => MemorySourceBackfillStates.Completed,
+            MemorySourceBackfillState.Failed => MemorySourceBackfillStates.Failed,
+            _ => MemorySourceBackfillStates.Idle,
+        },
+        Total = status.Total,
+        Checked = status.Checked,
+        Matched = status.Matched,
+        StartedAt = status.StartedAt,
+        FinishedAt = status.FinishedAt,
+        ElapsedMs = (long)status.Elapsed.TotalMilliseconds,
+        Error = status.Error,
+    };
 
-        MemorySourceBackfillReport report;
-        try
-        {
-            report = await this.memorySourceBackfill.RunAsync(Context.ConnectionAborted).ConfigureAwait(false);
-        }
-        catch (InvalidOperationException ex)
-        {
-            throw new HubException(ex.Message);
-        }
-
-        return new MemorySourceBackfillResultDto
-        {
-            Scanned = report.Scanned,
-            Matched = report.Matched,
-            ElapsedMs = (long)report.Elapsed.TotalMilliseconds,
-        };
-    }
-
+    private MemorySourceBackfillService RequireMemorySourceBackfill() =>
+        this.memorySourceBackfill ?? throw new HubException("The memory source backfill is not available on this agent.");
     /// <inheritdoc />
     public Task<long?> LocateHistoryMessage(string channelId, long messageId)
     {

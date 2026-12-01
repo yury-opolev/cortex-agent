@@ -70,15 +70,42 @@ public sealed record EventBackfillResultDto
     public long ElapsedMs { get; init; }
 }
 
-/// <summary>Outcome of the one-time memory source backfill.</summary>
-public sealed record MemorySourceBackfillResultDto
+/// <summary>String values of <see cref="MemorySourceBackfillStatusDto.State"/>.</summary>
+public static class MemorySourceBackfillStates
 {
-    /// <summary>Memories without sources that were searched for.</summary>
-    public int Scanned { get; init; }
+    /// <summary>No backfill has run since the agent started.</summary>
+    public const string Idle = "idle";
 
-    /// <summary>Memories that received an inferred source (0 on a repeated run).</summary>
+    public const string Running = "running";
+
+    public const string Completed = "completed";
+
+    /// <summary>Stopped by an error or by agent shutdown (<see cref="MemorySourceBackfillStatusDto.Error"/> is then <c>cancelled</c>).</summary>
+    public const string Failed = "failed";
+}
+
+/// <summary>State and live progress of the memory source backfill job.</summary>
+public sealed record MemorySourceBackfillStatusDto
+{
+    /// <summary>One of <see cref="MemorySourceBackfillStates"/>.</summary>
+    public string State { get; init; } = MemorySourceBackfillStates.Idle;
+
+    /// <summary>Memories without sources found when the job started.</summary>
+    public int Total { get; init; }
+
+    /// <summary>Of those, how many were processed so far.</summary>
+    public int Checked { get; init; }
+
+    /// <summary>Memories that received an inferred source so far.</summary>
     public int Matched { get; init; }
 
-    /// <summary>Duration, in milliseconds.</summary>
+    public DateTimeOffset? StartedAt { get; init; }
+
+    public DateTimeOffset? FinishedAt { get; init; }
+
+    /// <summary>Running time so far; final once the job ended.</summary>
     public long ElapsedMs { get; init; }
+
+    /// <summary>Exception type name of a failure, or <c>cancelled</c>; never a message.</summary>
+    public string? Error { get; init; }
 }
