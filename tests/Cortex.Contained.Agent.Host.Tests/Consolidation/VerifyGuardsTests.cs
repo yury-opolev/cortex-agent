@@ -54,6 +54,9 @@ public sealed class VerifyGuardsTests
     [InlineData("The owner trains on Tuesday and Thursday.", VerifyGuardNames.NotDated)]
     [InlineData("As of 2026-11-29: the gym door password is hunter22", VerifyGuardNames.Secret)]
     [InlineData("As of 2026-11-29: the gym key is sk-abcdefghijklmnopqrstuvwxyz123456", VerifyGuardNames.Secret)]
+    [InlineData("As of 2026-12-01: the payment key is tok_8fQ2xL7pZ3mK9vB1nC4dR6tY", VerifyGuardNames.Secret)]
+    [InlineData("As of 2026-12-01: the API key is 9f86d081884c7d659a2feaa0c55ad015", VerifyGuardNames.Secret)]
+    [InlineData("As of 2026-12-01: the wifi key is Tr0ub4dor3xyz", VerifyGuardNames.Secret)]
     [InlineData("As of 2026-11-29: the trainer's number is +4512345678", VerifyGuardNames.Secret)]
     public void Check_BadFactText_IsRejected(string? newText, string guard) =>
         Assert.Equal(guard, VerifyGuards.Check(Verdict(newText: newText), Candidate(), Origins));
@@ -69,4 +72,8 @@ public sealed class VerifyGuardsTests
     [Fact]
     public void HasSecretShape_PlainDatedStatement_IsFalse() =>
         Assert.False(VerifyText.HasSecretShape("As of 2026-11-29: the owner trains on Tuesday and Thursday at 07:00 and weighs 82.5 kg."));
+
+    [Fact]
+    public void HasSecretShape_KeyAsAnOrdinaryWord_IsFalse() =>
+        Assert.False(VerifyText.HasSecretShape("As of 2026-12-01: the key point of the plan is rest between sets."));
 }

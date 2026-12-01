@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Text.RegularExpressions;
 using Cortex.Contained.Agent.Host.Evaluation.Sanitising;
 using Cortex.Contained.Contracts.Security;
 
@@ -36,7 +37,7 @@ public static class VerifyGuardNames
 }
 
 /// <summary>Rules for a judge's replacement text (guard 4).</summary>
-public static class VerifyText
+public static partial class VerifyText
 {
     /// <summary>Every fact's replacement starts with this (a dated statement, not a copied early fact).</summary>
     public const string FactPrefix = "As of ";
@@ -70,15 +71,27 @@ public static class VerifyText
 
     /// <summary>
     /// True when <paramref name="text"/> holds a secret-shaped token: anything the shared redactor would redact (keys,
-    /// provider tokens, "password is …", long digit runs, long base64) or anything the evaluation sanitiser's residual
-    /// rules flag (personal identifiers, digit runs of 9+, handles, URL hosts).
+    /// provider tokens, "password is …", long digit runs, long base64), anything the evaluation sanitiser's residual
+    /// rules flag (personal identifiers, digit runs of 9+, handles, URL hosts), a long letters-and-digits token
+    /// (<c>sk_live_…</c>, hex API keys) or a "key/code/pin is …" value with a digit. Over-blocking only leaves a memory
+    /// unchanged, so the check errs on the strict side.
     /// </summary>
     public static bool HasSecretShape(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         return !string.Equals(SensitiveDataRedactor.Redact(text), text, StringComparison.Ordinal)
-            || ResidualRules.Find(text, static _ => false, NoPublicHosts, decodeEscapes: false).Count > 0;
+            || ResidualRules.Find(text, static _ => false, NoPublicHosts, decodeEscapes: false).Count > 0
+            || LongMixedToken().IsMatch(text)
+            || KeyValue().IsMatch(text);
     }
+
+    // A whitespace-free run of 20+ token characters that contains both a letter and a digit.
+    [GeneratedRegex(@"(?=[A-Za-z0-9_\-]*[A-Za-z])(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex LongMixedToken();
+
+    // "the key is X", "pin: X", "code = X" where X contains a digit.
+    [GeneratedRegex(@"\b(?:key|pin|code|passcode)\b\s*(?:is|:|=)\s*\S*\d", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex KeyValue();
 }
 
 /// <summary>Code-enforced memory_verify guards 1–4 (guard 5, the cap, and guard 6, the re-read, are applied at write time).</summary>
