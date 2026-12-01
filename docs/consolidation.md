@@ -1,6 +1,6 @@
 # Nightly consolidation ("sleep-time")
 
-One owner-zone background job (`NightlyConsolidationService`) that tidies memory and digests and proposes small,
+One owner-zone background job (`NightlyConsolidationService`) that tidies and verifies memory, refreshes digests and proposes small,
 reviewed edits to the agent's self-notes and skills while the owner is away. Spec:
 [2026-11-29-background-consolidation-design.md](superpowers/specs/2026-11-29-background-consolidation-design.md).
 
@@ -14,7 +14,11 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
   flight, pending messages, active subagents, an active coding session, a voice session, or an owner message within
   `quietMinutes` (20). Busy → pause and re-check every 10 minutes; still busy at `windowEnd` → status `skipped_busy`.
   A message arriving mid-call cancels that call; its output is discarded.
-- No daytime catch-up. The review covers every day since the last completed review (≤ 3).
+- No daytime catch-up. The review and memory_verify each cover every day since their last completed day (≤ 3).
+- **Paused steps.** `pausedSteps` (`|`-separated, default `review|curate`) are skipped as done each run: no LLM
+  calls, no cursor, no budget use, one `step … paused by configuration` log line and `{"paused":1}` in the run event.
+  `hooks` cannot be paused (validation error). Not edited by the Bridge: set it in config or in
+  `consolidation-settings.json`.
 - Bridge → tenant Settings → "Proposed rule changes" → **Run now** starts a manual run (150-minute window, same guards).
 
 ## Steps (fixed order)
@@ -31,17 +35,38 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    date before today, ≤ `maxInvalidationsPerNight` (10). Invalidation = the victim's sources are unioned into the
    survivor, the memory is deleted under the consolidation lock, and a content-free `memory_invalidated` event keeps
    the source refs (there is no memory versioning — the fact can be re-derived from history).
-3. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
+3. **memory_verify** ("dreaming", [spec](superpowers/specs/2026-12-01-nightly-dreaming-memory-verify-design.md)) —
+   every owner-local day since the last verified day (≤ 3, state `consolidation-verify`, cursor
+   `yyyy-MM-dd|chunk|runId|changes`) is chunked like the review (no signals). Chunks without owner messages are
+   skipped. Related memories per chunk (≤ `verifyMaxMemoriesPerChunk`, 8): those created from the chunk (`FromChunk`:
+   cites a `msg:` source in the chunk **and** was created at/after the chunk's first message, so an extraction after
+   midnight still counts), then the top 3 hits of one hybrid `memory_search`-engine query (no reranker) per owner
+   message of at least `verifyMinQueryChars` (12), merged by best rank. Owner-edited and quarantined memories are
+   excluded, and so are search hits created **or updated** after the chunk. One judge call per chunk returns `kind`
+   (`fact`/`rule`) and a verdict (`confirmed`, `outdated`, `overstated`, `wrong`, `none`) with the owner `msg:` refs
+   that prove it. **Only the owner's own words are evidence.** Code applies it: `confirmed`/`none` → counted;
+   `outdated` fact or `overstated` → content replaced by `newText` (id, title and tags kept; re-embedded) and the
+   cited refs added as sources; `outdated` rule → only with `explicitChange` ("from now on…"), else counted
+   `rule_change_ignored`; `wrong` → only for memories created from the chunk, deleted through the hygiene invalidator
+   (reason `unsupported`; the invalidator re-checks `UpdatedAt` under the lock). **Guards:** every ref an owner
+   message of the chunk; never owner-edited or quarantined; `newText` one line, ≤ 300 chars, changed, no
+   secret-shaped token (shared redactor + sanitiser residual rules: long letters+digits tokens, and "key/pin/code is
+   <value containing a digit>"), facts start with "As of "; `wrong` is blocked with guard `merged` when a from-chunk
+   memory was updated after its creation (it may now carry other content); ≤ `maxVerifyChangesPerNight` (20) changes
+   per run across days (`capped`); re-read under the consolidation lock, skipped as `stale` if the content or
+   `UpdatedAt` changed. The cursor advances to the next chunk once a chunk is applied; if a step throws, the runner
+   keeps the step's last checkpointed cursor so the next run resumes there.
+4. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
    maintenance compaction on their own lane (aborts if a message is pending); a digest with ≥ 5 merges since its last
    rewrite, or ≥ 0.8 × `MaxDigestChars`, is rewritten once (`DigestMerger.RewriteAsync`, `digest_updated source=rewrite`);
    failure keeps the old digest.
-4. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
+5. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
    `delivery_attempted` events whose grounding found values not in their run's data — counts and author only)
    plus the owner's directed turns, chunked; the reviewer extracts short lessons with refs (`msg:<id>`, `ev_…`), stored
    encrypted in `RuleLessons`. Coding-agent injections are stored as `user` rows of category `External` (visible to the agent
    and in the chat UI, never the owner's words): the transcript labels them `external`, they count as non-owner content, and
    a `msg:` ref to one resolves to an external origin.
-5. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
+6. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
    (`add` after an existing heading, `replace`/`remove` a numbered line with its exact old text). Code validates every
    op (precondition, single line ≤ 300 chars, no near-duplicate, size cap, not previously rejected), classifies risk
    (`high` for skills, replace/remove, absolute modals, fundamental headings, any external ref, no cited owner message, or lessons drawn from a review chunk that contained assistant/non-owner text; signal events are not trust-bearing) and stores one
@@ -59,16 +84,18 @@ cannot apply them.
 
 ## Budget and model
 
-Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / digests 15 / review 12 / curate 4.
-Exhausted → the step checkpoints (`budget_exhausted`) and the next night resumes. Hygiene, review and curate use
+Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / verify 12 / digests 15 / review 12 / curate 4.
+Exhausted → the step checkpoints (`budget_exhausted`) and the next night resumes. Hygiene, verify, review and curate use
 `model` (null = the memory model); digest merges and rewrites use the default model, like live merges.
 
 ## Configuration
 
 `Agent:Consolidation` (YAML `agent.consolidation`): `enabled`, `startTime`, `windowEnd`, `quietMinutes`, `model`,
 `maxLlmCalls`, `maxInputChars`, `stepCaps`, `digestIdleHours`, `digestMinMessages`, `hygieneMinSimilarity`,
-`maxInvalidationsPerNight`, `maxOpsPerNight`, `autoApplyLowRisk`, `proposalTtlDays`, `fundamentalHeadings`
-(`|`-separated). The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
+`maxInvalidationsPerNight`, `maxOpsPerNight`, `autoApplyLowRisk`, `proposalTtlDays`, `fundamentalHeadings`,
+`pausedSteps` (default `review|curate`), `maxVerifyChangesPerNight` (20), `verifyMaxMemoriesPerChunk` (8),
+`verifyMinQueryChars` (12)
+(`|`-separated lists). `stepCaps` now includes `verify`. The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
 live in `<state>/consolidation-settings.json`. `enabled: false` restores the previous behaviour (compaction on its own timer).
 
 ## Privacy and erasure
@@ -76,11 +103,13 @@ live in `<state>/consolidation-settings.json`. `enabled: false` restores the pre
 Events, logs and metrics carry ids, counts, step names and error classes only — never memory text, lessons,
 rationales or file content. Lessons and proposals are in the encrypted `messages.db`. A history purge deletes pending
 proposals and lessons citing a purged message/event and blanks the text of decided ones (their op hashes are kept so a
-rejection is still remembered).
+rejection is still remembered). memory_verify keeps no new text: its events, logs and metrics carry ids, counts, kinds,
+verdicts and guard names; the sources it adds are ordinary `msg:` refs, pruned by the existing source prune when their
+messages are purged.
 
 ## Observability
 
 Meter `Cortex.Consolidation`: `consolidation.runs{status}`, `consolidation.step_ms{step}`,
-`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`,
+`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`, `consolidation.memory_verify{verdict,kind}`, `consolidation.verify_blocked{guard}`,
 `consolidation.digests{kind}`, `consolidation.proposals{risk,state}`, `consolidation.ops_dropped{rule}`.
 Events: see [event-log.md](event-log.md#nightly-consolidation).
