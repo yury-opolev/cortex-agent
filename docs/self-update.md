@@ -46,13 +46,27 @@ Selecting `*.Tests` also keeps `Cortex.Contained.Evals.Setup` — a UI app that 
 but is not a test project — out of the gate, and means a newly added unit-test project is picked up
 automatically.
 
+A failing project prints the **names** of its failed tests and re-runs exactly those tests once
+(`--filter FullyQualifiedName=…`; a theory re-runs all its cases). If the re-run passes **and** actually
+executed at least that many tests, the gate passes and lists them as **FLAKY** — investigate those, they
+are usually timing assumptions that break under load. If any fails again, the re-run matched nothing, the
+test run aborted or the test host crashed (tests left unrun), or the project failed without a test
+failure, the gate fails as before.
+
 ## What the deploy does (detached, automatic)
 
 1. re-verify the pinned manifest (sha256 + signature) — refuse on any mismatch; when the manifest pins
    the reranker image, its tag must still point at the recorded image id;
 2. `docker compose up -d --force-recreate cortex-agent voice-id` (new images);
 3. `Add-AppxPackage -ForceUpdateFromAnyVersion -ForceApplicationShutdown` (installs the MSIX; stops
-   the old Bridge — this is what kills the coding session);
+   the old Bridge — this is what kills the coding session). It runs as a watched job: a normal install
+   takes ~45s; after `-MsixStallSeconds` (180) the installed Bridge is relaunched so the owner is not
+   left without it while Windows package servicing is busy. The install gives up after
+   `-MsixTimeoutSeconds` (1200) or earlier when the 30-minute task budget needs room for the health gate
+   and a rollback; on timeout the previous agent image is restored, the installed Bridge relaunched and
+   checked, and the status is `msix-install-timeout` (the queued install may still complete later and
+   start the new Bridge without a health gate; check Event Viewer → Microsoft → Windows →
+   AppXDeploymentServer → Operational). The rollback install is watched the same way;
 4. relaunch the Bridge and poll `/health` until it reports the target version, healthy; if the
    reranker sidecar was running, also wait until the new Bridge has recreated it on the pinned
    image and its healthcheck passes (see below);
