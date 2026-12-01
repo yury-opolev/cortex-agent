@@ -30,9 +30,12 @@ public sealed class AgentSession : IDisposable
     public string ConversationId { get; }
 
     /// <summary>When this session was created.</summary>
-    public DateTimeOffset CreatedAt { get; }
+    public DateTimeOffset CreatedAt { get; private set; }
 
-    /// <summary>UTC timestamp of the most recent history mutation.</summary>
+    /// <summary>
+    /// UTC time content was last added to the conversation (see <see cref="ConversationHistory.LastMessageAt"/>):
+    /// compaction, trimming and other removals do not move it; a reset does.
+    /// </summary>
     public DateTimeOffset LastMessageAt
     {
         get => this.history.LastMessageAt;
@@ -140,6 +143,14 @@ public sealed class AgentSession : IDisposable
     /// the next message, preserving important context.
     /// </summary>
     public bool NeedsIdleCompaction { get; set; }
+
+    /// <summary>
+    /// When idle handling (flag for compaction, or clear) last ran for this session. Compaction no longer
+    /// moves <see cref="LastMessageAt"/>, so this is what keeps the handling to once per idle period: a
+    /// session counts as idle again only after content was added since (<see cref="LastMessageAt"/> newer).
+    /// Not persisted: a restored session is marked handled at restore time.
+    /// </summary>
+    public DateTimeOffset? IdleHandledAt { get; set; }
 
     // ── Pending Message Queue ────────────────────────────────────────────
 
@@ -259,6 +270,35 @@ public sealed class AgentSession : IDisposable
     /// <summary>Clear all history (used for idle reset). Bumps <see cref="HistoryEpoch"/>.</summary>
     public void ClearHistory() =>
         this.history.Clear();
+
+    /// <summary>
+    /// Replaces the whole history in place (media stripping) without counting as new activity: unlike
+    /// <see cref="ClearHistory"/> plus re-adding, it keeps <see cref="LastMessageAt"/>. Bumps <see cref="HistoryEpoch"/>.
+    /// </summary>
+    public void RewriteHistory(IReadOnlyList<LlmMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        foreach (var message in messages)
+        {
+            this.NoteRecallExposure(message);
+        }
+
+        this.history.Rewrite(messages);
+    }
+
+    /// <summary>
+    /// Sets the restored activity times of a session rebuilt from a snapshot or seeded history; call after
+    /// the messages were added, which would otherwise have stamped "now".
+    /// </summary>
+    internal void RestoreTimestamps(DateTimeOffset? createdAt, DateTimeOffset lastMessageAt)
+    {
+        if (createdAt is { } created)
+        {
+            this.CreatedAt = created;
+        }
+
+        this.history.LastMessageAt = lastMessageAt;
+    }
 
     /// <summary>
     /// Increments on every <see cref="ClearHistory"/> (reset, reseed, idle clear). A compaction captures it

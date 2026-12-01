@@ -187,11 +187,7 @@ internal sealed partial class CompactionOrchestrator
             this.imageAgingOptions.CurrentValue,
             this.imageDescriber,
             cancellationToken).ConfigureAwait(false);
-        session.ClearHistory();
-        foreach (var msg in stripped)
-        {
-            session.AddMessage(msg);
-        }
+        session.RewriteHistory(stripped);
 
         // Step 2: Only evict if stripping wasn't enough to get under the normal compaction threshold.
         var contextWindow = this.ContextWindow;
