@@ -128,11 +128,7 @@ result. Now:
   deduplicate). The link is an in-memory `SubagentEvidenceIndex` (task id → its recent evidence ids, bounded to
   256 tasks; a run keeps at most 50 ids); the grounding cache is not reused because it only exists while grounding is
   enabled.
-- **Kind-aware cap.** `MemorySources.Merge` drops `ev_` references first (oldest first) when over 20, then other
-  non-pinned references; owner-edit stays pinned. The memory-mcp atomic `AddSourcesAsync` caps by dropping the oldest
-  regardless of kind, so `MemorySourceWriter.AddSourcesKindAwareAsync` (used by `memory_update` and consolidation)
-  uses it while the union fits and otherwise replaces the list with the kind-aware merge through a sources-only
-  `UpdateAsync` (read-then-write: a concurrent addition in that instant could be lost). No memory-mcp change.
+- **Kind-aware cap.** `MemorySources.Merge` (in-memory merges, e.g. a new memory) drops `ev_` references first (oldest first) when over 20, then other non-pinned references; owner-edit stays pinned. The same rule runs atomically in the store: memory-mcp's `AddSourcesAsync` takes optional *evict-first prefixes* (Cortex passes `MemorySources.EvictFirstPrefixes` = `ev_` from consolidation, `memory_update` and owner edits), ranking pinned values first, then non-evict-first, then newest, in one statement, so concurrent writers (owner edit, run evidence, prune/quarantine steps) never overwrite each other. Null prefixes keep the oldest-first rule (backfill).
 - **Rendering.** `memory_search`/`memory_get` still show at most 2 references plus "+N more", chosen by kind: owner
   edit, `msg:`, `inferred:msg:`, then the newest `ev_`; newest first within a kind.
 - Best effort: the evidence is in memory, so after a restart a follow-up has no subagent evidence and cites only its
