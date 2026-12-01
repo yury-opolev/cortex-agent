@@ -1627,10 +1627,13 @@
 
                         <div class="fw-semibold">Memory sources</div>
                         <div class="d-flex align-items-center gap-2 mb-2">
-                            <span class="text-muted" x-text="sourceBackfillResult || 'Find the likely source message of memories stored before sources were recorded (one-time; marked as inferred).'"></span>
+                            <span class="text-muted" x-text="sourceBackfillText"></span>
                             <button class="btn btn-sm btn-outline-secondary" :disabled="sourceBackfillRunning" @click="runSourceBackfill()">
                                 <span x-show="sourceBackfillRunning" class="spinner-border spinner-border-sm me-1"></span>Find memory sources
                             </button>
+                        </div>
+                        <div class="progress mb-2" style="height: 6px;" x-show="sourceBackfillRunning" x-cloak>
+                            <div class="progress-bar" role="progressbar" :style="`width: ${sourceBackfillPercent}%`" :aria-valuenow="sourceBackfillPercent" aria-valuemin="0" aria-valuemax="100"></div>
                         </div>
 
                         <div>

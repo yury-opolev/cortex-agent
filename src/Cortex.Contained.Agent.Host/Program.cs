@@ -899,7 +899,8 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.Memor
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemorySourceMatcher>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>(),
     sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService>>()));
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Memory.MemorySourceBackfillService>>(),
+    sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping));
 
 // --- Recall page (Bridge): settings, status, purge preview, quarantine review ---
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.QuarantineReviewService(

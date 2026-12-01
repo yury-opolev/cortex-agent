@@ -991,25 +991,8 @@ public static class TenantEndpoints
             }
         }).RequireAuthorization();
 
-        // POST /api/tenants/{tenantId}/memories/source-backfill — one-time memory source backfill (Recall page).
-        app.MapPost("/api/tenants/{tenantId}/memories/source-backfill", async (
-            string tenantId, TenantRouter router) =>
-        {
-            var client = router.GetClient(tenantId);
-            if (client is null || !client.IsConnected)
-            {
-                return Results.NotFound(new { error = $"Tenant '{tenantId}' not available" });
-            }
-
-            try
-            {
-                return Results.Ok(await client.BackfillMemorySourcesAsync(CancellationToken.None).ConfigureAwait(false));
-            }
-            catch
-            {
-                return Results.StatusCode(503);
-            }
-        }).RequireAuthorization();
+        // POST/GET /api/tenants/{tenantId}/memories/source-backfill — memory source backfill job (Recall page).
+        app.MapMemorySourceBackfillEndpoints();
 
         // GET /api/tenants/{tenantId}/memories — list memories
         app.MapGet("/api/tenants/{tenantId}/memories", async (

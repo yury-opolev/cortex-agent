@@ -113,12 +113,54 @@ public sealed class HistoryMemorySourceMatcher(HistoryRecallService recall, IHis
 /// <param name="Elapsed">Duration.</param>
 public sealed record MemorySourceBackfillReport(int Scanned, int Matched, TimeSpan Elapsed);
 
+/// <summary>Lifecycle of the memory source backfill job.</summary>
+public enum MemorySourceBackfillState
+{
+    /// <summary>No job has run since the agent started.</summary>
+    Idle,
+
+    /// <summary>A job is running.</summary>
+    Running,
+
+    /// <summary>The last job finished.</summary>
+    Completed,
+
+    /// <summary>The last job stopped on an error, or because the agent shut down (error <c>cancelled</c>).</summary>
+    Failed,
+}
+
+/// <summary>Snapshot of the backfill job.</summary>
+/// <param name="State">Lifecycle state.</param>
+/// <param name="Total">Memories without sources found when the job started.</param>
+/// <param name="Checked">Of those, how many were processed so far.</param>
+/// <param name="Matched">Memories that received an inferred source so far.</param>
+/// <param name="StartedAt">When the job started, or null before the first run.</param>
+/// <param name="FinishedAt">When the job ended, or null while running.</param>
+/// <param name="Elapsed">Running time so far (final once ended).</param>
+/// <param name="Error">Exception type name of a failure, or <see cref="CancelledError"/>; never a message.</param>
+public sealed record MemorySourceBackfillStatus(
+    MemorySourceBackfillState State,
+    int Total,
+    int Checked,
+    int Matched,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? FinishedAt,
+    TimeSpan Elapsed,
+    string? Error)
+{
+    /// <summary>The <see cref="Error"/> of a job stopped by agent shutdown.</summary>
+    public const string CancelledError = "cancelled";
+}
+
 /// <summary>
-/// One-time backfill for memories stored before sources existed: for each memory with no sources, a hybrid
+/// Backfill for memories stored before sources existed: for each memory with no sources, a hybrid
 /// history search for its title and content among messages before its <c>CreatedAt</c> + 24 h; a top hit at or
 /// above <see cref="Threshold"/> is stored as <c>inferred:msg:&lt;rowId&gt;</c> (likely, not recorded).
 /// Idempotent: memories that already have a source are skipped, so re-running only retries the unmatched ones.
-/// Logs counts only. Run from the Recall page (<c>POST /api/tenants/{id}/memories/source-backfill</c>).
+/// Logs counts only. <see cref="Start"/> runs it as a background job owned by this service (polled with
+/// <see cref="GetStatus"/>) so it outlives the hub call and the page; agent shutdown cancels it and the job
+/// ends <see cref="MemorySourceBackfillState.Failed"/> with error <c>cancelled</c>.
+/// Driven by the Recall page (<c>POST /api/tenants/{id}/memories/source-backfill</c>).
 /// </summary>
 public sealed partial class MemorySourceBackfillService
 {
@@ -134,7 +176,18 @@ public sealed partial class MemorySourceBackfillService
     private readonly MemoryConsolidationService consolidation;
     private readonly TimeProvider time;
     private readonly ILogger<MemorySourceBackfillService> logger;
+    private readonly CancellationToken shutdown;
+    private readonly Lock gate = new();
     private int running;
+    private MemorySourceBackfillState state;
+    private int total;
+    private int checkedCount;
+    private int matchedCount;
+    private DateTimeOffset? startedAt;
+    private DateTimeOffset? finishedAt;
+    private long startTimestamp;
+    private TimeSpan finalElapsed;
+    private string? error;
 
     public MemorySourceBackfillService(
         IMemoryCreationTimes memories,
@@ -142,7 +195,8 @@ public sealed partial class MemorySourceBackfillService
         IMemorySourceMatcher matcher,
         MemoryConsolidationService consolidation,
         TimeProvider time,
-        ILogger<MemorySourceBackfillService> logger)
+        ILogger<MemorySourceBackfillService> logger,
+        CancellationToken shutdown = default)
     {
         this.memories = memories;
         this.memoryService = memoryService;
@@ -150,40 +204,140 @@ public sealed partial class MemorySourceBackfillService
         this.consolidation = consolidation;
         this.time = time;
         this.logger = logger;
+        this.shutdown = shutdown;
     }
 
-    /// <summary>Runs the backfill over every memory without sources.</summary>
+    /// <summary>The running (or last) job; lets tests await the background work.</summary>
+    internal Task? CurrentJob { get; private set; }
+
+    /// <summary>The current job's state and progress.</summary>
+    public MemorySourceBackfillStatus GetStatus()
+    {
+        lock (this.gate)
+        {
+            var elapsed = this.state == MemorySourceBackfillState.Running ? this.time.GetElapsedTime(this.startTimestamp) : this.finalElapsed;
+            return new MemorySourceBackfillStatus(
+                this.state, this.total, this.checkedCount, this.matchedCount, this.startedAt, this.finishedAt, elapsed, this.error);
+        }
+    }
+
+    /// <summary>
+    /// Starts the backfill in the background and returns its status at once. A job already running is not an
+    /// error: its current status is returned and no second job starts.
+    /// </summary>
+    public MemorySourceBackfillStatus Start()
+    {
+        if (!this.TryBegin())
+        {
+            return this.GetStatus();
+        }
+
+        this.CurrentJob = Task.Run(this.RunJobAsync);
+        return this.GetStatus();
+    }
+
+    /// <summary>Runs the backfill over every memory without sources and waits for it.</summary>
     /// <exception cref="InvalidOperationException">A backfill is already running.</exception>
     public async Task<MemorySourceBackfillReport> RunAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref this.running, 1) == 1)
+        if (!this.TryBegin())
         {
             throw new InvalidOperationException("A memory source backfill is already running.");
         }
 
+        return await this.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private bool TryBegin()
+    {
+        if (Interlocked.Exchange(ref this.running, 1) == 1)
+        {
+            return false;
+        }
+
+        lock (this.gate)
+        {
+            this.state = MemorySourceBackfillState.Running;
+            this.total = 0;
+            this.checkedCount = 0;
+            this.matchedCount = 0;
+            this.error = null;
+            this.finishedAt = null;
+            this.finalElapsed = TimeSpan.Zero;
+            this.startedAt = this.time.GetUtcNow();
+            this.startTimestamp = this.time.GetTimestamp();
+        }
+
+        return true;
+    }
+
+    private async Task RunJobAsync()
+    {
         try
         {
-            var started = this.time.GetTimestamp();
+            await this.ExecuteAsync(this.shutdown).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // ExecuteAsync recorded the failure in the status and the log.
+        }
+    }
+
+    private async Task<MemorySourceBackfillReport> ExecuteAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
             var candidates = (await this.memories.ListCreationTimesAsync(cancellationToken).ConfigureAwait(false))
                 .Where(m => m.Sources is not { Count: > 0 })
                 .ToList();
-            var matched = 0;
+            lock (this.gate)
+            {
+                this.total = candidates.Count;
+            }
+
             foreach (var candidate in candidates)
             {
-                if (await this.TryMatchAsync(candidate, cancellationToken).ConfigureAwait(false))
+                var hit = await this.TryMatchAsync(candidate, cancellationToken).ConfigureAwait(false);
+                lock (this.gate)
                 {
-                    matched++;
+                    this.checkedCount++;
+                    if (hit)
+                    {
+                        this.matchedCount++;
+                    }
                 }
             }
 
-            var report = new MemorySourceBackfillReport(candidates.Count, matched, this.time.GetElapsedTime(started));
-            this.LogBackfilled(report.Scanned, report.Matched, (long)report.Elapsed.TotalMilliseconds);
-            return report;
+            var status = this.Finish(MemorySourceBackfillState.Completed, null);
+            this.LogBackfilled(status.Total, status.Matched, (long)status.Elapsed.TotalMilliseconds);
+            return new MemorySourceBackfillReport(status.Total, status.Matched, status.Elapsed);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            Volatile.Write(ref this.running, 0);
+            var status = this.Finish(MemorySourceBackfillState.Failed, MemorySourceBackfillStatus.CancelledError);
+            this.LogCancelled(status.Checked, status.Total);
+            throw;
         }
+        catch (Exception ex)
+        {
+            var status = this.Finish(MemorySourceBackfillState.Failed, ex.GetType().Name);
+            this.LogFailed(ex.GetType().Name, status.Checked, status.Total);
+            throw;
+        }
+    }
+
+    private MemorySourceBackfillStatus Finish(MemorySourceBackfillState final, string? failure)
+    {
+        lock (this.gate)
+        {
+            this.finalElapsed = this.time.GetElapsedTime(this.startTimestamp);
+            this.finishedAt = this.time.GetUtcNow();
+            this.error = failure;
+            this.state = final;
+        }
+
+        Volatile.Write(ref this.running, 0);
+        return this.GetStatus();
     }
 
     private async Task<bool> TryMatchAsync(MemoryCreationTime candidate, CancellationToken cancellationToken)
@@ -222,4 +376,10 @@ public sealed partial class MemorySourceBackfillService
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Memory source backfill scanned {Scanned} memories without sources and inferred {Matched} in {ElapsedMs} ms")]
     private partial void LogBackfilled(int scanned, int matched, long elapsedMs);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Memory source backfill failed ({ErrorKind}) after checking {Checked} of {Total} memories")]
+    private partial void LogFailed(string errorKind, int @checked, int total);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Memory source backfill cancelled after checking {Checked} of {Total} memories")]
+    private partial void LogCancelled(int @checked, int total);
 }

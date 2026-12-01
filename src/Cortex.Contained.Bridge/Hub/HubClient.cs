@@ -12,7 +12,7 @@ namespace Cortex.Contained.Bridge.Hub;
 /// invokes client methods (OnResponseChunk, etc.),
 /// this class handles them on the Bridge side.
 /// </summary>
-public sealed partial class HubClient : IAsyncDisposable
+public sealed partial class HubClient : IAsyncDisposable, Cortex.Contained.Bridge.Tenants.IMemorySourceBackfillClient
 {
     private readonly ILogger<HubClient> logger;
     private HubConnection? connection;
@@ -628,15 +628,23 @@ public sealed partial class HubClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Run the agent's one-time memory source backfill and return its report.</summary>
-    public async Task<MemorySourceBackfillResultDto> BackfillMemorySourcesAsync(CancellationToken cancellationToken)
+    /// <summary>Start the agent's memory source backfill job (or join the running one) and return its status.</summary>
+    public async Task<MemorySourceBackfillStatusDto> StartMemorySourceBackfillAsync(CancellationToken cancellationToken)
     {
         EnsureConnected();
-        return await this.connection!.InvokeAsync<MemorySourceBackfillResultDto>(
-            nameof(IAgentHub.BackfillMemorySources),
+        return await this.connection!.InvokeAsync<MemorySourceBackfillStatusDto>(
+            nameof(IAgentHub.StartMemorySourceBackfill),
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>State and progress of the agent's memory source backfill job.</summary>
+    public async Task<MemorySourceBackfillStatusDto> GetMemorySourceBackfillStatusAsync(CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<MemorySourceBackfillStatusDto>(
+            nameof(IAgentHub.GetMemorySourceBackfillStatus),
+            cancellationToken).ConfigureAwait(false);
+    }
     /// <summary>Visible messages after <paramref name="messageId"/> in its channel's History view, or null when not there.</summary>
     public async Task<long?> LocateHistoryMessageAsync(string channelId, long messageId, CancellationToken cancellationToken)
     {
