@@ -144,6 +144,14 @@ public sealed class AgentSession : IDisposable
     /// </summary>
     public bool NeedsIdleCompaction { get; set; }
 
+    /// <summary>
+    /// When idle handling (flag for compaction, or clear) last ran for this session. Compaction no longer
+    /// moves <see cref="LastMessageAt"/>, so this is what keeps the handling to once per idle period: a
+    /// session counts as idle again only after content was added since (<see cref="LastMessageAt"/> newer).
+    /// Not persisted: a restored session is marked handled at restore time.
+    /// </summary>
+    public DateTimeOffset? IdleHandledAt { get; set; }
+
     // ── Pending Message Queue ────────────────────────────────────────────
 
     /// <summary>Number of messages waiting in the pending queue.</summary>

@@ -146,9 +146,11 @@ public sealed partial class AgentSessionStore
         }
 
         var idleTime = DateTimeOffset.UtcNow - session.LastMessageAt;
-        if (idleTime.TotalMinutes > idleResetMinutes)
+        var alreadyHandled = session.IdleHandledAt is { } handledAt && handledAt >= session.LastMessageAt;
+        if (idleTime.TotalMinutes > idleResetMinutes && !alreadyHandled)
         {
             this.LogIdleReset(session.ConversationId, idleTime.TotalMinutes);
+            session.IdleHandledAt = DateTimeOffset.UtcNow;
 
             var idleCompactionEnabled = this.settingsStore.IdleCompactionEnabled ?? true;
 

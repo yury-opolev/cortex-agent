@@ -298,6 +298,10 @@ public static partial class SessionSnapshotSerializer
             : null;
         session.RestoreTimestamps(createdAt, lastMessageAt);
 
+        // Idle handling state is not persisted. Treat a restored session as already handled so a restart
+        // never re-runs idle handling (whose hard clear would wipe messages an earlier idle compaction kept).
+        session.IdleHandledAt = now;
+
         // Restore extraction buffer
         if (entry.ExtractionBuffer is { Count: > 0 })
         {

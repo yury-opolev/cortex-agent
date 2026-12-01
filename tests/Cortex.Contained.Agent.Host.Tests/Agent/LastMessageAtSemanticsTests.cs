@@ -101,6 +101,73 @@ public sealed class LastMessageAtSemanticsTests
         Assert.True(session.HistoryEpoch > epoch);
     }
 
+    // ── Idle handling fires once per idle period ─────────────────────────
+
+    private static AgentSessionStore IdleStore()
+    {
+        var settings = new Cortex.Contained.Agent.Host.Memory.MemorySettingsStore();
+        settings.Update(null, null, null, idleCompactionEnabled: true, idleResetMinutes: 1);
+        return new AgentSessionStore(new Cortex.Contained.Contracts.Config.SessionConfig { IdleResetMinutes = 1 }, settings,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AgentSessionStore>.Instance);
+    }
+
+    private static AgentSession StaleSession(AgentSessionStore store, int messages)
+    {
+        var session = store.GetOrCreateWithIdleCheck("conv");
+        for (var i = 0; i < messages; i++)
+        {
+            session.AddMessage(Msg(i % 2 == 0 ? "user" : "assistant", $"m{i}"));
+        }
+
+        SetLastMessageAt(session, DateTimeOffset.UtcNow.AddMinutes(-10));
+        return session;
+    }
+
+    [Fact]
+    public void IdleCheck_AfterIdleCompactionLeftFewMessages_KeepsThem()
+    {
+        var store = IdleStore();
+        var session = StaleSession(store, 8);
+        Assert.True(store.GetOrCreateWithIdleCheck("conv").NeedsIdleCompaction);
+
+        session.NeedsIdleCompaction = false;
+        var (messages, epoch) = session.GetHistoryWithEpoch();
+        Assert.True(session.RemoveHistoryPrefix([.. messages.Take(6)], epoch));
+
+        Assert.Equal(2, store.GetOrCreateWithIdleCheck("conv").MessageCount);
+        Assert.False(session.NeedsIdleCompaction);
+    }
+
+    [Fact]
+    public void IdleCheck_NewContentAfterIdleHandling_StartsANewCycle()
+    {
+        var store = IdleStore();
+        var session = StaleSession(store, 8);
+        Assert.True(store.GetOrCreateWithIdleCheck("conv").NeedsIdleCompaction);
+        session.NeedsIdleCompaction = false;
+
+        // Time passes: the earlier handling and the new message both move into the past.
+        session.IdleHandledAt = DateTimeOffset.UtcNow.AddMinutes(-20);
+        session.AddMessage(Msg("user", "new"));
+        SetLastMessageAt(session, DateTimeOffset.UtcNow.AddMinutes(-10));
+
+        Assert.True(store.GetOrCreateWithIdleCheck("conv").NeedsIdleCompaction);
+    }
+
+    [Fact]
+    public void IdleCheck_RestoredStaleSession_DoesNotWipeItsFewMessages()
+    {
+        var store = IdleStore();
+        var session = store.GetOrCreate("conv");
+        SessionSnapshotSerializer.RestoreSession(session, new SessionSnapshotEntry
+        {
+            ConversationId = "conv",
+            LastMessageAt = DateTimeOffset.UtcNow.AddHours(-5),
+            History = [Msg("user", "kept"), Msg("assistant", "kept too")],
+        });
+
+        Assert.Equal(2, store.GetOrCreateWithIdleCheck("conv").MessageCount);
+    }
     // ── Restore ──────────────────────────────────────────────────────────
 
     [Fact]
