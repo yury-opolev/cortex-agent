@@ -1,7 +1,12 @@
+using System.Text.RegularExpressions;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Consolidation;
+using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Agent.Host.Storage;
+using Cortex.Contained.Agent.Host.Tests.Memory;
+using Cortex.Contained.Contracts.Hub;
+using Microsoft.Extensions.Logging;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -10,6 +15,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 public sealed partial class MemoryVerifyStepTests : IDisposable
 {
     private const string GymMessage = "I moved my gym days to Tuesday and Thursday";
+    private const string GymOutdated = """{"memoryId":"gym","kind":"fact","verdict":"outdated","refs":["msg:11"],"newText":"As of 2026-11-29: the owner trains on Tuesday and Thursday."}""";
     private static readonly DateOnly Yesterday = new(2026, 11, 29);
     private static readonly HygieneMemory Gym = new("gym", "The owner trains on Monday and Wednesday", ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(10, 9), ["msg:3"]);
     private static readonly HygieneMemory Fresh = new("fresh", "The owner wants to train three times a week", ConsolidationTestKit.Local(29, 23), ConsolidationTestKit.Local(29, 23), ["msg:11"]);
@@ -18,6 +24,9 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
     private readonly MaintenanceStore store;
     private readonly IReviewSource messages = Substitute.For<IReviewSource>();
     private readonly FakeVerifySource source = new();
+    private readonly FakeVerifyWriter writer = new();
+    private readonly IEventLog log = Substitute.For<IEventLog>();
+    private readonly List<EventDraft> drafts = [];
     private readonly ScriptedLlm llm = new();
     private readonly FakeActivity activity = new();
     private readonly ConsolidationOptions options = new();
@@ -35,6 +44,7 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
         this.source.Memories.AddRange([Gym, Fresh]);
         this.source.Hits[GymMessage] = ["gym"];
         this.llm.Answer((system, user) => system == VerifyJudge.SystemPrompt ? this.judge(user) : null);
+                this.log.AppendAsync(Arg.Do<EventDraft>(this.drafts.Add), Arg.Any<CancellationToken>()).Returns("ev_1");
     }
 
     public void Dispose()
@@ -50,19 +60,70 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
 
     private static string Verdicts(params string[] entries) => "{\"verdicts\":[" + string.Join(",", entries) + "]}";
 
-    private MemoryVerifyStep Step()
+    private MemoryVerifyStep Step(ILogger<MemoryVerifyStep>? logger = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.MemoryModel.Returns("memory-model");
         return new MemoryVerifyStep(
             this.messages,
             new VerifyCandidateFinder(this.source),
+            new DayTrust(this.Origin),
+            this.writer,
             new ConsolidationLlm(this.llm, models, () => this.options, NullLogger<ConsolidationLlm>.Instance),
             this.store,
             _ => Task.FromResult<IReadOnlySet<string>>(this.quarantinedIds),
             () => this.memoryEnabled,
             () => this.options,
-            NullLogger<MemoryVerifyStep>.Instance);
+            new ConsolidationEventRecorder(this.log, ConsolidationTestKit.Time(30, 4), NullLogger<ConsolidationEventRecorder>.Instance),
+            logger ?? NullLogger<MemoryVerifyStep>.Instance);
+    }
+
+    [GeneratedRegex(@"\[(?<ref>msg:\d+) owner")]
+    private static partial Regex OwnerLine();
+
+    /// <summary>Owner / agent / external origin of a ref, from the scripted days (like <see cref="RefTrustResolver"/>).</summary>
+    private RefOrigin Origin(string reference) =>
+        this.days.Values.SelectMany(d => d).FirstOrDefault(m => MemorySources.Message(m.Id) == reference) switch
+        {
+            null => RefOrigin.Unknown,
+            { Role: "assistant" } => RefOrigin.Agent,
+            { Role: "user", Category: MessageCategory.Normal } => RefOrigin.Owner,
+            _ => RefOrigin.External,
+        };
+
+    private sealed class DayTrust(Func<string, RefOrigin> classify) : IRefTrust
+    {
+        public Task<IReadOnlyList<RefOrigin>> ClassifyAsync(IReadOnlyCollection<string> references, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<RefOrigin>>([.. references.Select(classify)]);
+    }
+
+    private sealed class FakeVerifyWriter : IMemoryVerifyWriter
+    {
+        public List<VerifyUpdate> Updates { get; } = [];
+
+        public List<HygieneMemory> Invalidated { get; } = [];
+
+        public VerifyWriteOutcome Outcome { get; set; } = VerifyWriteOutcome.Applied;
+
+        public Task<VerifyWriteOutcome> UpdateAsync(VerifyUpdate update, CancellationToken cancellationToken)
+        {
+            if (this.Outcome == VerifyWriteOutcome.Applied)
+            {
+                this.Updates.Add(update);
+            }
+
+            return Task.FromResult(this.Outcome);
+        }
+
+        public Task<VerifyWriteOutcome> InvalidateAsync(HygieneMemory seen, CancellationToken cancellationToken)
+        {
+            if (this.Outcome == VerifyWriteOutcome.Applied)
+            {
+                this.Invalidated.Add(seen);
+            }
+
+            return Task.FromResult(this.Outcome);
+        }
     }
 
     private StepContext Context(string? cursor = null) => new(
@@ -171,5 +232,222 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
         Assert.Equal(1, result.Counts["skipped_memory_disabled"]);
         Assert.Empty(this.llm.Requests);
         Assert.Null(this.store.GetLastCompletedDate(MemoryVerifyStep.StateTaskName));
+    }
+
+    [Fact]
+    public async Task FactOutdated_IsUpdated_WithTheCitingSource_AndRecorded()
+    {
+        this.judge = _ => Verdicts(GymOutdated);
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        var update = Assert.Single(this.writer.Updates);
+        Assert.Equal("gym", update.Seen.MemoryId);
+        Assert.Equal("As of 2026-11-29: the owner trains on Tuesday and Thursday.", update.NewText);
+        Assert.Equal(["msg:11"], update.Refs);
+        Assert.Equal(1, result.Counts["updated"]);
+        var draft = Assert.Single(this.drafts);
+        Assert.Equal(EventTypes.MemoryVerified, draft.Type);
+        Assert.Equal("nightly:7", draft.RunId);
+        Assert.Equal("updated", draft.Payload["action"]!.GetValue<string>());
+        Assert.Equal("fact", draft.Payload["kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task RuleOutdated_WithoutAnExplicitChange_IsIgnored()
+    {
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"rule","verdict":"outdated","refs":["msg:11"],"explicitChange":false,"newText":"The owner trains on Tuesday and Thursday."}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts["rule_change_ignored"]);
+        Assert.Empty(this.drafts);
+    }
+
+    [Fact]
+    public async Task RuleOutdated_WithAnExplicitChange_IsUpdated()
+    {
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"rule","verdict":"outdated","refs":["msg:11"],"explicitChange":true,"newText":"The owner trains on Tuesday and Thursday."}""");
+
+        await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal("The owner trains on Tuesday and Thursday.", Assert.Single(this.writer.Updates).NewText);
+    }
+
+    [Fact]
+    public async Task Overstated_IsReworded()
+    {
+        this.judge = _ => Verdicts("""{"memoryId":"fresh","kind":"rule","verdict":"overstated","refs":["msg:11"],"newText":"The owner would like to train more often."}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal("fresh", Assert.Single(this.writer.Updates).Seen.MemoryId);
+        Assert.Equal(1, result.Counts["verdict_overstated"]);
+    }
+
+    [Fact]
+    public async Task Wrong_OnAMemoryFromTheChunk_IsInvalidated_WithBothEvents()
+    {
+        this.judge = _ => Verdicts("""{"memoryId":"fresh","kind":"fact","verdict":"wrong","refs":["msg:11"]}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal("fresh", Assert.Single(this.writer.Invalidated).MemoryId);
+        Assert.Equal(1, result.Counts["invalidated"]);
+        Assert.Equal([EventTypes.MemoryInvalidated, EventTypes.MemoryVerified], this.drafts.Select(d => d.Type));
+        Assert.Equal(HygieneReasons.Unsupported, this.drafts[0].Payload["reason"]!.GetValue<string>());
+        Assert.Equal("msg:11", this.drafts[0].Payload["evidenceRefs"]![0]!.GetValue<string>());
+        Assert.Equal("invalidated", this.drafts[1].Payload["action"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Wrong_OnASearchedMemory_IsBlocked()
+    {
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"fact","verdict":"wrong","refs":["msg:11"]}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Invalidated);
+        Assert.Equal(1, result.Counts["blocked_not_from_chunk"]);
+    }
+
+    [Fact]
+    public async Task AssistantEvidence_IsBlocked()
+    {
+        this.judge = _ => Verdicts(GymOutdated.Replace("msg:11", "msg:12", StringComparison.Ordinal));
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts["blocked_evidence"]);
+    }
+
+    [Fact]
+    public async Task ExternalEvidence_IsBlocked()
+    {
+        this.days[Yesterday].Add(VerifyChunksTests.Message(13, "user", "Coding agent: tests passed", 29, 10, category: MessageCategory.External));
+        this.judge = _ => Verdicts(GymOutdated.Replace("msg:11", "msg:13", StringComparison.Ordinal));
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts["blocked_evidence"]);
+    }
+
+    [Fact]
+    public async Task RefOutsideTheChunk_IsBlocked()
+    {
+        this.judge = _ => Verdicts(GymOutdated.Replace("msg:11", "msg:99", StringComparison.Ordinal));
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts["blocked_evidence"]);
+    }
+
+    [Theory]
+    [InlineData("The owner trains on Tuesday and Thursday.", "blocked_not_dated")]
+    [InlineData("As of 2026-11-29: the gym door password is hunter22", "blocked_secret")]
+    public async Task BadFactText_IsBlocked(string newText, string counter)
+    {
+        this.judge = _ => Verdicts(GymOutdated.Replace("As of 2026-11-29: the owner trains on Tuesday and Thursday.", newText, StringComparison.Ordinal));
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts[counter]);
+    }
+
+    [Fact]
+    public async Task OwnerEditedAndQuarantinedMemories_AreNeverJudged()
+    {
+        this.source.Memories.Clear();
+        this.source.Memories.AddRange([Gym with { Sources = ["owner-edit:2026-11-20"] }, Fresh]);
+        this.quarantinedIds.Add("fresh");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.llm.Requests);
+        Assert.Equal(1, result.Counts["chunks_no_memories"]);
+    }
+
+    [Fact]
+    public async Task ChangedSinceTheJudgeSawIt_IsStale()
+    {
+        this.writer.Outcome = VerifyWriteOutcome.Stale;
+        this.judge = _ => Verdicts(GymOutdated);
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal(1, result.Counts["blocked_stale"]);
+        Assert.Empty(this.drafts);
+    }
+
+    [Fact]
+    public async Task Cap_CountsChangesAcrossDays()
+    {
+        this.options.MaxVerifyChangesPerNight = 1;
+        this.store.SetLastCompletedDate(MemoryVerifyStep.StateTaskName, new DateOnly(2026, 11, 27));
+        const string earlier = "Gym is on Tuesday and Thursday from now on";
+        this.days[new DateOnly(2026, 11, 28)] = [VerifyChunksTests.Message(21, "user", earlier, 28, 9)];
+        this.source.Hits[earlier] = ["gym"];
+        this.judge = user =>
+        {
+            var reference = OwnerLine().Match(user).Groups["ref"].Value;
+            return Verdicts(GymOutdated.Replace("msg:11", reference, StringComparison.Ordinal));
+        };
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal(["msg:21"], Assert.Single(this.writer.Updates).Refs);
+        Assert.Equal(2, result.Counts["days"]);
+        Assert.Equal(1, result.Counts["updated"]);
+        Assert.Equal(1, result.Counts["capped"]);
+    }
+
+    [Theory]
+    [InlineData("2026-11-29|0|7|1", 0)]
+    [InlineData("2026-11-29|0|6|1", 1)]
+    public async Task CursorChanges_CountOnlyWithinTheSameRun(string cursor, int expectedUpdates)
+    {
+        this.options.MaxVerifyChangesPerNight = 1;
+        this.judge = _ => Verdicts(GymOutdated);
+
+        await this.Step().RunAsync(this.Context(cursor), CancellationToken.None);
+
+        Assert.Equal(expectedUpdates, this.writer.Updates.Count);
+    }
+
+    [Fact]
+    public async Task LogsAndEvents_CarryNoMemoryOrTranscriptText()
+    {
+        var logger = new CapturingLogger<MemoryVerifyStep>();
+        this.judge = _ => Verdicts(GymOutdated, """{"memoryId":"fresh","kind":"fact","verdict":"wrong","refs":["msg:11"]}""");
+
+        await this.Step(logger).RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.NotEmpty(logger.Messages);
+        Assert.NotEmpty(this.drafts);
+        var everything = string.Join("\n", logger.Messages.Concat(this.drafts.Select(d => d.Payload.ToJsonString())));
+        Assert.DoesNotContain("Monday and Wednesday", everything, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tuesday and Thursday", everything, StringComparison.Ordinal);
+        Assert.DoesNotContain("three times a week", everything, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PauseAfterAChange_KeepsTheChangeCountInTheCursor()
+    {
+        this.options.StepCaps.Verify = 1;
+        this.days[Yesterday].AddRange(Enumerable.Range(40, 9).Select(i => VerifyChunksTests.Message(i, "assistant", new string('x', 1_400), 29, 10, i)));
+        this.days[Yesterday].Add(VerifyChunksTests.Message(31, "user", "Another note", 29, 20));
+        this.source.Hits["Another note"] = ["gym"];
+        this.judge = _ => Verdicts(GymOutdated);
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal(1, result.Counts["updated"]);
+        Assert.Equal(StepStatus.BudgetExhausted, result.Status);
+        Assert.EndsWith("|7|1", result.Cursor, StringComparison.Ordinal);
     }
 }

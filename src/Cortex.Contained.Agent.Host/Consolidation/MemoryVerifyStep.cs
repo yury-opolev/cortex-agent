@@ -47,11 +47,14 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
 
     private readonly IReviewSource messages;
     private readonly VerifyCandidateFinder finder;
+    private readonly IRefTrust trust;
+    private readonly IMemoryVerifyWriter writer;
     private readonly ConsolidationLlm llm;
     private readonly MaintenanceStore store;
     private readonly Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined;
     private readonly Func<bool> memoryEnabled;
     private readonly Func<ConsolidationOptions> options;
+    private readonly ConsolidationEventRecorder events;
     private readonly ILogger<MemoryVerifyStep> logger;
     private readonly ConsolidationMetrics? metrics;
 
@@ -59,21 +62,27 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
     public MemoryVerifyStep(
         IReviewSource messages,
         VerifyCandidateFinder finder,
+        IRefTrust trust,
+        IMemoryVerifyWriter writer,
         ConsolidationLlm llm,
         MaintenanceStore store,
         Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined,
         Func<bool> memoryEnabled,
         Func<ConsolidationOptions> options,
+        ConsolidationEventRecorder events,
         ILogger<MemoryVerifyStep> logger,
         ConsolidationMetrics? metrics = null)
     {
         this.messages = messages;
         this.finder = finder;
+        this.trust = trust;
+        this.writer = writer;
         this.llm = llm;
         this.store = store;
         this.quarantined = quarantined;
         this.memoryEnabled = memoryEnabled;
         this.options = options;
+        this.events = events;
         this.logger = logger;
         this.metrics = metrics;
     }
@@ -151,6 +160,7 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
                     candidates.Select(c => c.Memory.MemoryId).ToHashSet(StringComparer.Ordinal),
                     chunk.MessageRefs.ToHashSet(StringComparer.Ordinal));
                 this.CountVerdicts(candidates, verdicts, tally);
+                changes = await this.ApplyAsync(candidates, verdicts, date, index, context, options.MaxVerifyChangesPerNight, changes, tally, cancellationToken).ConfigureAwait(false);
             }
 
             this.store.SetLastCompletedDate(StateTaskName, date);
@@ -170,6 +180,100 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
             tally.Add("verdict_" + verdict.Verdict);
             this.metrics?.MemoryVerify(verdict.Verdict, verdict.Kind);
         }
+    }
+
+    /// <summary>Applies the guarded verdicts (spec table) and returns the run's change total.</summary>
+    private async Task<int> ApplyAsync(
+        IReadOnlyList<VerifyCandidate> candidates,
+        IReadOnlyList<VerifyVerdict> verdicts,
+        DateOnly date,
+        int index,
+        StepContext context,
+        int cap,
+        int changes,
+        Tally tally,
+        CancellationToken cancellationToken)
+    {
+        var actionable = verdicts.Where(v => v.Verdict is not (VerifyVerdicts.None or VerifyVerdicts.Confirmed)).ToList();
+        if (actionable.Count == 0)
+        {
+            return changes;
+        }
+
+        var byId = candidates.ToDictionary(c => c.Memory.MemoryId, StringComparer.Ordinal);
+        var cited = actionable.SelectMany(v => v.Refs).Distinct(StringComparer.Ordinal).ToList();
+        var origins = new Dictionary<string, RefOrigin>(StringComparer.Ordinal);
+        if (cited.Count > 0)
+        {
+            var classified = await this.trust.ClassifyAsync(cited, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < cited.Count && i < classified.Count; i++)
+            {
+                origins[cited[i]] = classified[i];
+            }
+        }
+
+        foreach (var verdict in actionable)
+        {
+            if (verdict.Verdict == VerifyVerdicts.Outdated && verdict.Kind == VerifyKinds.Rule && !verdict.ExplicitChange)
+            {
+                tally.Add("rule_change_ignored");
+                continue;
+            }
+
+            var candidate = byId[verdict.MemoryId];
+            if (VerifyGuards.Check(verdict, candidate, origins) is { } guard)
+            {
+                this.Block(guard, tally);
+                continue;
+            }
+
+            if (changes >= cap)
+            {
+                tally.Add("capped");
+                this.metrics?.VerifyBlocked(VerifyGuardNames.NightlyCap);
+                continue;
+            }
+
+            var wrong = verdict.Verdict == VerifyVerdicts.Wrong;
+            var outcome = wrong
+                ? await this.writer.InvalidateAsync(candidate.Memory, cancellationToken).ConfigureAwait(false)
+                : await this.writer.UpdateAsync(new VerifyUpdate(candidate.Memory, verdict.NewText!, verdict.Refs), cancellationToken).ConfigureAwait(false);
+            if (outcome == VerifyWriteOutcome.Stale)
+            {
+                this.Block(VerifyGuardNames.Stale, tally);
+                continue;
+            }
+
+            changes++;
+
+            // Persist the running total now: a crash before the step ends must not reset tonight's cap.
+            this.store.SetStepCursor(context.RunId, this.Name, VerifyCursor.Encode(date, index, context.RunId, changes));
+            var action = wrong ? VerifyActions.Invalidated : VerifyActions.Updated;
+            tally.Add(action);
+            if (wrong)
+            {
+                this.metrics?.MemoryInvalidated(HygieneReasons.Unsupported);
+                await this.events.MemoryInvalidatedAsync(
+                    context.RunId,
+                    new HygieneInvalidation(candidate.Memory, HygieneReasons.Unsupported, null),
+                    verdict.Refs,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            await this.events.MemoryVerifiedAsync(context.RunId, verdict.MemoryId, verdict.Kind, verdict.Verdict, action, verdict.Refs, cancellationToken).ConfigureAwait(false);
+            var memoryId = verdict.MemoryId;
+            var kind = verdict.Kind;
+            var verdictName = verdict.Verdict;
+            this.LogChanged(memoryId, action, kind, verdictName);
+        }
+
+        return changes;
+    }
+
+    private void Block(string guard, Tally tally)
+    {
+        tally.Add(BlockedPrefix + guard);
+        this.metrics?.VerifyBlocked(guard);
     }
 
     private void LogDay(DateOnly date, StepCounts day)
@@ -198,6 +302,9 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
         Level = LogLevel.Information,
         Message = "[consolidation] verified {Date}: {Chunks} chunk(s), {MemoriesChecked} memories checked; confirmed {Confirmed}, outdated {Outdated}, overstated {Overstated}, wrong {Wrong}, none {None}; rule changes ignored {RuleChangeIgnored}, blocked {Blocked}, capped {Capped}, changes {Changes}")]
     private partial void LogDayVerified(DateOnly date, int chunks, int memoriesChecked, int confirmed, int outdated, int overstated, int wrong, int none, int ruleChangeIgnored, int blocked, int capped, int changes);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory {MemoryId} {Action} ({Kind}, {Verdict})")]
+    private partial void LogChanged(string memoryId, string action, string kind, string verdict);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] verify {Date}: guard {Guard} dropped {Count} change(s)")]
     private partial void LogGuardDrops(DateOnly date, string guard, int count);
