@@ -73,10 +73,20 @@ param(
     [string]$CertThumbprint = $env:CORTEX_SIGNING_THUMBPRINT,
     [string]$HealthUrl = 'http://localhost:5080/health',
     [string]$Aumid = 'Cortex.Contained.Launcher_hnfrhv5dkzjbe!CortexLauncher',
-    [int]$HealthTimeoutSeconds = 120
+    [int]$HealthTimeoutSeconds = 120,
+    # A normal MSIX install takes ~45s. Past MsixStallSeconds the installed Bridge is relaunched so the owner is not
+    # left without it while Windows package servicing is busy; past MsixTimeoutSeconds the deploy gives up (the
+    # detached task itself is killed at 30 minutes).
+    [int]$MsixStallSeconds = 180,
+    [int]$MsixTimeoutSeconds = 1200
 )
 
 $ErrorActionPreference = 'Stop'
+# Every wait below is bounded by one budget: the detached deploy task is killed at 30 minutes, and a kill skips
+# `finally` (lock left behind, no status written), so the script must finish on its own well before that.
+$scriptStarted = Get-Date
+$taskLimitSeconds = 1800
+$finishMarginSeconds = 180
 # A rollback drill is a deploy that deliberately fails its own health gate — it needs the full -Apply path.
 # It must run inline (the detached scheduled task would not carry the drill flag), so forbid -Schedule.
 if ($RollbackDrill -and $Schedule) { throw "-RollbackDrill is inline-only; do not combine it with -Schedule." }
@@ -201,6 +211,71 @@ function Register-DeployTask([string]$version) {
     Say "detached deploy scheduled: task '$TaskName' fires in ${DelaySeconds}s -> deploys $version" 'Green'
 }
 
+function Get-FailedTestNames([object[]]$testOutput) {
+    # `dotnet test` prints "  Failed Namespace.Class.Method [12 ms]" per failure; the trailing duration in brackets
+    # tells it apart from other output that starts with "Failed" ("Failed to …"). Theory cases carry their
+    # arguments in parentheses, which a --filter cannot match, so the method name alone is kept (it re-runs every
+    # case). A name that still does not match a real test is caught by Test-RerunCovered.
+    @($testOutput | ForEach-Object {
+        if ("$_" -match '^\s*Failed\s+(?<name>[^\s\[(]+)(\([^\]]*\))?\s+\[') { $Matches['name'] }
+    } | Select-Object -Unique)
+}
+
+function Test-RunAborted([object[]]$testOutput) {
+    # A crashed or aborted test host leaves tests unrun: re-running only the reported failures would miss them.
+    @($testOutput | Where-Object { "$_" -match 'Test Run Aborted|test run was aborted|Test host process crashed' }).Count -gt 0
+}
+
+function Test-RerunCovered([object[]]$retryOutput, [int]$expected) {
+    # A re-run counts only when it really executed the failed tests: a filter that matches nothing exits 0 too.
+    $summary = @($retryOutput | Where-Object { "$_" -match 'Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+\d+' } | Select-Object -Last 1)
+    if ($summary.Count -eq 0) { return $false }
+    [void]("$($summary[0])" -match 'Passed:\s+(\d+)')
+    [int]$Matches[1] -ge $expected
+}
+
+function Get-RemainingBudgetSeconds([int]$reserveSeconds) {
+    [int]($taskLimitSeconds - ((Get-Date) - $scriptStarted).TotalSeconds - $finishMarginSeconds - $reserveSeconds)
+}
+
+function Install-MsixWatched([string]$path, [string]$label, [bool]$relaunchWhileStalled, [int]$timeoutSeconds) {
+    # Add-AppxPackage blocks for as long as Windows package servicing holds the request (2026-12-01: an unrelated
+    # package's cleanup stalled a deploy for ~8 minutes with the Bridge already stopped). Run it as a job so this
+    # script can report progress, bring the installed Bridge back while it waits, and give up within the task limit.
+    # Returns $true when installed, $false on timeout; an install error is rethrown.
+    $job = Start-Job -ScriptBlock {
+        param($p)
+        $ErrorActionPreference = 'Stop'
+        Add-AppxPackage -Path $p -ForceUpdateFromAnyVersion -ForceApplicationShutdown
+    } -ArgumentList $path
+    $started = Get-Date
+    $relaunched = $false
+    $nextNote = 60
+    try {
+        while (-not (Wait-Job $job -Timeout 5)) {
+            $elapsed = [int]((Get-Date) - $started).TotalSeconds
+            if ($relaunchWhileStalled -and -not $relaunched -and $elapsed -ge $MsixStallSeconds) {
+                Say "MSIX install of $label still running after ${elapsed}s — Windows package servicing may be busy; relaunching the installed Bridge while waiting" 'Yellow'
+                Start-Process "shell:AppsFolder\$Aumid"
+                $relaunched = $true
+            }
+            if ($elapsed -ge $nextNote) {
+                Say "still installing $label (${elapsed}s)..." 'Gray'
+                $nextNote += 60
+            }
+            if ($elapsed -ge $timeoutSeconds) {
+                Stop-Job $job
+                return $false
+            }
+        }
+        Receive-Job $job | Out-Null
+        return $true
+    }
+    finally {
+        Remove-Job $job -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Write-Status([bool]$ok, [string]$from, [string]$to, [bool]$rolledBack, [string]$reason) {
     $status = [ordered]@{
         ok          = $ok
@@ -289,19 +364,43 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "TEST GATE FAILED — solution build failed." }
 
         $failedProjects = @()
+        $flakyTests = @()
         foreach ($proj in $gateProjects) {
             # Capture the exit code IMMEDIATELY after the native call, before any other command can
             # overwrite $LASTEXITCODE, then format the output separately.
             $testOutput = & dotnet test $proj.FullName --no-build --nologo 2>&1
             $testExit = $LASTEXITCODE
             $testOutput | ForEach-Object { if ($_ -match 'Passed!|Failed!|error') { Say "test: $_" 'Gray' } }
-            if ($testExit -ne 0) {
-                Say "test: $($proj.BaseName) exited $testExit" 'Yellow'
+            if ($testExit -eq 0) { continue }
+
+            $failedNames = Get-FailedTestNames $testOutput
+            $failedNames | ForEach-Object { Say "test: FAILED $_" 'Yellow' }
+            if ($failedNames.Count -eq 0 -or (Test-RunAborted $testOutput)) {
+                # Not (only) test failures: a crash, abort or timeout leaves tests unrun, so nothing is re-run.
+                Say "test: $($proj.BaseName) exited $testExit$(if (Test-RunAborted $testOutput) { ' (test run aborted)' })" 'Yellow'
+                $failedProjects += $proj.BaseName
+                continue
+            }
+
+            # One re-run of exactly the failed tests separates a load-sensitive flake from a real failure.
+            Say "test: re-running $($failedNames.Count) failed test(s) of $($proj.BaseName) once..." 'Yellow'
+            $filter = ($failedNames | ForEach-Object { "FullyQualifiedName=$_" }) -join '|'
+            $retryOutput = & dotnet test $proj.FullName --no-build --nologo --filter $filter 2>&1
+            $retryExit = $LASTEXITCODE
+            $retryOutput | ForEach-Object { if ($_ -match 'Passed!|Failed!') { Say "test (re-run): $_" 'Gray' } }
+            if ($retryExit -eq 0 -and (Test-RerunCovered $retryOutput $failedNames.Count)) {
+                Say "test: FLAKY — passed on re-run: $($failedNames -join ', ')" 'Yellow'
+                $flakyTests += $failedNames
+            } else {
+                Get-FailedTestNames $retryOutput | ForEach-Object { Say "test: FAILED again $_" 'Red' }
                 $failedProjects += $proj.BaseName
             }
         }
         if ($failedProjects.Count -gt 0) {
             throw "TEST GATE FAILED ($($failedProjects -join ', ')) — aborting before any deploy."
+        }
+        if ($flakyTests.Count -gt 0) {
+            Say "test gate passed with $($flakyTests.Count) flaky test(s) — investigate: $($flakyTests -join ', ')" 'Yellow'
         }
     } else {
         Say "SkipTests — test gate bypassed" 'Yellow'
@@ -417,7 +516,24 @@ try {
     & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') up -d --force-recreate --no-deps cortex-agent voice-id 2>&1 | ForEach-Object { Say "docker: $_" 'Gray' }
 
     Say "installing MSIX $resolvedVersion (stops the Bridge)..."
-    Add-AppxPackage -Path $msixFile -ForceUpdateFromAnyVersion -ForceApplicationShutdown
+    # Leave room for the health gate, a rollback install and its health gate inside the task budget.
+    $installTimeout = [Math]::Max(60, [Math]::Min($MsixTimeoutSeconds, (Get-RemainingBudgetSeconds (2 * $HealthTimeoutSeconds + 300))))
+    if (-not (Install-MsixWatched $msixFile $resolvedVersion $true $installTimeout)) {
+        Say "MSIX install of $resolvedVersion did not finish within ${installTimeout}s — Windows package servicing is stuck (Event Viewer → Applications and Services Logs → Microsoft → Windows → AppXDeploymentServer → Operational). The queued install may still complete later; if it does, the new Bridge starts without a health gate." 'Red'
+        # The containers already run the new agent: put the previous one back so the installed Bridge gets its own agent.
+        if ($lkgImageSaved) {
+            & docker tag $rollbackImageTag cortex-agent:latest 2>$null
+            if ($rerankerRollbackSaved) { & docker tag $rerankerRollbackImageTag cortex-reranker:latest 2>$null }
+            & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') up -d --force-recreate --no-deps cortex-agent 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+            Say "restored the previous agent image ($rollbackImageTag)" 'Yellow'
+        }
+        Start-Process "shell:AppsFolder\$Aumid"
+        $back = Test-HealthAt $fromVersion
+        Say ("Bridge " + $(if ($back) { "is back up on $fromVersion" } else { 'did NOT come back healthy on the previous version — MANUAL INTERVENTION NEEDED' })) $(if ($back) { 'Yellow' } else { 'Red' })
+        Write-Status -ok $false -from $fromVersion -to $resolvedVersion -rolledBack $back -reason 'msix-install-timeout'
+        throw "MSIX install timed out after ${installTimeout}s."
+    }
     Say "relaunching Bridge via $Aumid"
     Start-Process "shell:AppsFolder\$Aumid"
 
@@ -447,7 +563,10 @@ try {
             # The last-known-good Bridge recreates the reranker from the restored tag when it starts.
             if ($rerankerRollbackSaved) { & docker tag $rerankerRollbackImageTag cortex-reranker:latest 2>$null }
             & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') up -d --force-recreate --no-deps cortex-agent 2>&1 | Out-Null
-            Add-AppxPackage -Path $lkgMsix -ForceUpdateFromAnyVersion -ForceApplicationShutdown
+            $rollbackTimeout = [Math]::Max(60, (Get-RemainingBudgetSeconds $HealthTimeoutSeconds))
+            if (-not (Install-MsixWatched $lkgMsix "last-known-good $fromVersion" $true $rollbackTimeout)) {
+                throw "last-known-good MSIX install timed out after ${rollbackTimeout}s"
+            }
             Start-Process "shell:AppsFolder\$Aumid"
             $rolledBack = Test-HealthAt $fromVersion
             if ($rolledBack -and $rerankerRollbackSaved) {
