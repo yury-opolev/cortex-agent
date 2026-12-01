@@ -23,6 +23,9 @@ public sealed record ConsolidationOverrides
 
     /// <summary>LLM calls per night.</summary>
     public int? MaxLlmCalls { get; init; }
+
+    /// <summary><c>|</c>-separated paused steps (not edited by the Bridge; set in the file).</summary>
+    public string? PausedSteps { get; init; }
 }
 
 /// <summary>Effective options = configured options overlaid with the owner's overrides.</summary>
@@ -39,6 +42,7 @@ public static class ConsolidationSettings
         effective.WindowEnd = overrides.WindowEnd ?? effective.WindowEnd;
         effective.AutoApplyLowRisk = overrides.AutoApplyLowRisk ?? effective.AutoApplyLowRisk;
         effective.MaxLlmCalls = overrides.MaxLlmCalls ?? effective.MaxLlmCalls;
+        effective.PausedSteps = overrides.PausedSteps ?? effective.PausedSteps;
         return effective;
     }
 }
@@ -118,6 +122,7 @@ public sealed partial class ConsolidationSettingsStore
                 WindowEnd = patch.WindowEnd ?? start.WindowEnd,
                 AutoApplyLowRisk = patch.AutoApplyLowRisk ?? start.AutoApplyLowRisk,
                 MaxLlmCalls = patch.MaxLlmCalls ?? start.MaxLlmCalls,
+                PausedSteps = patch.PausedSteps ?? start.PausedSteps,
             };
             var errors = ConsolidationSettings.Resolve(baseline, next).Validate();
             if (errors.Count > 0)

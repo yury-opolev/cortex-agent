@@ -54,6 +54,39 @@ public sealed class ConsolidationSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void PausedStepsOverride_IsPersisted_AndResolved()
+    {
+        var result = this.Store().Apply(new ConsolidationOverrides { PausedSteps = string.Empty }, resetToDefaults: false, new ConsolidationOptions());
+
+        Assert.True(result.Applied);
+        var reloaded = this.Store().Current;
+        Assert.Equal(string.Empty, reloaded.PausedSteps);
+        Assert.Empty(ConsolidationSettings.Resolve(new ConsolidationOptions(), reloaded).PausedStepSet());
+    }
+
+    [Fact]
+    public void PausedStepsOverride_WithHooks_IsRejected()
+    {
+        var store = this.Store();
+
+        var result = store.Apply(new ConsolidationOverrides { PausedSteps = "hooks" }, resetToDefaults: false, new ConsolidationOptions());
+
+        Assert.False(result.Applied);
+        Assert.Null(store.Current.PausedSteps);
+    }
+
+    [Fact]
+    public void LaterPatchWithoutPausedSteps_KeepsTheOverride()
+    {
+        var store = this.Store();
+        store.Apply(new ConsolidationOverrides { PausedSteps = "review" }, resetToDefaults: false, new ConsolidationOptions());
+
+        store.Apply(new ConsolidationOverrides { StartTime = "02:00" }, resetToDefaults: false, new ConsolidationOptions());
+
+        Assert.Equal("review", store.Current.PausedSteps);
+    }
+
+    [Fact]
     public void Provider_OverlaysOverridesOnTheConfiguredOptions()
     {
         var baseline = new ConsolidationOptions { QuietMinutes = 30 };
