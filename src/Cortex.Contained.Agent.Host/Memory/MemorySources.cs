@@ -70,6 +70,9 @@ public static class MemorySources
     public static string OwnerEdit(DateTimeOffset at) =>
         OwnerEditPrefix + at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
+    /// <summary>Reference prefixes the store's source cap evicts before any other (evidence ids), mirroring <see cref="Merge"/>.</summary>
+    public static readonly IReadOnlyCollection<string> EvictFirstPrefixes = [EventPrefix];
+
     /// <summary>Most evidence ids a single memory write cites.</summary>
     public const int MaxEvidencePerWrite = 5;
 

@@ -46,7 +46,7 @@ public sealed class MemoryConsolidationSourcesTests : IDisposable
         Received.InOrder(() =>
         {
             this.memories.UpdateAsync("m1", "Merged invented fact", null, null, null, Arg.Any<CancellationToken>());
-            this.memories.AddSourcesAsync("m1", Collection("msg:5", "msg:9"), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+            this.memories.AddSourcesAsync("m1", Collection("msg:5", "msg:9"), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
         });
     }
 
@@ -59,7 +59,7 @@ public sealed class MemoryConsolidationSourcesTests : IDisposable
         await this.ConsolidateAsync([]);
 
         await this.memories.Received(1).UpdateAsync("m1", "Merged invented fact", null, null, null, Arg.Any<CancellationToken>());
-        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default);
+        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default, default);
     }
 
     [Fact]
@@ -85,7 +85,7 @@ public sealed class MemoryConsolidationSourcesTests : IDisposable
         var result = await this.ConsolidateAsync(["msg:8"]);
 
         Assert.Equal(ConsolidationAction.Noop, result.Action);
-        await this.memories.Received(1).AddSourcesAsync("m1", Collection("msg:8"), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+        await this.memories.Received(1).AddSourcesAsync("m1", Collection("msg:8"), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
         await this.memories.DidNotReceiveWithAnyArgs().UpdateAsync(default!, default, default, default, default(IReadOnlyList<string>?), default);
     }
 
@@ -97,7 +97,7 @@ public sealed class MemoryConsolidationSourcesTests : IDisposable
 
         await this.ConsolidateAsync(["msg:8"]);
 
-        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default);
+        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default, default);
     }
 
     private static IReadOnlyCollection<string> Collection(params string[] expected) =>

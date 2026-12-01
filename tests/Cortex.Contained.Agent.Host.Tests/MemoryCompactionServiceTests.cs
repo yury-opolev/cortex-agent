@@ -337,7 +337,7 @@ public class MemoryCompactionServiceTests : IDisposable
 
         Received.InOrder(() =>
         {
-            _memoryService.AddSourcesAsync("m-1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(SurvivorSources)), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+            _memoryService.AddSourcesAsync("m-1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(SurvivorSources)), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
             _memoryService.DeleteAsync("m-2", Arg.Any<CancellationToken>());
         });
     }
