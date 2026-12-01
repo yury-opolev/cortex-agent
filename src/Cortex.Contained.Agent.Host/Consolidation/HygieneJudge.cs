@@ -18,6 +18,9 @@ public static class HygieneReasons
     /// <summary>A newer memory fully replaces it.</summary>
     public const string Superseded = "superseded";
 
+    /// <summary>memory_verify: the owner never said what a memory created from that day's conversation states.</summary>
+    public const string Unsupported = "unsupported";
+
     /// <summary>True for the three reasons above.</summary>
     public static bool IsKnown(string? reason) => reason is Contradicted or Expired or Superseded;
 }
