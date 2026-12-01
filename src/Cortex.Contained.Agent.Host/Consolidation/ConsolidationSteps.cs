@@ -9,6 +9,9 @@ public static class ConsolidationSteps
     /// <summary>(c) Memory hygiene: contradicted, superseded and expired memories.</summary>
     public const string Hygiene = "memory_hygiene";
 
+    /// <summary>(c2) Memory verify: related memories checked against the owner's words of the previous days.</summary>
+    public const string Verify = "memory_verify";
+
     /// <summary>(b) Digest refresh of idle conversations.</summary>
     public const string Digests = "digests";
 
@@ -18,8 +21,8 @@ public static class ConsolidationSteps
     /// <summary>(d) Curate: lessons become line-level proposals.</summary>
     public const string Curate = "curate";
 
-    /// <summary>Run order: hygiene runs before digests so a digest never re-cites a fact invalidated the same night.</summary>
-    public static readonly IReadOnlyList<string> Order = [Hooks, Hygiene, Digests, Review, Curate];
+    /// <summary>Run order: hygiene and verify run before digests so a digest never re-cites a fact invalidated or corrected the same night.</summary>
+    public static readonly IReadOnlyList<string> Order = [Hooks, Hygiene, Verify, Digests, Review, Curate];
 
     /// <summary>Position of <paramref name="stepName"/> in <see cref="Order"/>; unknown names sort last.</summary>
     public static int IndexOf(string stepName)

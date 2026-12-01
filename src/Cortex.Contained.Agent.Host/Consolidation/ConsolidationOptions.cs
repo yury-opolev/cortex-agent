@@ -8,6 +8,9 @@ public sealed class ConsolidationStepCaps
     /// <summary>Memory hygiene judge calls.</summary>
     public int Hygiene { get; set; } = 25;
 
+    /// <summary>Memory verify judge calls (one per transcript chunk with related memories).</summary>
+    public int Verify { get; set; } = 12;
+
     /// <summary>Digest merges and rewrites.</summary>
     public int Digests { get; set; } = 15;
 
@@ -29,6 +32,9 @@ public sealed class ConsolidationOptions
 
     /// <summary>Default fundamental headings, <c>|</c>-separated.</summary>
     public const string DefaultFundamentalHeadings = "Rules|Truthfulness|Grounding|Corrections|Automated messages are real";
+
+    /// <summary>Default paused steps (owner decision 2026-12-01: review and curate return redesigned in increment 2).</summary>
+    public const string DefaultPausedSteps = "review|curate";
 
     /// <summary>False = no nightly job; memory compaction keeps its own timer.</summary>
     public bool Enabled { get; set; } = true;
@@ -78,6 +84,18 @@ public sealed class ConsolidationOptions
     /// <summary><c>|</c>-separated headings whose edits always need approval (a string: binding appends to list defaults).</summary>
     public string FundamentalHeadings { get; set; } = DefaultFundamentalHeadings;
 
+    /// <summary><c>|</c>-separated step names skipped as done each run (no LLM calls, no cursor); <c>hooks</c> is not allowed.</summary>
+    public string PausedSteps { get; set; } = DefaultPausedSteps;
+
+    /// <summary>Most memory_verify changes (updates + invalidations) per run, counted across days (a volume limit).</summary>
+    public int MaxVerifyChangesPerNight { get; set; } = 20;
+
+    /// <summary>Most memories judged per transcript chunk.</summary>
+    public int VerifyMaxMemoriesPerChunk { get; set; } = 8;
+
+    /// <summary>Owner messages shorter than this (trimmed) are not used as memory search queries.</summary>
+    public int VerifyMinQueryChars { get; set; } = 12;
+
     /// <summary>Parses the window; false when either time is not <c>HH:mm</c> or both are equal.</summary>
     public bool TryGetWindow(out TimeOnly start, out TimeOnly end)
     {
@@ -89,10 +107,17 @@ public sealed class ConsolidationOptions
     public IReadOnlyList<string> FundamentalHeadingList() =>
         (this.FundamentalHeadings ?? string.Empty).Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+    /// <summary>The paused step names, trimmed, empty entries and <c>hooks</c> dropped.</summary>
+    public IReadOnlySet<string> PausedStepSet() =>
+        PausedNames(this.PausedSteps)
+            .Where(name => !string.Equals(name, ConsolidationSteps.Hooks, StringComparison.Ordinal))
+            .ToHashSet(StringComparer.Ordinal);
+
     /// <summary>Call cap per LLM-using step (<see cref="ConsolidationSteps"/>); steps without an entry make no LLM calls.</summary>
     public IReadOnlyDictionary<string, int> StepCapMap() => new Dictionary<string, int>(StringComparer.Ordinal)
     {
         [ConsolidationSteps.Hygiene] = this.StepCaps.Hygiene,
+        [ConsolidationSteps.Verify] = this.StepCaps.Verify,
         [ConsolidationSteps.Digests] = this.StepCaps.Digests,
         [ConsolidationSteps.Review] = this.StepCaps.Review,
         [ConsolidationSteps.Curate] = this.StepCaps.Curate,
@@ -117,7 +142,7 @@ public sealed class ConsolidationOptions
             errors.Add("maxLlmCalls must be between 0 and 500 and maxInputChars must not be negative.");
         }
 
-        if (this.StepCaps is null || this.StepCaps.Hygiene < 0 || this.StepCaps.Digests < 0 || this.StepCaps.Review < 0 || this.StepCaps.Curate < 0)
+        if (this.StepCaps is null || this.StepCaps.Hygiene < 0 || this.StepCaps.Verify < 0 || this.StepCaps.Digests < 0 || this.StepCaps.Review < 0 || this.StepCaps.Curate < 0)
         {
             errors.Add("stepCaps must not be negative.");
         }
@@ -147,11 +172,35 @@ public sealed class ConsolidationOptions
             errors.Add("proposalTtlDays must be between 1 and 90.");
         }
 
+        var paused = PausedNames(this.PausedSteps);
+        if (paused.Contains(ConsolidationSteps.Hooks, StringComparer.Ordinal))
+        {
+            errors.Add("pausedSteps must not contain hooks.");
+        }
+
+        if (paused.Any(name => ConsolidationSteps.IndexOf(name) == int.MaxValue))
+        {
+            errors.Add("pausedSteps may only name memory_hygiene, memory_verify, digests, review or curate.");
+        }
+
+        if (this.MaxVerifyChangesPerNight is < 0 or > 100)
+        {
+            errors.Add("maxVerifyChangesPerNight must be between 0 and 100.");
+        }
+
+        if (this.VerifyMaxMemoriesPerChunk is < 1 or > 20 || this.VerifyMinQueryChars is < 1 or > 200)
+        {
+            errors.Add("verifyMaxMemoriesPerChunk must be between 1 and 20 and verifyMinQueryChars between 1 and 200.");
+        }
+
         return errors;
     }
 
     /// <summary>A shallow copy (the step caps object is shared; overrides never change it).</summary>
     public ConsolidationOptions Copy() => (ConsolidationOptions)this.MemberwiseClone();
+
+    private static string[] PausedNames(string? text) =>
+        (text ?? string.Empty).Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>Strict <c>HH:mm</c>.</summary>
     internal static bool TryParseTime(string? text, out TimeOnly time) =>

@@ -57,7 +57,47 @@ public sealed class ConsolidationOptionsTests
         Assert.Equal(15, caps[ConsolidationSteps.Digests]);
         Assert.Equal(12, caps[ConsolidationSteps.Review]);
         Assert.Equal(4, caps[ConsolidationSteps.Curate]);
+        Assert.Equal(12, caps[ConsolidationSteps.Verify]);
         Assert.False(caps.ContainsKey(ConsolidationSteps.Hooks));
+    }
+
+    [Fact]
+    public void PausedStepSet_SplitsOnPipes_AndNeverContainsHooks()
+    {
+        var options = new ConsolidationOptions { PausedSteps = " review | hooks ||memory_verify" };
+
+        var paused = options.PausedStepSet();
+
+        Assert.Equal(2, paused.Count);
+        Assert.Contains(ConsolidationSteps.Review, paused);
+        Assert.Contains(ConsolidationSteps.Verify, paused);
+    }
+
+    [Theory]
+    [InlineData("hooks")]
+    [InlineData("review|dreaming")]
+    public void Validate_BadPausedSteps_ReportsOneError(string paused)
+    {
+        var options = new ConsolidationOptions { PausedSteps = paused };
+
+        Assert.Single(options.Validate());
+    }
+
+    [Fact]
+    public void Validate_EmptyPausedSteps_IsValid_AndPausesNothing()
+    {
+        var options = new ConsolidationOptions { PausedSteps = string.Empty };
+
+        Assert.Empty(options.Validate());
+        Assert.Empty(options.PausedStepSet());
+    }
+
+    [Fact]
+    public void Validate_OutOfRangeVerifyOptions_AreReported()
+    {
+        var options = new ConsolidationOptions { MaxVerifyChangesPerNight = -1, VerifyMaxMemoriesPerChunk = 0 };
+
+        Assert.Equal(2, options.Validate().Count);
     }
 
     [Fact]

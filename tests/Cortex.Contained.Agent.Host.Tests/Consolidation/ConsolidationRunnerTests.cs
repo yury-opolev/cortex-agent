@@ -47,6 +47,22 @@ public sealed class ConsolidationRunnerTests : IDisposable
         NullLogger<ConsolidationRunner>.Instance);
 
     [Fact]
+    public async Task Verify_RunsAfterHygiene_AndBeforeDigests()
+    {
+        var order = new List<string>();
+        ScriptedStep Recorded(string name) => new(name, (_, _) =>
+        {
+            order.Add(name);
+            return StepResult.Done(ScriptedStep.NoCounts);
+        });
+
+        await this.Runner(Recorded(ConsolidationSteps.Digests), Recorded(ConsolidationSteps.Verify), Recorded(ConsolidationSteps.Hygiene))
+            .RunAsync(this.window, CancellationToken.None);
+
+        Assert.Equal([ConsolidationSteps.Hygiene, ConsolidationSteps.Verify, ConsolidationSteps.Digests], order);
+    }
+
+    [Fact]
     public async Task AllStepsDone_CompletesTheRunInTheFixedOrder()
     {
         var order = new List<string>();
