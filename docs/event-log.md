@@ -315,3 +315,7 @@ Encryption is one-way: the marker `storage-encryption.json` keeps it on across c
 ```powershell
 dotnet test tests/Cortex.Contained.Agent.Host.Tests --filter "Category=Integrity"
 ```
+
+### Evidence ids as memory sources
+
+A memory written by `memory_ingest`/`memory_update` cites the `ev_…` ids of the run's successful tool results (up to 5, newest first, after the owner's `msg:` reference), so `event_get` opens what the fact came from. The ids are collected in memory per run; see [architecture.md](architecture.md#memory-sources).

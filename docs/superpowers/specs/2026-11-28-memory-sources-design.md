@@ -105,3 +105,22 @@ filters them, nothing more.
 - Rendering: the four line forms, deleted row, "+N more".
 - Purge: all-inside → dependent; mixed → references pruned; no recorded sources → time window.
 - Backfill: matches above threshold become `inferred:`, below stay empty, idempotent.
+
+## Amendment 2026-12-01: run evidence as sources
+
+"Filling it" item 4 left memories written by scheduled-task, timer and subagent runs (and follow-up turns on a subagent's
+completion) with no source, and a conversation turn cited only the owner's message even when the fact came from a tool
+result. Now:
+
+- Each run (`RunProvenance.Evidence`, a thread-safe `RunEvidence`) collects the evidence ids (`ev_…`) of its **successful**
+  tool results, appended by `ToolEventRecorder.RecordResultAsync` once the event is stored. Memory tools' own results
+  (`memory_search`, `memory_get`, `memory_ingest`, `memory_update`, `memory_delete`) are excluded: a memory is not
+  evidence for itself. Storage locked or recording failed → no id → nothing added (no waiting).
+- `memory_ingest` / `memory_update` sources (`MemorySources.CurrentTurn`): the owner's message `msg:<rowId>` first when the
+  run has one, then up to 5 of the run's evidence ids, newest first. No evidence and no owner message → empty.
+- A follow-up turn (`SourceSubagentId`) inherits the subagent's evidence: own evidence first, then the subagent's, at
+  most 5 evidence ids in total. The link is an in-memory `SubagentEvidenceIndex` (task id → its recent evidence ids,
+  bounded to 256 tasks); the grounding cache is not reused because it only exists while grounding is enabled.
+- Best effort: all of this is in memory, so after a restart a follow-up has no subagent evidence and cites only its own
+  (empty is acceptable). `MemorySources.Merge` rules (dedup, cap 20, owner-edit pinned) are unchanged; no memory-mcp or
+  schema change. Consolidation already classifies `ev_` sources by trust (`RefTrustResolver`).
