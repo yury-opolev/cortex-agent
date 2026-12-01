@@ -22,7 +22,12 @@ internal sealed class ConversationHistory
         this.LastMessageAt = DateTimeOffset.UtcNow;
     }
 
-    /// <summary>UTC timestamp of the last mutation (add / append / replace / clear).</summary>
+    /// <summary>
+    /// UTC time content was last ADDED to the conversation: a message, reply, proactive delivery or barge-in
+    /// text replacement. Removals and maintenance (prefix eviction by compaction, reference removal, trim,
+    /// digest migration, <see cref="Rewrite"/>) never move it, so it reads as "last conversational activity".
+    /// <see cref="Clear"/> does update it: a reset is an owner action.
+    /// </summary>
     public DateTimeOffset LastMessageAt { get; internal set; }
 
     /// <summary>Number of messages currently in history.</summary>
@@ -209,7 +214,7 @@ internal sealed class ConversationHistory
         }
     }
 
-    /// <summary>Clears all messages, bumps <see cref="Epoch"/> and resets <see cref="LastMessageAt"/>.</summary>
+    /// <summary>Clears all messages, bumps <see cref="Epoch"/> and sets <see cref="LastMessageAt"/> to now (a reset is an owner action).</summary>
     public void Clear()
     {
         lock (this.syncLock)
@@ -217,6 +222,21 @@ internal sealed class ConversationHistory
             this.messages.Clear();
             this.epoch++;
             this.LastMessageAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    /// <summary>
+    /// Atomically replaces every message with <paramref name="replacement"/> and bumps <see cref="Epoch"/>
+    /// (as <see cref="Clear"/> does) but leaves <see cref="LastMessageAt"/> alone: the content is a rewrite of
+    /// what was already there, not new activity.
+    /// </summary>
+    public void Rewrite(IReadOnlyList<LlmMessage> replacement)
+    {
+        lock (this.syncLock)
+        {
+            this.messages.Clear();
+            this.messages.AddRange(replacement);
+            this.epoch++;
         }
     }
 
@@ -232,7 +252,6 @@ internal sealed class ConversationHistory
             }
 
             this.messages.RemoveAt(index);
-            this.LastMessageAt = DateTimeOffset.UtcNow;
             return true;
         }
     }
@@ -280,7 +299,6 @@ internal sealed class ConversationHistory
             }
 
             this.messages.RemoveRange(0, prefix.Count);
-            this.LastMessageAt = DateTimeOffset.UtcNow;
             return true;
         }
     }

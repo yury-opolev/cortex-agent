@@ -251,7 +251,7 @@ public static partial class SessionSnapshotSerializer
                     continue;
                 }
                 var session = sessionStore.GetOrCreate(entry.ConversationId);
-                RestoreSession(session, entry);
+                RestoreSession(session, entry, snapshot.SavedAt != default ? snapshot.SavedAt : null);
                 restored++;
             }
 
@@ -268,9 +268,13 @@ public static partial class SessionSnapshotSerializer
     }
 
     /// <summary>
-    /// Populates an <see cref="AgentSession"/> from a snapshot entry.
+    /// Populates an <see cref="AgentSession"/> from a snapshot entry, keeping its saved activity times.
+    /// A legacy entry without <see cref="SessionSnapshotEntry.LastMessageAt"/> falls back to its newest message
+    /// timestamp, else the snapshot's <paramref name="savedAt"/>, else now; a missing
+    /// <see cref="SessionSnapshotEntry.CreatedAt"/> keeps the session's own (never later than the last activity).
+    /// Restored times are capped at now.
     /// </summary>
-    internal static void RestoreSession(AgentSession session, SessionSnapshotEntry entry)
+    internal static void RestoreSession(AgentSession session, SessionSnapshotEntry entry, DateTimeOffset? savedAt = null)
     {
         session.Title = entry.Title;
         session.LastPromptTokens = entry.LastPromptTokens;
@@ -282,6 +286,18 @@ public static partial class SessionSnapshotSerializer
             session.AddMessage(message);
         }
 
+        var now = DateTimeOffset.UtcNow;
+        var newestMessage = entry.History.Select(m => m.Timestamp).DefaultIfEmpty().Max();
+        var lastMessageAt = entry.LastMessageAt != default ? entry.LastMessageAt
+            : newestMessage != default ? newestMessage
+            : savedAt ?? now;
+        lastMessageAt = Min(lastMessageAt, now);
+
+        DateTimeOffset? createdAt = entry.CreatedAt != default ? Min(entry.CreatedAt, now)
+            : session.CreatedAt > lastMessageAt ? lastMessageAt
+            : null;
+        session.RestoreTimestamps(createdAt, lastMessageAt);
+
         // Restore extraction buffer
         if (entry.ExtractionBuffer is { Count: > 0 })
         {
@@ -292,6 +308,8 @@ public static partial class SessionSnapshotSerializer
         }
 
     }
+
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
 
     private static void DeleteSnapshotFile(string filePath)
     {
