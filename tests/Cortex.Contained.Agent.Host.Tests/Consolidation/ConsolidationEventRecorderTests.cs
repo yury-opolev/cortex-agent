@@ -86,4 +86,32 @@ public sealed class ConsolidationEventRecorderTests
         Assert.DoesNotContain("Lyon", draft.Payload.ToJsonString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Paris", draft.Payload.ToJsonString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task MemoryVerified_CarriesIdsKindVerdictActionAndRefsOnly()
+    {
+        await this.Recorder().MemoryVerifiedAsync(7, "gym", VerifyKinds.Fact, VerifyVerdicts.Outdated, VerifyActions.Updated, ["msg:11"], CancellationToken.None);
+
+        var draft = Assert.Single(this.drafts);
+        Assert.Equal(EventTypes.MemoryVerified, draft.Type);
+        Assert.Equal(AuthorKinds.System, draft.AuthorKind);
+        Assert.Equal("nightly:7", draft.RunId);
+        Assert.Equal(["memoryId", "kind", "verdict", "action", "refs"], draft.Payload.Select(p => p.Key).ToArray());
+        Assert.Equal("outdated", draft.Payload["verdict"]!.GetValue<string>());
+        Assert.Equal("msg:11", draft.Payload["refs"]![0]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task MemoryInvalidated_WithExplicitEvidence_UsesThoseRefs()
+    {
+        var victim = new HygieneMemory("fresh", "text", ConsolidationTestKit.Local(29, 23), ConsolidationTestKit.Local(29, 23), ["msg:11"]);
+
+        await this.Recorder().MemoryInvalidatedAsync(7, new HygieneInvalidation(victim, HygieneReasons.Unsupported, null), ["msg:14"], CancellationToken.None);
+
+        var draft = Assert.Single(this.drafts);
+        Assert.Equal("unsupported", draft.Payload["reason"]!.GetValue<string>());
+        Assert.Equal("msg:11", draft.Payload["sources"]![0]!.GetValue<string>());
+        Assert.Equal("msg:14", draft.Payload["evidenceRefs"]![0]!.GetValue<string>());
+        Assert.Null(draft.Payload["supersededBy"]);
+    }
 }

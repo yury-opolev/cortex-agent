@@ -69,6 +69,9 @@ public static class EventTypes
     /// <summary>The nightly hygiene deleted a contradicted, superseded or expired memory (ids and source refs only).</summary>
     public const string MemoryInvalidated = "memory_invalidated";
 
+    /// <summary>memory_verify updated or invalidated a memory against the owner's words (ids, kind, verdict, action, refs only).</summary>
+    public const string MemoryVerified = "memory_verified";
+
     /// <summary>A self-notes/skill change was proposed (ids, target, op count, risk and factors only).</summary>
     public const string RuleProposed = "rule_proposed";
 
