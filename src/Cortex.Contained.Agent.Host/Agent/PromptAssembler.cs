@@ -36,6 +36,7 @@ internal sealed partial class PromptAssembler
     private readonly IConversationDigestStore? digests;
     private readonly Func<bool>? notifyNote;
     private readonly Func<bool>? groundingNote;
+    private readonly Func<bool>? memoryNote;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -60,8 +61,10 @@ internal sealed partial class PromptAssembler
         StateSnapshotBuilder? stateSnapshots = null,
         IConversationDigestStore? digests = null,
         Func<bool>? notifyNote = null,
-        Func<bool>? groundingNote = null)
+        Func<bool>? groundingNote = null,
+        Func<bool>? memoryNote = null)
     {
+        this.memoryNote = memoryNote;
         this.digests = digests;
         this.notifyNote = notifyNote;
         this.groundingNote = groundingNote;
@@ -126,7 +129,9 @@ internal sealed partial class PromptAssembler
             ["coding_relay"] = config.CodingRelay,
         };
 
+        // The memory section is static (cache-stable) and only shown while the memory tools are (MemoryDisabledToolGate).
         var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values)
+            + (this.memoryNote?.Invoke() == true ? Memory.MemorySources.MemorySection : string.Empty)
             + Memory.MemorySources.TruthfulnessRule;
         if (this.notifyNote?.Invoke() == true)
         {

@@ -60,6 +60,16 @@ public static class MemorySources
         + "or event_get). Retract only if the source contradicts it; if the source is unknown, say you are not sure instead "
         + "of apologising.";
 
+    /// <summary>
+    /// The system-prompt memory section: what long-term memory is for, not how to use it. Appended right before
+    /// <see cref="TruthfulnessRule"/> while the memory tools are enabled; static, so the prompt cache is unaffected.
+    /// </summary>
+    public const string MemorySection =
+        "\n\n## Memory\n"
+        + "You have a long-term memory of what you have learned about the owner across conversations: their preferences, "
+        + "facts about their life, plans and past decisions. It is not in this prompt. Look it up with `memory_search` "
+        + "whenever what you know about the owner could matter; past conversations themselves are in `history_search`.";
+
     /// <summary><c>msg:&lt;rowId&gt;</c>.</summary>
     public static string Message(long rowId) => MessagePrefix + rowId.ToString(CultureInfo.InvariantCulture);
 

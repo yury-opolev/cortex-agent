@@ -153,6 +153,11 @@ public class MemorySearchToolTests
         Assert.Contains("Check for later corrections before presenting it as current.", description, StringComparison.Ordinal);
         Assert.Contains("It does not mean the event never happened.", description, StringComparison.Ordinal);
         Assert.Contains("Do not infer invention from a missing source. Acknowledge a real error when evidence supports it.", description, StringComparison.Ordinal);
-        Assert.Contains("Normally one lookup; a second read is fine when it matters.", description, StringComparison.Ordinal);
+        Assert.StartsWith("Search your long-term memory: what you have learned about the owner (preferences, facts, plans, past decisions).", description, StringComparison.Ordinal);
+        Assert.Contains("Use it whenever what you know about the owner could matter to the answer.", description, StringComparison.Ordinal);
+        Assert.Contains("A stored memory proves what was recorded then, not that it is still true.", description, StringComparison.Ordinal);
+        Assert.Contains("No hits means nothing was found among the searched memories.", description, StringComparison.Ordinal);
+        Assert.DoesNotContain("Normally one lookup", description, StringComparison.Ordinal);
+        Assert.DoesNotContain("Do not search for greetings", description, StringComparison.Ordinal);
     }
 }
