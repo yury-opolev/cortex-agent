@@ -123,7 +123,7 @@ public sealed class VerifyCandidateFinder
 
         foreach (var entry in ranked.Values.OrderBy(e => e.Rank).ThenBy(e => e.Seen))
         {
-            if (Eligible(entry.Memory) && entry.Memory.CreatedAt <= chunk.LastMessageAt && ids.Add(entry.Memory.MemoryId))
+            if (Eligible(entry.Memory) && entry.Memory.UpdatedAt <= chunk.LastMessageAt && ids.Add(entry.Memory.MemoryId))
             {
                 result.Add(new VerifyCandidate(entry.Memory, FromChunk: false));
             }

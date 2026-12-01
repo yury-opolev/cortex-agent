@@ -23,8 +23,22 @@ public sealed class MemoryInvalidatorTests : IDisposable
 
     public void Dispose() => this.consolidation.Dispose();
 
-    private void Stored(string content, params string[] sources) =>
-        this.memories.GetAsync("old", Arg.Any<CancellationToken>()).Returns(new MemoryResult { MemoryId = "old", Content = content, Sources = [.. sources] });
+    private void Stored(string content, params string[] sources) => this.Stored(content, this.victim.UpdatedAt, sources);
+
+    private void Stored(string content, DateTimeOffset updatedAt, params string[] sources) =>
+        this.memories.GetAsync("old", Arg.Any<CancellationToken>()).Returns(new MemoryResult { MemoryId = "old", Content = content, Sources = [.. sources], UpdatedAt = updatedAt });
+
+    [Fact]
+    public async Task VictimUpdatedMeanwhile_EvenWithSameContent_IsNotDeleted()
+    {
+        this.Stored("Lives in Lyon", this.victim.UpdatedAt.AddMinutes(1), "msg:1");
+
+        var deleted = await new MemoryInvalidator(this.consolidation, this.memories)
+            .InvalidateAsync(new HygieneInvalidation(this.victim, HygieneReasons.Expired, null), CancellationToken.None);
+
+        Assert.False(deleted);
+        await this.memories.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default);
+    }
 
     [Fact]
     public async Task Contradicted_UnionsSourcesIntoTheSurvivor_ThenDeletes()

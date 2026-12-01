@@ -81,6 +81,47 @@ public sealed class MemoryVerifyWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdateAsync_UnderlyingUpdateThrows_ReleasesTheLock()
+    {
+        this.memories.UpdateAsync(default!, default, default, default, default, default).ReturnsForAnyArgs<MemoryResult?>(_ => throw new InvalidOperationException("boom"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => this.Writer().UpdateAsync(new VerifyUpdate(this.seen, NewText, ["msg:11"]), CancellationToken.None));
+
+        await this.AssertLockFreeAsync();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_StaleOutcome_ReleasesTheLock()
+    {
+        this.Stored("The owner trains on Fridays", this.seen.UpdatedAt, "msg:3");
+
+        Assert.Equal(VerifyWriteOutcome.Stale, await this.Writer().UpdateAsync(new VerifyUpdate(this.seen, NewText, ["msg:11"]), CancellationToken.None));
+
+        await this.AssertLockFreeAsync();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RereadsOnlyAfterTheLockIsAcquired()
+    {
+        await this.consolidation.AcquireConsolidationLockAsync(CancellationToken.None);
+        var pending = this.Writer().UpdateAsync(new VerifyUpdate(this.seen, NewText, ["msg:11"]), CancellationToken.None);
+
+        await Task.Delay(200);
+        Assert.False(pending.IsCompleted);
+        await this.memories.DidNotReceiveWithAnyArgs().GetAsync(default!, default);
+
+        this.consolidation.ReleaseConsolidationLock();
+        Assert.Equal(VerifyWriteOutcome.Applied, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        await this.memories.Received(1).GetAsync("gym", Arg.Any<CancellationToken>());
+    }
+
+    private async Task AssertLockFreeAsync()
+    {
+        await this.consolidation.AcquireConsolidationLockAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        this.consolidation.ReleaseConsolidationLock();
+    }
+
+    [Fact]
     public async Task InvalidateAsync_Unchanged_DeletesThroughTheInvalidatorAsUnsupported()
     {
         var outcome = await this.Writer().InvalidateAsync(this.seen, CancellationToken.None);

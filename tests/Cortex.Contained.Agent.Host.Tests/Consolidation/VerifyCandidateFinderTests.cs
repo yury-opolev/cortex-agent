@@ -92,6 +92,19 @@ public sealed class VerifyCandidateFinderTests
     }
 
     [Fact]
+    public async Task FindAsync_SearchHit_UpdatedAfterTheChunk_IsExcluded_UpdatedBefore_IsIncluded()
+    {
+        var updatedAfter = new HygieneMemory("after", "text of after", ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(29, 23), ["msg:3"]);
+        var updatedBefore = new HygieneMemory("before", "text of before", ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(20, 9), ["msg:3"]);
+        this.source.Memories.AddRange([updatedAfter, updatedBefore]);
+        this.source.Hits[Long1] = ["after", "before"];
+
+        var found = await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);
+
+        Assert.Equal(["before"], found.Select(c => c.Memory.MemoryId));
+    }
+
+    [Fact]
     public async Task MemoryVerifySource_SearchAsync_RunsAHybridSearchWithoutAFloor()
     {
         var search = Substitute.For<IHybridMemorySearch>();
