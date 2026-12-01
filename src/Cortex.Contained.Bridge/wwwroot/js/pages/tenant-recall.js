@@ -30,8 +30,9 @@ function tenantRecallPage() {
         connected: true,
         statusTimer: null,
         backfillRunning: false,
-        sourceBackfillRunning: false,
-        sourceBackfillResult: "",
+        sourceBackfill: null,
+        sourceBackfillTimer: null,
+        sourceBackfillPollFailures: 0,
 
         // ── Off-machine evaluation copies to delete (D3) ─────────
         offsite: { password: "", busy: "" },
@@ -58,13 +59,14 @@ function tenantRecallPage() {
         showBulkDeleteModal: false,
 
         async init() {
-            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine()]);
+            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill()]);
             this.statusTimer = setInterval(() => this.loadStatus(), 5000);
             await this.refreshPreview();
         },
 
         destroy() {
             if (this.statusTimer) clearInterval(this.statusTimer);
+            this.stopSourceBackfillPolling();
         },
 
         // ── Settings ─────────────────────────────────────────────
@@ -274,8 +276,11 @@ function tenantRecallPage() {
         async pollSourceBackfill() {
             try {
                 this.applySourceBackfill(await api.get(this.sourceBackfillBase()));
+                this.sourceBackfillPollFailures = 0;
             } catch {
-                // Transient (agent restarting); the next tick retries while the job was running.
+                // Transient (agent restarting): the next tick retries; give up after ~30 s so a gone agent
+                // or tenant does not keep a 2 s loop alive.
+                if (++this.sourceBackfillPollFailures >= 15) this.stopSourceBackfillPolling();
             }
         },
 
