@@ -82,14 +82,16 @@ public sealed class VerifyCandidateFinderTests
     }
 
     [Fact]
-    public async Task FindAsync_MemoryCreatedAfterTheOwnerDay_IsNotFromChunk()
+    public async Task FindAsync_MemoryExtractedAfterMidnight_IsStillFromChunk()
     {
+        // Extraction runs at compaction, often after midnight (idle compaction, the night job): still the chunk's result.
         this.source.Memories.Add(new HygieneMemory("next", "text of next", ConsolidationTestKit.Local(30, 1), ConsolidationTestKit.Local(30, 1), ["msg:11"]));
 
         var found = await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);
 
-        Assert.Empty(found);
+        Assert.True(Assert.Single(found).FromChunk);
     }
+
     [Fact]
     public async Task FindAsync_SearchesOncePerLongOwnerMessageOnly()
     {

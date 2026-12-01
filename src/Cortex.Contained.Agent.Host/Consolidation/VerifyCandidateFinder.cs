@@ -60,8 +60,9 @@ public sealed class MemoryVerifySource : IVerifyMemorySource
 
 /// <summary>
 /// The memories related to one chunk (spec "Related memories"): first those created from the chunk (their <c>msg:</c>
-/// sources point into it and that were created while the chunk's day was running, see <see cref="VerifyChunk.CreatedBefore"/>:
-/// merges add today's <c>msg:</c> refs to old memories, which must not make them "from the chunk"), then the top 3 hits of one hybrid search per owner message of at least
+/// sources point into it and they were created at or after the chunk's first message — extraction runs at compaction,
+/// often after midnight; merges add today's <c>msg:</c> refs to old memories, which must not make them "from the chunk"),
+/// then the top 3 hits of one hybrid search per owner message of at least
 /// <c>verifyMinQueryChars</c>, merged by best rank (ties: first seen). Owner-edited and quarantined memories are excluded,
 /// and so are search hits updated after the chunk's last message (the time rule does not apply to memories created from
 /// the chunk). A memory that merely cites the chunk but was created earlier (an extraction merge adds today's refs to old
@@ -133,7 +134,7 @@ public sealed class VerifyCandidateFinder
 
         return [.. result.Take(Math.Max(0, maxMemories))];
 
-        bool CreatedInChunk(HygieneMemory memory) => memory.CreatedAt >= chunk.FirstMessageAt && memory.CreatedAt < chunk.CreatedBefore;
+        bool CreatedInChunk(HygieneMemory memory) => memory.CreatedAt >= chunk.FirstMessageAt;
 
         bool Eligible(HygieneMemory memory) => !memory.OwnerEdited && !quarantined.Contains(memory.MemoryId);
     }
