@@ -93,7 +93,7 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
         }
 
         await this.memories.Received(1).IngestAsync(
-            "An invented fact", Arg.Any<string?>(), Arg.Any<List<string>?>(), true, Sources("msg:42", "ev_b", "ev_a"), Arg.Any<CancellationToken>());
+            "An invented fact", Arg.Any<string?>(), Arg.Any<List<string>?>(), true, Sources("ev_a", "ev_b", "msg:42"), Arg.Any<CancellationToken>());
     }
 
     [Fact]

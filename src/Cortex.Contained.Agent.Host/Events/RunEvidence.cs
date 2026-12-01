@@ -1,4 +1,4 @@
-using System.Collections.Frozen;
+using Cortex.Contained.Agent.Host.Events.Grounding;
 
 namespace Cortex.Contained.Agent.Host.Events;
 
@@ -12,17 +12,12 @@ public sealed class RunEvidence
     /// <summary>Ids remembered per run; the oldest are dropped first.</summary>
     internal const int MaxKept = 50;
 
-    // A memory is not evidence for itself.
-    private static readonly FrozenSet<string> memoryTools = FrozenSet.ToFrozenSet(
-        ["memory_search", "memory_get", "memory_ingest", "memory_update", "memory_delete"],
-        StringComparer.Ordinal);
-
     private readonly Lock gate = new();
     private readonly List<string> ids = [];
-    private IReadOnlyList<string> inherited = [];
+    private readonly List<string> inherited = [];
 
-    /// <summary>True when the result of <paramref name="toolName"/> may back a memory.</summary>
-    public static bool CountsAsEvidence(string toolName) => !memoryTools.Contains(toolName);
+    /// <summary>True when the result of <paramref name="toolName"/> may back a memory (not memory tools, sends, notes and other housekeeping).</summary>
+    public static bool CountsAsEvidence(string toolName) => EvidenceCapture.IsEvidenceTool(toolName);
 
     /// <summary>Appends <paramref name="evidenceId"/> (a successful, recorded tool result).</summary>
     public void Add(string evidenceId)
@@ -38,13 +33,13 @@ public sealed class RunEvidence
         }
     }
 
-    /// <summary>Evidence of another run (e.g. the subagent a follow-up turn reports on), newest first; used after this run's own.</summary>
+    /// <summary>Appends evidence of another run (e.g. a subagent a follow-up turn reports on), newest first; cited after this run's own and earlier inherited ids.</summary>
     public void Inherit(IReadOnlyList<string> newestFirst)
     {
         ArgumentNullException.ThrowIfNull(newestFirst);
         lock (this.gate)
         {
-            this.inherited = newestFirst;
+            this.inherited.AddRange(newestFirst);
         }
     }
 

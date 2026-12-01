@@ -98,7 +98,7 @@ internal sealed class MemoryUpdateTool : IAgentTool
             var turn = Memory.MemorySources.CurrentTurn();
             if (result is not null && turn.Count > 0)
             {
-                await this.memoryService.AddSourcesAsync(id, turn, Memory.MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
+                await Memory.MemorySourceWriter.AddSourcesKindAwareAsync(this.memoryService, id, turn, cancellationToken).ConfigureAwait(false);
             }
 
             if (result is null)

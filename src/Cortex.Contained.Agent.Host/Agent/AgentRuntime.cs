@@ -1467,6 +1467,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 if (pending.SubagentTaskId is not null)
                 {
                     consumedSubagentTaskIds.Add(pending.SubagentTaskId);
+                    if (Events.RunScope.Current is { } currentRun)
+                    {
+                        this.subagentEvidence?.Inherit(currentRun, pending.SubagentTaskId);
+                    }
                 }
 
                 var pendingBehavior = MessageSourceBehavior.For(pending.Source);

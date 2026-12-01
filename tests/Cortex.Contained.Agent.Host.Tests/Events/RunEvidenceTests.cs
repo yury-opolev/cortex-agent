@@ -30,7 +30,7 @@ public sealed class RunEvidenceTests
             await this.RecordAsync("grep", ok: true);
             await this.RecordAsync("memory_ingest", ok: true);
 
-            Assert.Equal(["ev_004", "ev_001"], MemorySources.CurrentTurn());
+            Assert.Equal(["ev_001", "ev_004"], MemorySources.CurrentTurn());
         }
     }
 
@@ -44,7 +44,7 @@ public sealed class RunEvidenceTests
                 await this.RecordAsync("run_command", ok: true);
             }
 
-            Assert.Equal(["ev_007", "ev_006", "ev_005", "ev_004", "ev_003"], MemorySources.CurrentTurn());
+            Assert.Equal(["ev_003", "ev_004", "ev_005", "ev_006", "ev_007"], MemorySources.CurrentTurn());
         }
     }
 
@@ -56,7 +56,7 @@ public sealed class RunEvidenceTests
         {
             await this.RecordAsync("run_command", ok: true);
 
-            Assert.Equal(["msg:42", "ev_001"], MemorySources.CurrentTurn());
+            Assert.Equal(["ev_001", "msg:42"], MemorySources.CurrentTurn());
         }
     }
 
@@ -83,7 +83,7 @@ public sealed class RunEvidenceTests
         var followUp = this.FollowUp("sa-1");
         using (RunScope.Begin(followUp))
         {
-            Assert.Equal(["ev_002", "ev_001"], MemorySources.CurrentTurn());
+            Assert.Equal(["ev_001", "ev_002"], MemorySources.CurrentTurn());
         }
     }
 
@@ -103,7 +103,7 @@ public sealed class RunEvidenceTests
         {
             await this.RecordAsync("file_read", ok: true);
 
-            Assert.Equal(["ev_005", "ev_004", "ev_003", "ev_002", "ev_001"], MemorySources.CurrentTurn());
+            Assert.Equal(["ev_001", "ev_002", "ev_003", "ev_004", "ev_005"], MemorySources.CurrentTurn());
         }
     }
 
@@ -161,6 +161,106 @@ public sealed class RunEvidenceTests
 
         Assert.Equal(6, results.SelectMany(r => r).Distinct().Count());
         Assert.All(results, r => Assert.Equal(3, r.Count));
+    }
+
+    [Fact]
+    public async Task CurrentTurn_FollowUpDrainsSecondCompletion_OwnThenFirstThenSecondCappedAtFive()
+    {
+        using (RunScope.Begin(RunProvenance.ForSubagent("sa-1")))
+        {
+            await this.RecordAsync("run_command", ok: true);
+            await this.RecordAsync("run_command", ok: true);
+        }
+
+        using (RunScope.Begin(RunProvenance.ForSubagent("sa-2")))
+        {
+            await this.RecordAsync("grep", ok: true);
+            await this.RecordAsync("grep", ok: true);
+        }
+
+        var followUp = this.FollowUp("sa-1");
+        using (RunScope.Begin(followUp))
+        {
+            await this.RecordAsync("file_read", ok: true);
+            this.subagents.Inherit(RunScope.Current!, "sa-2");
+
+            // newest-first priority: own ev_005, sa-1 ev_002, ev_001, sa-2 ev_004, ev_003 → store order is the reverse
+            Assert.Equal(["ev_003", "ev_004", "ev_001", "ev_002", "ev_005"], MemorySources.CurrentTurn());
+        }
+    }
+
+    [Fact]
+    public void Inherit_Twice_AppendsAndDeduplicates()
+    {
+        var evidence = new RunEvidence();
+        evidence.Inherit(["ev_b", "ev_a"]);
+        evidence.Inherit(["ev_d", "ev_a"]);
+
+        Assert.Equal(["ev_b", "ev_a", "ev_d"], evidence.Resolve(5));
+    }
+
+    [Fact]
+    public void Add_BeyondFiftyIds_KeepsTheNewest()
+    {
+        var evidence = new RunEvidence();
+        for (var i = 1; i <= 60; i++)
+        {
+            evidence.Add($"ev_{i:D3}");
+        }
+
+        var all = evidence.Own(100);
+        Assert.Equal(RunEvidence.MaxKept, all.Count);
+        Assert.Equal("ev_060", all[0]);
+        Assert.Equal("ev_011", all[^1]);
+    }
+
+    [Fact]
+    public void Add_BeyondTaskCap_EvictsTheOldestSubagent()
+    {
+        var index = new SubagentEvidenceIndex();
+        for (var i = 0; i <= SubagentEvidenceIndex.MaxTasks; i++)
+        {
+            index.Add($"sa-{i}", $"ev_{i}");
+        }
+
+        var evicted = RunProvenance.ForMessage(new AgentMessage { Source = AgentMessageSource.SubagentCompletion, ConversationId = "c", ChannelId = "ch", Text = "t", SubagentTaskId = "sa-0" });
+        var kept = RunProvenance.ForMessage(new AgentMessage { Source = AgentMessageSource.SubagentCompletion, ConversationId = "c", ChannelId = "ch", Text = "t", SubagentTaskId = "sa-1" });
+        index.Inherit(evicted);
+        index.Inherit(kept);
+
+        Assert.Empty(evicted.Evidence.Resolve(5));
+        Assert.Equal(["ev_1"], kept.Evidence.Resolve(5));
+    }
+
+    [Theory]
+    [InlineData("send_message")]
+    [InlineData("todos_write")]
+    [InlineData("self_notes_write")]
+    [InlineData("sub_agent_start")]
+    [InlineData("history_read")]
+    [InlineData("event_get")]
+    [InlineData("MEMORY_SEARCH")]
+    [InlineData("memory_delete")]
+    public void CountsAsEvidence_HousekeepingAndMemoryTools_IsFalse(string tool) =>
+        Assert.False(RunEvidence.CountsAsEvidence(tool));
+
+    [Theory]
+    [InlineData("run_command")]
+    [InlineData("file_read")]
+    [InlineData("mcp__calendar__list")]
+    public void CountsAsEvidence_RealTools_IsTrue(string tool) =>
+        Assert.True(RunEvidence.CountsAsEvidence(tool));
+
+    [Fact]
+    public void UserMessageCopy_SharesTheRunEvidence()
+    {
+        var run = new RunProvenance("run_k", AuthorKinds.Main, null, "ch", null);
+
+        var copy = run with { UserMessageRowId = 5 };
+        run.Evidence.Add("ev_a");
+
+        Assert.Same(run.Evidence, copy.Evidence);
+        Assert.Equal(["ev_a"], copy.Evidence.Resolve(5));
     }
 
     private RunProvenance FollowUp(string subagentId)

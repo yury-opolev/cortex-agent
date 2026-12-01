@@ -40,11 +40,17 @@ public sealed class SubagentEvidenceIndex
     public void Inherit(RunProvenance run)
     {
         ArgumentNullException.ThrowIfNull(run);
-        if (run.SourceSubagentId is not { } taskId)
+        if (run.SourceSubagentId is { } taskId)
         {
-            return;
+            this.Inherit(run, taskId);
         }
+    }
 
+    /// <summary>Lets <paramref name="run"/> also cite subagent <paramref name="taskId"/>'s evidence (e.g. a completion consumed mid-turn), after what it already cites.</summary>
+    public void Inherit(RunProvenance run, string taskId)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         RunEvidence? evidence;
         lock (this.gate)
         {

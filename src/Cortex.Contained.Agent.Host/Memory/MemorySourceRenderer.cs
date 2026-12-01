@@ -29,7 +29,7 @@ public interface IMessageSourceLookup
 /// </summary>
 public sealed partial class MemorySourceRenderer
 {
-    /// <summary>Most references shown per memory (the most recent ones).</summary>
+    /// <summary>Most references shown per memory (chosen by kind, then recency).</summary>
     public const int MaxShown = 2;
 
     private readonly IMessageSourceLookup? lookup;
@@ -84,7 +84,24 @@ public sealed partial class MemorySourceRenderer
         _ => role,
     };
 
-    private static IEnumerable<string> Shown(IReadOnlyList<string> sources) => sources.Skip(Math.Max(0, sources.Count - MaxShown));
+    // The most telling references: owner edit, recorded message, inferred message, then evidence, then the rest;
+    // newest first within a kind. Shown in that kind order (stored order within a kind).
+    private static IEnumerable<string> Shown(IReadOnlyList<string> sources) =>
+        sources
+            .Select((reference, index) => (Reference: reference, Index: index, Rank: Rank(MemorySources.Parse(reference).Kind)))
+            .OrderBy(s => s.Rank).ThenByDescending(s => s.Index)
+            .Take(MaxShown)
+            .OrderBy(s => s.Rank).ThenBy(s => s.Index)
+            .Select(s => s.Reference);
+
+    private static int Rank(MemorySourceKind kind) => kind switch
+    {
+        MemorySourceKind.OwnerEdit => 0,
+        MemorySourceKind.Message => 1,
+        MemorySourceKind.InferredMessage => 2,
+        MemorySourceKind.Event => 3,
+        _ => 4,
+    };
 
     private static string Describe(MemorySourceRef source, IReadOnlyDictionary<long, MessageSourceInfo>? resolved)
     {

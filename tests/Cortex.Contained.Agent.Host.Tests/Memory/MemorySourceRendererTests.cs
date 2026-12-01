@@ -56,10 +56,10 @@ public sealed class MemorySourceRendererTests
     }
 
     [Fact]
-    public void Render_ManySources_ShowsLatestTwoAndCount()
+    public void Render_ManySources_ShowsOwnerEditAndNewestMessageAndCount()
     {
         Assert.Equal(
-            "Source: user, discord-dm, 2026-06-28 (msg:18233); owner edit, 2026-11-28 +2 more",
+            "Source: owner edit, 2026-11-28; user, discord-dm, 2026-06-28 (msg:18233) +2 more",
             MemorySourceRenderer.Render(["msg:1", "msg:2", "msg:18233", "owner-edit:2026-11-28"], Rows));
     }
 
