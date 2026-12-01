@@ -67,7 +67,8 @@ public sealed partial class NightEndToEndTests : IAsyncDisposable
         this.llm.Answer(this.Answer);
         var messageId = await this.db.Store.SaveMessageAsync("owner", "webchat-default", "user", "Please always use 24-hour times.", ConsolidationTestKit.Local(29, 18));
         this.memories.Add(new HygieneMemory("dentist", "Dentist appointment on 2026-11-27", ConsolidationTestKit.Local(20, 9), ConsolidationTestKit.Local(20, 9), [$"msg:{messageId}"]));
-        var options = new ConsolidationOptions();
+        // This night exercises review and curate, which are paused by default (increment 2 redesigns them).
+        var options = new ConsolidationOptions { PausedSteps = string.Empty };
         var models = Substitute.For<IModelProvider>();
         models.MemoryModel.Returns("memory-model");
         var events = new ConsolidationEventRecorder(this.db.Store, time, NullLogger<ConsolidationEventRecorder>.Instance);
