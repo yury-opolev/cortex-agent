@@ -188,7 +188,7 @@ public sealed class MemoryManagementService : IMemoryManagementService, IMemoryC
 
         if (addSources is { Count: > 0 })
         {
-            await this.memoryService.AddSourcesAsync(memoryId, addSources, MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
+            await this.memoryService.AddSourcesAsync(memoryId, addSources, MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, cancellationToken).ConfigureAwait(false);
             result = await this.memoryService.GetAsync(memoryId, cancellationToken).ConfigureAwait(false) ?? result;
         }
 

@@ -105,3 +105,32 @@ filters them, nothing more.
 - Rendering: the four line forms, deleted row, "+N more".
 - Purge: all-inside → dependent; mixed → references pruned; no recorded sources → time window.
 - Backfill: matches above threshold become `inferred:`, below stay empty, idempotent.
+
+## Amendment 2026-12-01: run evidence as sources
+
+"Filling it" item 4 left memories written by scheduled-task, timer and subagent runs (and follow-up turns on a subagent's
+completion) with no source, and a conversation turn cited only the owner's message even when the fact came from a tool
+result. Now:
+
+- Each run (`RunProvenance.Evidence`, a thread-safe `RunEvidence`) collects the evidence ids (`ev_…`) of its **successful**
+  tool results, appended by `ToolEventRecorder.RecordResultAsync` once the event is stored. Memory tools' own results
+  (`memory_search`, `memory_get`, `memory_ingest`, `memory_update`, `memory_delete`) are excluded: a memory is not
+  evidence for itself. Storage locked or recording failed → no id → nothing added (no waiting).
+- `memory_ingest` / `memory_update` sources (`MemorySources.CurrentTurn`), in **storage order** (oldest first; the list
+  is appended to, capped from the front and rendered from the back): up to 5 of the run's evidence ids, oldest to
+  newest, then the owner's message `msg:<rowId>` last when the run has one (most prominent, most protected). No
+  evidence and no owner message → empty.
+- Which tools count: `EvidenceCapture.IsEvidenceTool` (case-insensitive). Memory tools and housekeeping tools
+  (`send_message`, `todos_write`, `self_notes_write`, `sub_agent_start`, `history_read`, `event_get`, …) never count.
+- A follow-up turn (`SourceSubagentId`) inherits the subagent's evidence: own evidence first, then the subagent's, at
+  most 5 evidence ids in total. A subagent completion consumed mid-turn (drained between tool rounds) is inherited
+  too, after what the run already cites (`SubagentEvidenceIndex.Inherit(run, taskId)`; inherited ids append and
+  deduplicate). The link is an in-memory `SubagentEvidenceIndex` (task id → its recent evidence ids, bounded to
+  256 tasks; a run keeps at most 50 ids); the grounding cache is not reused because it only exists while grounding is
+  enabled.
+- **Kind-aware cap.** `MemorySources.Merge` (in-memory merges, e.g. a new memory) drops `ev_` references first (oldest first) when over 20, then other non-pinned references; owner-edit stays pinned. The same rule runs atomically in the store: memory-mcp's `AddSourcesAsync` takes optional *evict-first prefixes* (Cortex passes `MemorySources.EvictFirstPrefixes` = `ev_` from consolidation, `memory_update` and owner edits), ranking pinned values first, then non-evict-first, then newest, in one statement, so concurrent writers (owner edit, run evidence, prune/quarantine steps) never overwrite each other. Null prefixes keep the oldest-first rule (backfill).
+- **Rendering.** `memory_search`/`memory_get` still show at most 2 references plus "+N more", chosen by kind: owner
+  edit, `msg:`, `inferred:msg:`, then the newest `ev_`; newest first within a kind.
+- Best effort: the evidence is in memory, so after a restart a follow-up has no subagent evidence and cites only its
+  own (empty is acceptable; a restart fallback is deferred). Consolidation already classifies `ev_` sources by trust
+  (`RefTrustResolver`).

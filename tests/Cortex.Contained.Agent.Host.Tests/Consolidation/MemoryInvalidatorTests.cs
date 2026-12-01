@@ -17,7 +17,7 @@ public sealed class MemoryInvalidatorTests : IDisposable
     public MemoryInvalidatorTests()
     {
         this.consolidation = new MemoryConsolidationService(Substitute.For<ILlmClient>(), this.memories, NullLogger<MemoryConsolidationService>.Instance);
-        this.memories.AddSourcesAsync(default!, default!, default, default).ReturnsForAnyArgs(true);
+        this.memories.AddSourcesAsync(default!, default!, default, default, default).ReturnsForAnyArgs(true);
         this.memories.DeleteAsync(default!, default).ReturnsForAnyArgs(true);
     }
 
@@ -37,7 +37,7 @@ public sealed class MemoryInvalidatorTests : IDisposable
         Assert.True(deleted);
         Received.InOrder(() =>
         {
-            this.memories.AddSourcesAsync("new", Arg.Is<IReadOnlyCollection<string>>(s => s.Contains("msg:1")), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+            this.memories.AddSourcesAsync("new", Arg.Is<IReadOnlyCollection<string>>(s => s.Contains("msg:1")), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
             this.memories.DeleteAsync("old", Arg.Any<CancellationToken>());
         });
     }
@@ -50,7 +50,7 @@ public sealed class MemoryInvalidatorTests : IDisposable
         await new MemoryInvalidator(this.consolidation, this.memories)
             .InvalidateAsync(new HygieneInvalidation(this.victim, HygieneReasons.Expired, null), CancellationToken.None);
 
-        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default);
+        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default, default);
         await this.memories.Received(1).DeleteAsync("old", Arg.Any<CancellationToken>());
     }
 

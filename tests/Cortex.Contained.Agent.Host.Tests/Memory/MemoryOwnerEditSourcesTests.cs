@@ -57,7 +57,7 @@ public sealed class MemoryOwnerEditSourcesTests
         Received.InOrder(() =>
         {
             memories.UpdateAsync("m1", "y", null, null, null, Arg.Any<CancellationToken>());
-            memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(Expected)), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+            memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(Expected)), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
         });
     }
 

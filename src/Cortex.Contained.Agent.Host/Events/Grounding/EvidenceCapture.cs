@@ -23,7 +23,7 @@ public sealed partial class EvidenceCapture
             "sub_agent_read", "sub_agent_send", "sub_agent_set_goal", "sub_agent_start", "sub_agent_stop",
             "notify_mutes_list", "notify_mute", "notify_unmute",
         ],
-        StringComparer.Ordinal);
+        StringComparer.OrdinalIgnoreCase);
 
     private readonly IEvidenceValueCache cache;
     private readonly Func<GroundingOptions> options;

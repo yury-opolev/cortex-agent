@@ -68,7 +68,7 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
         Received.InOrder(() =>
         {
             this.memories.UpdateAsync("m1", null, "Invented title", null, null, Arg.Any<CancellationToken>());
-            this.memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "msg:42"), MemorySources.MaxSources, Arg.Any<CancellationToken>());
+            this.memories.AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "msg:42"), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
         });
     }
 
@@ -79,7 +79,35 @@ public sealed class MemoryWriteToolSourcesTests : IDisposable
             .ExecuteAsync("""{"id":"m1","title":"Invented title"}""", Context, CancellationToken.None);
 
         await this.memories.Received(1).UpdateAsync("m1", null, "Invented title", null, null, Arg.Any<CancellationToken>());
-        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default);
+        await this.memories.DidNotReceiveWithAnyArgs().AddSourcesAsync(default!, default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task MemoryIngest_RunWithOwnerMessageAndEvidence_RecordsBoth()
+    {
+        using (TurnFrom(42))
+        {
+            RunScope.Current!.Evidence.Add("ev_a");
+            RunScope.Current.Evidence.Add("ev_b");
+            await this.IngestTool().ExecuteAsync("""{"content":"An invented fact"}""", Context, CancellationToken.None);
+        }
+
+        await this.memories.Received(1).IngestAsync(
+            "An invented fact", Arg.Any<string?>(), Arg.Any<List<string>?>(), true, Sources("ev_a", "ev_b", "msg:42"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task MemoryUpdate_ScheduledRunWithEvidence_AddsEvidenceSources()
+    {
+        using (RunScope.Begin(new RunProvenance("run_s", AuthorKinds.ScheduledTask, "t1", "ch", null)))
+        {
+            RunScope.Current!.Evidence.Add("ev_a");
+            await new MemoryUpdateTool(this.memories, Substitute.For<IEmbeddingService>())
+                .ExecuteAsync("""{"id":"m1","title":"Invented title"}""", Context, CancellationToken.None);
+        }
+
+        await this.memories.Received(1).AddSourcesAsync(
+            "m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "ev_a"), MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, Arg.Any<CancellationToken>());
     }
 
     private static IDisposable TurnFrom(long rowId) =>

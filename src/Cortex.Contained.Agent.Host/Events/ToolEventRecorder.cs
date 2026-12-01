@@ -30,14 +30,16 @@ public sealed partial class ToolEventRecorder : IToolEventRecorder
     private readonly ILogger<ToolEventRecorder> logger;
     private readonly IStorageState? storage;
     private readonly EvidenceCapture? evidence;
+    private readonly SubagentEvidenceIndex? subagentEvidence;
 
-    public ToolEventRecorder(IEventLog log, ToolEventPayloads payloads, ILogger<ToolEventRecorder> logger, IStorageState? storage = null, EvidenceCapture? evidence = null)
+    public ToolEventRecorder(IEventLog log, ToolEventPayloads payloads, ILogger<ToolEventRecorder> logger, IStorageState? storage = null, EvidenceCapture? evidence = null, SubagentEvidenceIndex? subagentEvidence = null)
     {
         this.log = log;
         this.payloads = payloads;
         this.logger = logger;
         this.storage = storage;
         this.evidence = evidence;
+        this.subagentEvidence = subagentEvidence;
     }
 
     /// <inheritdoc />
@@ -69,6 +71,15 @@ public sealed partial class ToolEventRecorder : IToolEventRecorder
         if (evidenceId is not null && result.Success)
         {
             this.evidence?.CaptureResult(run, evidenceId, toolCall.Name, fullContent ?? result.Content);
+        }
+
+        if (evidenceId is not null && result.Success && run is not null && RunEvidence.CountsAsEvidence(toolCall.Name))
+        {
+            run.Evidence.Add(evidenceId);
+            if (run.AuthorKind == AuthorKinds.Subagent && run.AuthorId is not null)
+            {
+                this.subagentEvidence?.Add(run.AuthorId, evidenceId);
+            }
         }
 
         return evidenceId;

@@ -289,7 +289,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
 
     /// <summary>
     /// Adds <paramref name="added"/> to memory <paramref name="memoryId"/>'s sources in one atomic store update
-    /// (union, at most <see cref="MemorySources.MaxSources"/>, oldest dropped), so concurrent writers never lose an
+    /// (union, at most <see cref="MemorySources.MaxSources"/>, evidence dropped first, atomically in the store), so concurrent writers never lose an
     /// addition. Does not touch content or <c>UpdatedAt</c>. Returns false when there is nothing to add or the
     /// memory does not exist.
     /// </summary>
@@ -297,7 +297,7 @@ public sealed partial class MemoryConsolidationService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(added);
         return added.Count > 0
-            && await this.memoryService.AddSourcesAsync(memoryId, added, MemorySources.MaxSources, cancellationToken).ConfigureAwait(false);
+            && await this.memoryService.AddSourcesAsync(memoryId, added, MemorySources.MaxSources, MemorySources.EvictFirstPrefixes, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

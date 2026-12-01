@@ -47,8 +47,8 @@ public sealed class QuarantineAwareMemoryService : IMemoryService
         this.inner.FindWithAnySourceAsync(sources, cancellationToken);
 
     /// <inheritdoc />
-    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
-        this.inner.AddSourcesAsync(memoryId, sources, maxCount, cancellationToken);
+    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, IReadOnlyCollection<string>? evictFirstPrefixes, CancellationToken cancellationToken = default) =>
+        this.inner.AddSourcesAsync(memoryId, sources, maxCount, evictFirstPrefixes, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
