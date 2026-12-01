@@ -25,6 +25,9 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
     /// </summary>
     public long? UserMessageRowId { get; init; }
 
+    /// <summary>Evidence ids of this run's successful tool results (shared by copies of this record); a memory written in the run cites them.</summary>
+    public RunEvidence Evidence { get; } = new();
+
     /// <summary>The subagent whose completion this run processes (its runs' evidence backs the follow-up); null otherwise.</summary>
     public string? SourceSubagentId { get; init; }
 

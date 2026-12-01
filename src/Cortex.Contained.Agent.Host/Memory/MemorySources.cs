@@ -70,12 +70,31 @@ public static class MemorySources
     public static string OwnerEdit(DateTimeOffset at) =>
         OwnerEditPrefix + at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
+    /// <summary>Most evidence ids a single memory write cites.</summary>
+    public const int MaxEvidencePerWrite = 5;
+
     /// <summary>
-    /// The current turn's user message (<c>msg:&lt;rowId&gt;</c>) when the running turn started from one,
-    /// else empty (scheduled tasks, timers, subagents).
+    /// What the running turn cites for a memory it writes: the user message (<c>msg:&lt;rowId&gt;</c>) when the turn
+    /// started from one, then up to <see cref="MaxEvidencePerWrite"/> evidence ids of the run's successful tool
+    /// results (newest first; a follow-up on a subagent adds the subagent's). Empty when there is neither.
     /// </summary>
-    public static IReadOnlyList<string> CurrentTurn() =>
-        Events.RunScope.Current?.UserMessageRowId is { } rowId && rowId > 0 ? [Message(rowId)] : [];
+    public static IReadOnlyList<string> CurrentTurn()
+    {
+        var run = Events.RunScope.Current;
+        if (run is null)
+        {
+            return [];
+        }
+
+        var sources = new List<string>(1 + MaxEvidencePerWrite);
+        if (run.UserMessageRowId is { } rowId && rowId > 0)
+        {
+            sources.Add(Message(rowId));
+        }
+
+        sources.AddRange(run.Evidence.Resolve(MaxEvidencePerWrite));
+        return sources;
+    }
 
     /// <summary>
     /// <paramref name="existing"/> followed by the new references of <paramref name="added"/>, each once

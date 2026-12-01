@@ -281,12 +281,14 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.GroundingMetrics>());
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>();
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.IToolEventRecorder>(sp => new Cortex.Contained.Agent.Host.Events.ToolEventRecorder(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.IEventLog>(),
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.ToolEventPayloads>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Events.ToolEventRecorder>>(),
     sp.GetRequiredService<IStorageState>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Events.DeliveryRecorder>();
 builder.Services.Configure<Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions>(
     builder.Configuration.GetSection(Cortex.Contained.Agent.Host.Agent.ReplyRuleOptions.SectionName));
@@ -1438,7 +1440,8 @@ builder.Services.AddSingleton(sp =>
         notificationsGoverned: () =>
             sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>().Current.Enabled
             && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled,
-        evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>()));
+        evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>(),
+        subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes

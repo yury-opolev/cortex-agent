@@ -145,6 +145,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly Func<bool>? notificationsGoverned;
     private readonly Events.DeliveryReportBuilder? deliveryReports;
     private readonly Events.Grounding.EvidenceCapture? evidenceCapture;
+    private readonly Events.SubagentEvidenceIndex? subagentEvidence;
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
     private readonly Context.Digest.IConversationDigestStore digests;
@@ -235,8 +236,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         IOptionsMonitor<ReplyRuleOptions>? replyRuleOptions = null,
         Events.ReplyOutcomeRecorder? replyOutcomes = null,
         Func<bool>? notificationsGoverned = null,
-        Events.Grounding.EvidenceCapture? evidenceCapture = null)
+        Events.Grounding.EvidenceCapture? evidenceCapture = null,
+        Events.SubagentEvidenceIndex? subagentEvidence = null)
     {
+        this.subagentEvidence = subagentEvidence;
         this.evidenceCapture = evidenceCapture;
         this.replyRuleOptions = replyRuleOptions;
         this.replyOutcomes = replyOutcomes;
@@ -573,7 +576,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         this.metrics?.IncrementMessagesProcessed();
 
         // Every event this turn records (messages, tool calls, deliveries) carries this run's identity.
-        using var runScope = Events.RunScope.Begin(Events.RunProvenance.ForMessage(message));
+        var run = Events.RunProvenance.ForMessage(message);
+        this.subagentEvidence?.Inherit(run);
+        using var runScope = Events.RunScope.Begin(run);
 
         // Resolve the per-source processing policy once; all source-conditional branches below use it.
         var behavior = MessageSourceBehavior.For(message.Source);
