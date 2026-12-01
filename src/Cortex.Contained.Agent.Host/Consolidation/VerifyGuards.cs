@@ -34,6 +34,9 @@ public static class VerifyGuardNames
 
     /// <summary>Guard 6: the memory changed, gained an owner edit or was quarantined since the judge saw it.</summary>
     public const string Stale = "stale";
+
+    /// <summary>Guard 3b: <c>wrong</c> for a memory created from the chunk but merged with other content since (its content no longer comes only from this chunk).</summary>
+    public const string Merged = "merged";
 }
 
 /// <summary>Rules for a judge's replacement text (guard 4).</summary>
@@ -97,6 +100,8 @@ public static partial class VerifyText
 /// <summary>Code-enforced memory_verify guards 1–4 (guard 5, the cap, and guard 6, the re-read, are applied at write time).</summary>
 public static class VerifyGuards
 {
+    private static readonly TimeSpan MergeSlack = TimeSpan.FromSeconds(1);
+
     /// <summary>The guard that blocks <paramref name="verdict"/> on <paramref name="candidate"/>, or null when it may be applied.</summary>
     public static string? Check(VerifyVerdict verdict, VerifyCandidate candidate, IReadOnlyDictionary<string, RefOrigin> origins)
     {
@@ -115,7 +120,13 @@ public static class VerifyGuards
 
         if (string.Equals(verdict.Verdict, VerifyVerdicts.Wrong, StringComparison.Ordinal))
         {
-            return candidate.FromChunk ? null : VerifyGuardNames.NotFromChunk;
+            if (!candidate.FromChunk)
+            {
+                return VerifyGuardNames.NotFromChunk;
+            }
+
+            // Updated after creation (a merge or an earlier verify): the content is no longer only from this chunk.
+            return candidate.Memory.UpdatedAt > candidate.Memory.CreatedAt + MergeSlack ? VerifyGuardNames.Merged : null;
         }
 
         return VerifyText.Check(verdict.NewText, candidate.Memory.Content, verdict.Kind);

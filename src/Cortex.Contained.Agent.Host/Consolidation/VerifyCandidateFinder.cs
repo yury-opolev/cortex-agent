@@ -60,10 +60,12 @@ public sealed class MemoryVerifySource : IVerifyMemorySource
 
 /// <summary>
 /// The memories related to one chunk (spec "Related memories"): first those created from the chunk (their <c>msg:</c>
-/// sources point into it), then the top 3 hits of one hybrid search per owner message of at least
+/// sources point into it and that were created while the chunk's day was running, see <see cref="VerifyChunk.CreatedBefore"/>:
+/// merges add today's <c>msg:</c> refs to old memories, which must not make them "from the chunk"), then the top 3 hits of one hybrid search per owner message of at least
 /// <c>verifyMinQueryChars</c>, merged by best rank (ties: first seen). Owner-edited and quarantined memories are excluded,
-/// and so are search hits created after the chunk's last message (memories created from the chunk always are, so the
-/// time rule does not apply to them). At most <c>maxMemories</c>.
+/// and so are search hits updated after the chunk's last message (the time rule does not apply to memories created from
+/// the chunk). A memory that merely cites the chunk but was created earlier (an extraction merge adds today's refs to old
+/// memories) is only a search candidate and can never be judged <c>wrong</c>. At most <c>maxMemories</c>.
 /// </summary>
 public sealed class VerifyCandidateFinder
 {
@@ -115,7 +117,7 @@ public sealed class VerifyCandidateFinder
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var memory in createdFrom.OrderBy(m => m.CreatedAt).ThenBy(m => m.MemoryId, StringComparer.Ordinal))
         {
-            if (Eligible(memory) && ids.Add(memory.MemoryId))
+            if (Eligible(memory) && CreatedInChunk(memory) && ids.Add(memory.MemoryId))
             {
                 result.Add(new VerifyCandidate(memory, FromChunk: true));
             }
@@ -130,6 +132,8 @@ public sealed class VerifyCandidateFinder
         }
 
         return [.. result.Take(Math.Max(0, maxMemories))];
+
+        bool CreatedInChunk(HygieneMemory memory) => memory.CreatedAt >= chunk.FirstMessageAt && memory.CreatedAt < chunk.CreatedBefore;
 
         bool Eligible(HygieneMemory memory) => !memory.OwnerEdited && !quarantined.Contains(memory.MemoryId);
     }

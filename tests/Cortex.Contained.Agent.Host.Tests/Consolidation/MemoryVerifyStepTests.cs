@@ -313,6 +313,56 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
     }
 
     [Fact]
+    public async Task Wrong_OnAMemoryFromTheChunkMergedSince_IsBlocked()
+    {
+        this.source.Memories.Remove(Fresh);
+        this.source.Memories.Add(Fresh with { UpdatedAt = ConsolidationTestKit.Local(29, 23, 30), Sources = ["msg:11", "msg:12"] });
+        this.judge = _ => Verdicts("""{"memoryId":"fresh","kind":"fact","verdict":"wrong","refs":["msg:11"]}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Invalidated);
+        Assert.Equal(1, result.Counts["blocked_merged"]);
+    }
+
+    [Fact]
+    public async Task Wrong_OnAnOldMemoryCitingATodayMessage_IsBlocked()
+    {
+        this.source.Memories.Remove(Gym);
+        this.source.Memories.Add(Gym with { UpdatedAt = ConsolidationTestKit.Local(29, 9), Sources = ["msg:3", "msg:11"] });
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"fact","verdict":"wrong","refs":["msg:11"]}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Invalidated);
+        Assert.Equal(1, result.Counts["blocked_not_from_chunk"]);
+    }
+
+    [Fact]
+    public async Task AppliedChunk_PersistsTheNextChunkAsTheCursor_SoAResumeNeverRejudgesIt()
+    {
+        this.store.UpsertStep(7, ConsolidationSteps.Verify, MaintenanceStatuses.Running, null, 0, null);
+        this.judge = _ => Verdicts(GymOutdated);
+
+        await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal("2026-11-29|1|7|1", this.store.ListSteps(7).Single(s => s.Step == ConsolidationSteps.Verify).Cursor);
+    }
+
+    [Fact]
+    public async Task Resume_AfterAnAppliedChunk_ContinuesAtTheNextChunk()
+    {
+        this.days[Yesterday].AddRange(Enumerable.Range(40, 9).Select(i => VerifyChunksTests.Message(i, "assistant", new string('x', 1_400), 29, 10, i)));
+        this.days[Yesterday].Add(VerifyChunksTests.Message(31, "user", "Another note", 29, 20));
+        this.source.Hits["Another note"] = ["gym"];
+
+        await this.Step().RunAsync(this.Context("2026-11-29|1|7|1"), CancellationToken.None);
+
+        var request = Assert.Single(this.llm.Requests);
+        Assert.Contains("Another note", request.Messages[1].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain(GymMessage, request.Messages[1].Content, StringComparison.Ordinal);
+    }
+    [Fact]
     public async Task AssistantEvidence_IsBlocked()
     {
         this.judge = _ => Verdicts(GymOutdated.Replace("msg:11", "msg:12", StringComparison.Ordinal));

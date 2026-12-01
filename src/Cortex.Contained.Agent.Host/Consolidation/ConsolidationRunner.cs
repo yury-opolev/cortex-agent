@@ -172,6 +172,8 @@ public sealed partial class ConsolidationRunner
                 {
                     var errorType = ex.GetType().Name;
                     this.LogStepFailed(stepName, errorType);
+                    // A step that checkpointed mid-run (SetStepCursor) keeps its newer cursor.
+                    cursor = this.store.ListSteps(runId).FirstOrDefault(s => s.Step == stepName)?.Cursor ?? cursor;
                     this.store.UpsertStep(runId, stepName, MaintenanceStatuses.Failed, cursor, budget.Used(stepName), counts);
                     incomplete = true;
                     break;

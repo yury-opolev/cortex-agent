@@ -59,6 +59,38 @@ public sealed class VerifyCandidateFinderTests
     }
 
     [Fact]
+    public async Task FindAsync_OldMemoryMergedWithATodayMessage_IsATopicCandidate_NotFromChunk()
+    {
+        var merged = new HygieneMemory("merged", "text of merged", ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(29, 9, 30), ["msg:3", "msg:11"]);
+        this.source.Memories.Add(merged);
+        this.source.Hits[Long1] = ["merged"];
+
+        var found = await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);
+
+        Assert.False(Assert.Single(found).FromChunk);
+    }
+
+    [Fact]
+    public async Task FindAsync_OldMemoryUpdatedAfterTheChunk_IsNotACandidateAtAll()
+    {
+        this.source.Memories.Add(new HygieneMemory("merged", "text of merged", ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(29, 23), ["msg:3", "msg:11"]));
+        this.source.Hits[Long1] = ["merged"];
+
+        var found = await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);
+
+        Assert.Empty(found);
+    }
+
+    [Fact]
+    public async Task FindAsync_MemoryCreatedAfterTheOwnerDay_IsNotFromChunk()
+    {
+        this.source.Memories.Add(new HygieneMemory("next", "text of next", ConsolidationTestKit.Local(30, 1), ConsolidationTestKit.Local(30, 1), ["msg:11"]));
+
+        var found = await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);
+
+        Assert.Empty(found);
+    }
+    [Fact]
     public async Task FindAsync_SearchesOncePerLongOwnerMessageOnly()
     {
         await new VerifyCandidateFinder(this.source).FindAsync(DefaultChunk(), NoneQuarantined, 8, 12, CancellationToken.None);

@@ -246,8 +246,8 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
 
             changes++;
 
-            // Persist the running total now: a crash before the step ends must not reset tonight's cap.
-            this.store.SetStepCursor(context.RunId, this.Name, VerifyCursor.Encode(date, index, context.RunId, changes));
+            // Persist the running total now, pointing past this chunk (it is applied: a resume must not re-judge it): a crash before the step ends must not reset tonight's cap.
+            this.store.SetStepCursor(context.RunId, this.Name, VerifyCursor.Encode(date, index + 1, context.RunId, changes));
             var action = wrong ? VerifyActions.Invalidated : VerifyActions.Updated;
             tally.Add(action);
             if (wrong)

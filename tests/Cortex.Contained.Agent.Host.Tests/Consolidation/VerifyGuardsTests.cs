@@ -47,6 +47,16 @@ public sealed class VerifyGuardsTests
     public void Check_WrongOnAMemoryFromTheChunk_PassesWithoutText() =>
         Assert.Null(VerifyGuards.Check(Verdict(VerifyVerdicts.Wrong, newText: null), Candidate(fromChunk: true), Origins));
 
+    [Fact]
+    public void Check_WrongOnAMemoryFromTheChunkMergedSince_IsMerged()
+    {
+        var merged = new VerifyCandidate(
+            new HygieneMemory("gym", Current, ConsolidationTestKit.Local(29, 9), ConsolidationTestKit.Local(29, 9, 30), ["msg:11", "msg:12"]),
+            FromChunk: true);
+
+        Assert.Equal(VerifyGuardNames.Merged, VerifyGuards.Check(Verdict(VerifyVerdicts.Wrong, newText: null), merged, Origins));
+    }
+
     [Theory]
     [InlineData(null, VerifyGuardNames.BadText)]
     [InlineData("As of 2026-11-29: line one\nline two", VerifyGuardNames.BadText)]
