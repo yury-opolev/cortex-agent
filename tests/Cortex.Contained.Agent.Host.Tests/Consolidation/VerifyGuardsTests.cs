@@ -1,0 +1,72 @@
+using Cortex.Contained.Agent.Host.Consolidation;
+
+namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
+
+public sealed class VerifyGuardsTests
+{
+    private const string Current = "The owner trains on Monday and Wednesday";
+    private const string Dated = "As of 2026-11-29: the owner trains on Tuesday and Thursday.";
+
+    private static readonly Dictionary<string, RefOrigin> Origins = new(StringComparer.Ordinal)
+    {
+        ["msg:11"] = RefOrigin.Owner,
+        ["msg:12"] = RefOrigin.Agent,
+        ["msg:13"] = RefOrigin.External,
+    };
+
+    private static VerifyCandidate Candidate(bool fromChunk = false, string source = "msg:3") =>
+        new(new HygieneMemory("gym", Current, ConsolidationTestKit.Local(10, 9), ConsolidationTestKit.Local(10, 9), [source]), fromChunk);
+
+    private static VerifyVerdict Verdict(string verdict = VerifyVerdicts.Outdated, string kind = VerifyKinds.Fact, string? newText = Dated, IReadOnlyList<string>? refs = null) =>
+        new("gym", kind, verdict, refs ?? ["msg:11"], false, newText);
+
+    [Fact]
+    public void Check_OwnerEvidenceAndADatedFact_Passes() =>
+        Assert.Null(VerifyGuards.Check(Verdict(), Candidate(), Origins));
+
+    [Fact]
+    public void Check_NoRefs_IsEvidence() =>
+        Assert.Equal(VerifyGuardNames.Evidence, VerifyGuards.Check(Verdict(refs: []), Candidate(), Origins));
+
+    [Theory]
+    [InlineData("msg:12")]
+    [InlineData("msg:11,msg:13")]
+    [InlineData("msg:99")]
+    public void Check_NonOwnerRefs_IsEvidence(string refs) =>
+        Assert.Equal(VerifyGuardNames.Evidence, VerifyGuards.Check(Verdict(refs: refs.Split(',')), Candidate(), Origins));
+
+    [Fact]
+    public void Check_OwnerEditedMemory_IsOwnerEdit() =>
+        Assert.Equal(VerifyGuardNames.OwnerEdit, VerifyGuards.Check(Verdict(), Candidate(source: "owner-edit:2026-11-20"), Origins));
+
+    [Fact]
+    public void Check_WrongOnASearchedMemory_IsNotFromChunk() =>
+        Assert.Equal(VerifyGuardNames.NotFromChunk, VerifyGuards.Check(Verdict(VerifyVerdicts.Wrong, newText: null), Candidate(fromChunk: false), Origins));
+
+    [Fact]
+    public void Check_WrongOnAMemoryFromTheChunk_PassesWithoutText() =>
+        Assert.Null(VerifyGuards.Check(Verdict(VerifyVerdicts.Wrong, newText: null), Candidate(fromChunk: true), Origins));
+
+    [Theory]
+    [InlineData(null, VerifyGuardNames.BadText)]
+    [InlineData("As of 2026-11-29: line one\nline two", VerifyGuardNames.BadText)]
+    [InlineData(Current, VerifyGuardNames.Unchanged)]
+    [InlineData("The owner trains on Tuesday and Thursday.", VerifyGuardNames.NotDated)]
+    [InlineData("As of 2026-11-29: the gym door password is hunter22", VerifyGuardNames.Secret)]
+    [InlineData("As of 2026-11-29: the gym key is sk-abcdefghijklmnopqrstuvwxyz123456", VerifyGuardNames.Secret)]
+    [InlineData("As of 2026-11-29: the trainer's number is +4512345678", VerifyGuardNames.Secret)]
+    public void Check_BadFactText_IsRejected(string? newText, string guard) =>
+        Assert.Equal(guard, VerifyGuards.Check(Verdict(newText: newText), Candidate(), Origins));
+
+    [Fact]
+    public void Check_TextOverTheLimit_IsBadText() =>
+        Assert.Equal(VerifyGuardNames.BadText, VerifyGuards.Check(Verdict(newText: "As of 2026-11-29: " + new string('a', 300)), Candidate(), Origins));
+
+    [Fact]
+    public void Check_RuleText_NeedsNoDate() =>
+        Assert.Null(VerifyGuards.Check(Verdict(VerifyVerdicts.Overstated, VerifyKinds.Rule, "Usually prefers tea in the evening."), Candidate(), Origins));
+
+    [Fact]
+    public void HasSecretShape_PlainDatedStatement_IsFalse() =>
+        Assert.False(VerifyText.HasSecretShape("As of 2026-11-29: the owner trains on Tuesday and Thursday at 07:00 and weighs 82.5 kg."));
+}
