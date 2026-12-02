@@ -38,6 +38,7 @@ public sealed class MemoryInvalidator : IMemoryInvalidator
             var current = await this.memories.GetAsync(victim.MemoryId, cancellationToken).ConfigureAwait(false);
             if (current is null
                 || !string.Equals(current.Content, victim.Content, StringComparison.Ordinal)
+                || current.UpdatedAt != victim.UpdatedAt
                 || current.Sources.Any(s => s.StartsWith(MemorySources.OwnerEditPrefix, StringComparison.Ordinal)))
             {
                 return false;

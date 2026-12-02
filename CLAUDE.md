@@ -86,7 +86,7 @@ Two-process system communicating over SignalR:
 2. Buffer accumulates throughout the conversation — no extraction while context is active
 3. On compaction (65% context window, idle, manual, emergency, seeded): buffer flushed → `MemoryExtractionService` → LLM extracts facts → `MemoryConsolidationService` decides ADD/UPDATE/DELETE/NOOP
 4. All memory writes serialized through consolidation lock (shared by extraction, ingest tool, compaction)
-5. Nightly (owner zone, default 03:30–06:00): `NightlyConsolidationService` runs compaction, memory hygiene (guarded deletes recorded as `memory_invalidated`), digest refresh and a review that proposes line-level self-notes/skill edits for owner approval in Bridge Settings — see docs/consolidation.md
+5. Nightly (owner zone, default 03:30–06:00): `NightlyConsolidationService` runs compaction, memory hygiene (guarded deletes recorded as `memory_invalidated`), memory verify (memories corrected against the previous days' owner messages, `memory_verified`), digest refresh and a review that proposes line-level self-notes/skill edits for owner approval in Bridge Settings (review/curate paused by default, `pausedSteps`) — see docs/consolidation.md
 
 ### Conversation compaction
 

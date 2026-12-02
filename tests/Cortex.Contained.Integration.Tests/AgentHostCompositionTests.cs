@@ -58,6 +58,9 @@ public sealed class AgentHostCompositionTests : IClassFixture<AgentHostFactory>
         Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IGroundingChecker>());
         Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>());
         Assert.NotNull(this.factory.Services.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.DeliveryGrounding>());
+        Assert.Contains(
+            this.factory.Services.GetServices<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(),
+            step => step is Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyStep);
     }
 
     [Fact]

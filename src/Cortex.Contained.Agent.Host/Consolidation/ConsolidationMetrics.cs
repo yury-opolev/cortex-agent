@@ -17,6 +17,8 @@ public sealed class ConsolidationMetrics : IDisposable
     private readonly Counter<long> digests;
     private readonly Counter<long> proposals;
     private readonly Counter<long> opsDropped;
+    private readonly Counter<long> memoryVerify;
+    private readonly Counter<long> verifyBlocked;
 
     /// <summary>Creates the instruments.</summary>
     public ConsolidationMetrics()
@@ -29,6 +31,8 @@ public sealed class ConsolidationMetrics : IDisposable
         this.digests = this.meter.CreateCounter<long>("consolidation.digests");
         this.proposals = this.meter.CreateCounter<long>("consolidation.proposals");
         this.opsDropped = this.meter.CreateCounter<long>("consolidation.ops_dropped");
+        this.memoryVerify = this.meter.CreateCounter<long>("consolidation.memory_verify");
+        this.verifyBlocked = this.meter.CreateCounter<long>("consolidation.verify_blocked");
     }
 
     /// <summary>A run ended with <paramref name="status"/>.</summary>
@@ -55,6 +59,13 @@ public sealed class ConsolidationMetrics : IDisposable
 
     /// <summary>A curated op was dropped by <paramref name="rule"/>.</summary>
     public void OpDropped(string rule) => this.opsDropped.Add(1, new KeyValuePair<string, object?>("rule", rule));
+
+    /// <summary>The verify judge returned <paramref name="verdict"/> for a memory of <paramref name="kind"/>.</summary>
+    public void MemoryVerify(string verdict, string kind) =>
+        this.memoryVerify.Add(1, new KeyValuePair<string, object?>("verdict", verdict), new KeyValuePair<string, object?>("kind", kind));
+
+    /// <summary>A verify change was refused by <paramref name="guard"/> (a <see cref="VerifyGuardNames"/> value).</summary>
+    public void VerifyBlocked(string guard) => this.verifyBlocked.Add(1, new KeyValuePair<string, object?>("guard", guard));
 
     /// <inheritdoc />
     public void Dispose() => this.meter.Dispose();

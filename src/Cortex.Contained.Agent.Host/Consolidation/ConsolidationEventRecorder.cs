@@ -91,12 +91,20 @@ public sealed partial class ConsolidationEventRecorder
     public Task MemoryInvalidatedAsync(long runId, HygieneInvalidation invalidation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(invalidation);
+        return this.MemoryInvalidatedAsync(runId, invalidation, invalidation.Survivor?.Sources ?? [], cancellationToken);
+    }
+
+    /// <summary><c>memory_invalidated</c> with explicit <paramref name="evidenceRefs"/> (memory_verify: the owner messages it cited).</summary>
+    public Task MemoryInvalidatedAsync(long runId, HygieneInvalidation invalidation, IReadOnlyList<string> evidenceRefs, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invalidation);
+        ArgumentNullException.ThrowIfNull(evidenceRefs);
         var payload = new JsonObject
         {
             ["memoryId"] = invalidation.Victim.MemoryId,
             ["reason"] = invalidation.Reason,
             ["sources"] = RefArray(invalidation.Victim.Sources),
-            ["evidenceRefs"] = RefArray(invalidation.Survivor?.Sources ?? []),
+            ["evidenceRefs"] = RefArray(evidenceRefs),
         };
         if (invalidation.Survivor is { } survivor)
         {
@@ -104,6 +112,21 @@ public sealed partial class ConsolidationEventRecorder
         }
 
         return this.AppendAsync(EventTypes.MemoryInvalidated, RunLabel(runId), payload, cancellationToken);
+    }
+
+    /// <summary><c>memory_verified{memoryId, kind, verdict, action, refs}</c>: one memory_verify change (never memory or new text).</summary>
+    public Task MemoryVerifiedAsync(long runId, string memoryId, string kind, string verdict, string action, IReadOnlyList<string> refs, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(refs);
+        var payload = new JsonObject
+        {
+            ["memoryId"] = memoryId,
+            ["kind"] = kind,
+            ["verdict"] = verdict,
+            ["action"] = action,
+            ["refs"] = RefArray(refs),
+        };
+        return this.AppendAsync(EventTypes.MemoryVerified, RunLabel(runId), payload, cancellationToken);
     }
 
     private static JsonArray RefArray(IEnumerable<string> references) =>

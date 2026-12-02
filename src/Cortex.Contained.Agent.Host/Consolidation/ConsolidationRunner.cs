@@ -37,6 +37,9 @@ public sealed partial class ConsolidationRunner
     /// <summary>Maintenance task name of the nightly run.</summary>
     public const string TaskName = "nightly-consolidation";
 
+    /// <summary>Counts recorded for a step skipped by <see cref="ConsolidationOptions.PausedSteps"/>.</summary>
+    private const string PausedCounts = "{\"paused\":1}";
+
     /// <summary>Re-check interval while the owner is busy (and after a paused step).</summary>
     internal static readonly TimeSpan BusyRecheck = TimeSpan.FromMinutes(10);
 
@@ -128,6 +131,7 @@ public sealed partial class ConsolidationRunner
         var rows = this.store.ListSteps(runId).ToDictionary(r => r.Step, StringComparer.Ordinal);
         var budget = LlmBudget.For(this.options(), rows.Values.ToDictionary(r => r.Step, r => r.LlmCalls, StringComparer.Ordinal));
         var incomplete = false;
+        var paused = this.options().PausedStepSet();
 
         foreach (var step in this.steps)
         {
@@ -138,6 +142,14 @@ public sealed partial class ConsolidationRunner
             }
 
             var stepName = step.Name;
+            if (paused.Contains(stepName))
+            {
+                // Skipped as done for this run: no LLM call, no cursor, no budget use.
+                (step as ISkippableStep)?.MarkSkippedThrough(targetDate);
+                this.store.UpsertStep(runId, stepName, MaintenanceStatuses.Done, null, budget.Used(stepName), PausedCounts);
+                this.LogStepSkippedPaused(stepName);
+                continue;
+            }
             var cursor = row is null ? this.CarriedCursor(stepName, runId) : row.Cursor;
             var counts = row?.CountsJson;
             while (true)
@@ -161,6 +173,8 @@ public sealed partial class ConsolidationRunner
                 {
                     var errorType = ex.GetType().Name;
                     this.LogStepFailed(stepName, errorType);
+                    // A step that checkpointed mid-run (SetStepCursor) keeps its newer cursor.
+                    cursor = this.store.ListSteps(runId).FirstOrDefault(s => s.Step == stepName)?.Cursor ?? cursor;
                     this.store.UpsertStep(runId, stepName, MaintenanceStatuses.Failed, cursor, budget.Used(stepName), counts);
                     incomplete = true;
                     break;
@@ -276,6 +290,9 @@ public sealed partial class ConsolidationRunner
 
     [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] step {Step} done")]
     private partial void LogStepDone(string step);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] step {Step} paused by configuration (pausedSteps); skipped")]
+    private partial void LogStepSkippedPaused(string step);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] step {Step} paused")]
     private partial void LogStepPaused(string step);

@@ -274,7 +274,8 @@ Author `system`, run id `nightly:{runId}`; payloads are ids, counts and labels o
 | Type | Payload |
 |---|---|
 | `consolidation_run` | `runId`, `targetDate`, `status` (`completed`, `partial`, `paused`, `skipped_busy`), `steps` (`{name: {status, llmCalls, counts}}`) — one per run, at the end or pause |
-| `memory_invalidated` | `memoryId`, `reason` (`contradicted`, `expired`, `superseded`), `supersededBy?`, `sources` (the deleted memory's refs), `evidenceRefs` (the survivor's refs) |
+| `memory_invalidated` | `memoryId`, `reason` (`contradicted`, `expired`, `superseded`, `unsupported` from memory_verify), `supersededBy?`, `sources` (the deleted memory's refs), `evidenceRefs` (the survivor's refs; for `unsupported` the owner messages memory_verify cited) |
+| `memory_verified` | `memoryId`, `kind` (`fact`, `rule`), `verdict` (`outdated`, `overstated`, `wrong`), `action` (`updated`, `invalidated`), `refs` (the owner `msg:` refs cited) — one per memory changed by memory_verify |
 | `rule_proposed` | `proposalId`, `target`, `opCount`, `risk`, `flags` (`skill`, `edit`, `modal`, `fundamental`, `external`) |
 | `rule_proposal_decided` | `proposalId`, `decision` (`applied`, `auto_applied`, `rejected`, `expired`, `stale`), `by` (`owner`, `auto`, `expiry`, `stale`) |
 | `rule_applied` | `proposalId`, `target`, `auto` |

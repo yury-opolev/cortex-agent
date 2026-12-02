@@ -320,7 +320,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             stateSnapshots,
             this.digests,
             notifyNote: () => this.notificationsGoverned?.Invoke() == true,
-            groundingNote: () => this.evidenceCapture?.Enabled == true);
+            groundingNote: () => this.evidenceCapture?.Enabled == true,
+            memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,

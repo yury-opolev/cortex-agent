@@ -47,6 +47,98 @@ public sealed class ConsolidationRunnerTests : IDisposable
         NullLogger<ConsolidationRunner>.Instance);
 
     [Fact]
+    public async Task Verify_RunsAfterHygiene_AndBeforeDigests()
+    {
+        var order = new List<string>();
+        ScriptedStep Recorded(string name) => new(name, (_, _) =>
+        {
+            order.Add(name);
+            return StepResult.Done(ScriptedStep.NoCounts);
+        });
+
+        await this.Runner(Recorded(ConsolidationSteps.Digests), Recorded(ConsolidationSteps.Verify), Recorded(ConsolidationSteps.Hygiene))
+            .RunAsync(this.window, CancellationToken.None);
+
+        Assert.Equal([ConsolidationSteps.Hygiene, ConsolidationSteps.Verify, ConsolidationSteps.Digests], order);
+    }
+
+    [Fact]
+    public async Task PausedSteps_AreSkippedAsDone_WithoutRunningOrCursor()
+    {
+        this.options.PausedSteps = "review|curate";
+        var hooks = new ScriptedStep(ConsolidationSteps.Hooks);
+        var review = new ScriptedStep(ConsolidationSteps.Review);
+        var curate = new ScriptedStep(ConsolidationSteps.Curate);
+
+        var outcome = await this.Runner(hooks, review, curate).RunAsync(this.window, CancellationToken.None);
+
+        Assert.Equal(ConsolidationRunOutcome.Completed, outcome);
+        Assert.Single(hooks.Calls);
+        Assert.Empty(review.Calls);
+        Assert.Empty(curate.Calls);
+        var run = this.store.FindRun(ConsolidationRunner.TaskName, Target)!;
+        var paused = this.store.ListSteps(run.Id).Where(s => s.Step is ConsolidationSteps.Review or ConsolidationSteps.Curate).ToList();
+        Assert.Equal(2, paused.Count);
+        Assert.All(paused, row =>
+        {
+            Assert.Equal(MaintenanceStatuses.Done, row.Status);
+            Assert.Null(row.Cursor);
+            Assert.Equal(0, row.LlmCalls);
+            Assert.Equal("{\"paused\":1}", row.CountsJson);
+        });
+    }
+
+    [Fact]
+    public async Task PausedSkippableStep_IsMarkedSkippedThroughTheTargetDate_OthersAreNot()
+    {
+        this.options.PausedSteps = "review|curate";
+        var review = new SkippableStep(ConsolidationSteps.Review);
+        var curate = new ScriptedStep(ConsolidationSteps.Curate);
+        var verify = new SkippableStep(ConsolidationSteps.Verify);
+
+        await this.Runner(review, curate, verify).RunAsync(this.window, CancellationToken.None);
+
+        Assert.Equal([Target], review.Skipped);
+        Assert.Empty(verify.Skipped);
+    }
+
+    private sealed class SkippableStep(string name) : IConsolidationStep, ISkippableStep
+    {
+        public List<DateOnly> Skipped { get; } = [];
+
+        public string Name => name;
+
+        public void MarkSkippedThrough(DateOnly day) => this.Skipped.Add(day);
+
+        public Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(StepResult.Done(ScriptedStep.NoCounts));
+    }
+
+    [Fact]
+    public async Task EmptyPausedSteps_RunsEveryStep()
+    {
+        this.options.PausedSteps = string.Empty;
+        var review = new ScriptedStep(ConsolidationSteps.Review);
+        var curate = new ScriptedStep(ConsolidationSteps.Curate);
+
+        await this.Runner(review, curate).RunAsync(this.window, CancellationToken.None);
+
+        Assert.Single(review.Calls);
+        Assert.Single(curate.Calls);
+    }
+
+    [Fact]
+    public async Task HooksInPausedSteps_StillRuns()
+    {
+        this.options.PausedSteps = "hooks";
+        var hooks = new ScriptedStep(ConsolidationSteps.Hooks);
+
+        await this.Runner(hooks).RunAsync(this.window, CancellationToken.None);
+
+        Assert.Single(hooks.Calls);
+    }
+
+    [Fact]
     public async Task AllStepsDone_CompletesTheRunInTheFixedOrder()
     {
         var order = new List<string>();

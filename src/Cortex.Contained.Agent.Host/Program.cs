@@ -1065,6 +1065,34 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
 });
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
 {
+    var memories = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareMemoryService>();
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    var consolidation = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryConsolidationService>();
+    Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined = ct => quarantine.GetQuarantinedIdsAsync(ct);
+    return new Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyStep(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IReviewSource>(),
+        new Cortex.Contained.Agent.Host.Consolidation.VerifyCandidateFinder(
+            new Cortex.Contained.Agent.Host.Consolidation.MemoryVerifySource(
+                memories,
+                sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareHybridSearch>())),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.IRefTrust>(),
+        new Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyWriter(
+            consolidation,
+            memories,
+            new Cortex.Contained.Agent.Host.Consolidation.MemoryInvalidator(consolidation, memories),
+            quarantined),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MaintenanceStore>(),
+        quarantined,
+        () => memorySettings.IsMemoryEnabled,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
     var compactionConfig = sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>();
     var rewriter = new Cortex.Contained.Agent.Host.Agent.Context.Digest.DigestRewriter(
         sp.GetRequiredService<IConversationDigestStore>(),
