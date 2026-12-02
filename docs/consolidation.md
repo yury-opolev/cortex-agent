@@ -53,14 +53,14 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    `outdated` fact or `overstated` → content replaced by `newText` (id, title and tags kept; re-embedded) and the
    cited refs added as sources; any `outdated`/`overstated` rewrite needs `explicitChange` (the owner explicitly
    states a change or correction, for facts too: "I now train on Tuesday") unless the **current** memory already
-   starts with "As of " (provably a dated fact) — independent of the `kind` label — else counted `rule_change_ignored`; `wrong` → only for memories created from the chunk, deleted through the hygiene invalidator
+   starts with "As of " (provably a dated fact) — independent of the `kind` label — else counted `rule_change_ignored`. For such an undated memory the model flag is not enough: a cited owner message must also contain a change phrase (case-insensitive, whole words: "from now on", "no longer", "not anymore", "any more", "anymore", "instead", "actually", "changed", "switched", "moved", "stopped", "started", "these days", "nowadays", "now i", "i now", "don't want", "do not want", "prefer"; list in `VerifyChangeSignal`), otherwise `rule_change_ignored` too; `wrong` → only for memories created from the chunk, deleted through the hygiene invalidator
    (reason `unsupported`; the invalidator re-checks `UpdatedAt` under the lock). **Guards:** every ref an owner
    message of the chunk; never owner-edited or quarantined; `newText` one line, ≤ 300 chars, changed, no
    secret-shaped token (shared redactor + sanitiser residual rules: long letters+digits tokens, and "key/pin/code is
    <value containing a digit>"), facts start with "As of "; `newText` must be grounded in the cited owner
    messages (guard `ungrounded_text`: after dropping a leading "As of <date>:", ≥ 60% of its words of 3+ letters/digits,
    minus a small stopword list incl. "owner", occur in the cited messages; a trailing plural "s" is ignored, no other
-   stemming, so a loose paraphrase is blocked); `wrong` is blocked with guard `merged` when a from-chunk
+   stemming, so a loose paraphrase is blocked), and by meaning: a negation in `newText` (not, no, never, none, without, don't, …, any `n't`) needs a negation in the cited messages, and every number in `newText` (after the date prefix, e.g. 82.5) must appear verbatim in them; `wrong` is blocked with guard `merged` when a from-chunk
    memory was updated after its creation (it may now carry other content); ≤ `maxVerifyChangesPerNight` (20) changes
    per run across days (`capped`); re-read under the consolidation lock, skipped as `stale` if the content or
    `UpdatedAt` changed. The cursor advances to the next chunk once a chunk is applied; if a step throws, the runner
@@ -80,6 +80,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    op (precondition, single line ≤ 300 chars, no near-duplicate, size cap, not previously rejected), classifies risk
    (`high` for skills, replace/remove, absolute modals, fundamental headings, any external ref, no cited owner message, or lessons drawn from a review chunk that contained assistant/non-owner text; signal events are not trust-bearing) and stores one
    proposal per target. `autoApplyLowRisk` (default **off**) applies low-risk proposals at once; everything else waits.
+
+**Accepted risk:** text the owner pastes or forwards (emails, web pages) is stored as owner messages and counts as the owner's words. Mitigations: owner-edited memories are never touched, grounding (words, negations, numbers) + the change phrase requirement + the nightly cap.
 
 ## Approval
 

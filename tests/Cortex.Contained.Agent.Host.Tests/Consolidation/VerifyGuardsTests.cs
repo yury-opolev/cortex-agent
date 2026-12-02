@@ -96,6 +96,28 @@ public sealed class VerifyGuardsTests
     public void Check_DateOnlyText_IsUngrounded() =>
         Assert.Equal(VerifyGuardNames.UngroundedText, VerifyGuards.Check(Verdict(newText: "As of 2026-11-29: yes."), Candidate(), Origins, OwnerText));
 
+    private static string? CheckWith(string newText, string owner) =>
+        VerifyGuards.Check(Verdict(newText: newText), Candidate(), Origins, new Dictionary<string, string>(StringComparer.Ordinal) { ["msg:11"] = owner });
+
+    [Fact]
+    public void Check_NegationAddedByTheRewrite_IsUngrounded() =>
+        Assert.Equal(VerifyGuardNames.UngroundedText, CheckWith("As of 2026-11-29: I don't eat meat", "I eat meat on Sundays"));
+
+    [Theory]
+    [InlineData("I don't eat meat anymore")]
+    [InlineData("I do not eat meat")]
+    [InlineData("I don’t eat meat")]
+    public void Check_NegationInTheCitedMessage_IsGrounded(string owner) =>
+        Assert.Null(CheckWith("As of 2026-11-29: I don't eat meat", owner));
+
+    [Fact]
+    public void Check_NumberNotInTheCitedMessage_IsUngrounded() =>
+        Assert.Equal(VerifyGuardNames.UngroundedText, CheckWith("As of 2026-11-29: the owner weighs 82.5 kg", "My weight is 80 kg now, kg weighs"));
+
+    [Fact]
+    public void Check_NumberInTheCitedMessage_IsGrounded() =>
+        Assert.Null(CheckWith("As of 2026-11-29: the owner weighs 82.5 kg", "I weigh 82.5 kg these days"));
+
     [Fact]
     public void HasSecretShape_PlainDatedStatement_IsFalse() =>
         Assert.False(VerifyText.HasSecretShape("As of 2026-11-29: the owner trains on Tuesday and Thursday at 07:00 and weighs 82.5 kg."));

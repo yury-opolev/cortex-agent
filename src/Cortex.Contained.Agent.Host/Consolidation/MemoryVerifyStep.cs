@@ -228,10 +228,12 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep, ISkippableSte
         {
             var candidate = byId[verdict.MemoryId];
 
-            // Independent of the model's kind label: only a provably dated fact may be rewritten without the owner saying so.
+            // Independent of the model's kind label: only a provably dated fact may be rewritten without the owner saying so,
+            // and an undated one needs both the model's flag and a change phrase in a cited owner message.
+            // A ref that is not an owner message of the chunk is left to the evidence guard.
             if (verdict.Verdict is VerifyVerdicts.Outdated or VerifyVerdicts.Overstated
-                && !verdict.ExplicitChange
-                && !candidate.Memory.Content.StartsWith(VerifyText.FactPrefix, StringComparison.Ordinal))
+                && !candidate.Memory.Content.StartsWith(VerifyText.FactPrefix, StringComparison.Ordinal)
+                && (!verdict.ExplicitChange || (verdict.Refs.Count > 0 && verdict.Refs.All(ownerText.ContainsKey) && !VerifyChangeSignal.Present(verdict.Refs.Select(r => ownerText[r])))))
             {
                 tally.Add("rule_change_ignored");
                 continue;

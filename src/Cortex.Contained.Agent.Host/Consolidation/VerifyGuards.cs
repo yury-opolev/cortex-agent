@@ -133,6 +133,43 @@ public static partial class VerifyGrounding
         return words.Count(cited.Contains) >= MinGroundedShare * words.Count;
     }
 
+    /// <summary>True when <paramref name="newText"/> is grounded by words, and by meaning: its negations and numbers occur in <paramref name="citedMessages"/>.</summary>
+    public static bool IsGroundedWithMeaning(string newText, IReadOnlyCollection<string> citedMessages)
+    {
+        ArgumentNullException.ThrowIfNull(newText);
+        ArgumentNullException.ThrowIfNull(citedMessages);
+        if (!IsGrounded(newText, citedMessages))
+        {
+            return false;
+        }
+
+        var body = DatePrefix().Replace(newText, string.Empty);
+        var joined = string.Join(' ', citedMessages);
+        if (HasNegation(body) && !HasNegation(joined))
+        {
+            return false;
+        }
+
+        var citedNumbers = Numbers(joined).ToHashSet(StringComparer.Ordinal);
+        return Numbers(body).All(citedNumbers.Contains);
+    }
+
+    private static bool HasNegation(string text) =>
+        NegationToken().Matches(text.ToLowerInvariant().Replace('’', '\''))
+            .Any(m => NegationWords.Contains(m.Value) || m.Value.EndsWith("n't", StringComparison.Ordinal));
+
+    private static IEnumerable<string> Numbers(string text) => NumberToken().Matches(text).Select(m => m.Value);
+
+    private static readonly FrozenSet<string> NegationWords = FrozenSet.ToFrozenSet(
+        ["not", "no", "never", "none", "without", "don't", "doesn't", "didn't", "won't", "can't", "isn't", "aren't", "wasn't"],
+        StringComparer.Ordinal);
+
+    [GeneratedRegex(@"[\p{L}']+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex NegationToken();
+
+    [GeneratedRegex(@"\d+(?:\.\d+)?", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex NumberToken();
+
     private static IEnumerable<string> Words(string text) =>
         NonWord().Split(text.ToLowerInvariant())
             .Where(w => w.Length >= 3 && !Stopwords.Contains(w))
@@ -143,6 +180,28 @@ public static partial class VerifyGrounding
 
     [GeneratedRegex(@"[^\p{L}\p{N}]+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex NonWord();
+}
+
+/// <summary>Deterministic change signal: a rewrite of an undated memory needs one of these phrases in a cited owner message.</summary>
+public static partial class VerifyChangeSignal
+{
+    private static readonly string[] Phrases =
+    [
+        "from now on", "no longer", "not anymore", "any more", "anymore", "instead", "actually", "changed", "switched", "moved",
+        "stopped", "started", "these days", "nowadays", "now i", "i now", "don't want", "do not want", "prefer",
+    ];
+
+    private static readonly Regex Pattern = new(
+        @"\b(?:" + string.Join('|', Phrases.Select(p => Regex.Escape(p).Replace(@"\ ", @"\s+", StringComparison.Ordinal))) + @")\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>True when any of <paramref name="citedMessages"/> holds a change phrase.</summary>
+    public static bool Present(IEnumerable<string> citedMessages)
+    {
+        ArgumentNullException.ThrowIfNull(citedMessages);
+        return citedMessages.Any(m => Pattern.IsMatch(m.Replace('’', '\'')));
+    }
 }
 
 /// <summary>Code-enforced memory_verify guards 1–4 (guard 5, the cap, and guard 6, the re-read, are applied at write time).</summary>
@@ -179,6 +238,6 @@ public static class VerifyGuards
         }
 
         return VerifyText.Check(verdict.NewText, candidate.Memory.Content, verdict.Kind)
-            ?? (VerifyGrounding.IsGrounded(verdict.NewText!, verdict.Refs.Where(ownerText.ContainsKey).Select(r => ownerText[r])) ? null : VerifyGuardNames.UngroundedText);
+            ?? (VerifyGrounding.IsGroundedWithMeaning(verdict.NewText!, [.. verdict.Refs.Where(ownerText.ContainsKey).Select(r => ownerText[r])]) ? null : VerifyGuardNames.UngroundedText);
     }
 }

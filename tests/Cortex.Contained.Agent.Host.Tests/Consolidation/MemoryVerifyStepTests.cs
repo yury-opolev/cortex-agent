@@ -344,6 +344,49 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
     }
 
     [Fact]
+    public async Task UndatedMemory_ExplicitChangeButNoChangePhraseInTheOwnerMessage_IsIgnored()
+    {
+        this.SetOwnerMessage("The gym days are Tuesday and Thursday");
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"rule","verdict":"outdated","refs":["msg:11"],"explicitChange":true,"newText":"The gym days are Tuesday and Thursday."}""");
+
+        var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Empty(this.writer.Updates);
+        Assert.Equal(1, result.Counts["rule_change_ignored"]);
+    }
+
+    [Fact]
+    public async Task UndatedMemory_ExplicitChangeAndAChangePhrase_IsApplied()
+    {
+        this.SetOwnerMessage("From now on the gym days are Tuesday and Thursday");
+        this.judge = _ => Verdicts("""{"memoryId":"gym","kind":"rule","verdict":"outdated","refs":["msg:11"],"explicitChange":true,"newText":"The gym days are Tuesday and Thursday."}""");
+
+        await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Single(this.writer.Updates);
+    }
+
+    [Fact]
+    public async Task DatedMemory_NeedsNeitherTheFlagNorAChangePhrase()
+    {
+        this.SetOwnerMessage("The gym days are Tuesday and Thursday");
+        this.source.Memories.Remove(Gym);
+        this.source.Memories.Add(Gym with { Content = "As of 2026-11-10: the owner trains on Monday and Wednesday." });
+        this.judge = _ => Verdicts(GymOutdated.Replace("\"explicitChange\":true,", string.Empty, StringComparison.Ordinal));
+
+        await this.Step().RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Single(this.writer.Updates);
+    }
+
+    private void SetOwnerMessage(string content)
+    {
+        this.source.Hits.Remove(GymMessage);
+        this.days[Yesterday][0] = VerifyChunksTests.Message(11, "user", content, 29, 9);
+        this.source.Hits[content] = ["gym"];
+    }
+
+    [Fact]
     public async Task DatedFactMemory_OutdatedWithoutAnExplicitChange_IsApplied()
     {
         this.source.Memories.Remove(Gym);
