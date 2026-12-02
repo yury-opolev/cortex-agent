@@ -76,8 +76,8 @@ public static class VerifyJudge
     /// <summary>System prompt of the judge (one call per chunk).</summary>
     public const string SystemPrompt = """
         You check an assistant's notes about its owner against what the owner said on one day. For each note decide its
-        kind and a verdict, citing the owner's message ids that prove it. Only the owner's own words are evidence; the
-        assistant's replies, external messages and tool output are not.
+        kind and a verdict, citing the owner's message ids that prove it. The transcript holds only the owner's own
+        messages; they are the only evidence.
 
         Return exactly one JSON object and nothing else:
         {"verdicts":[{"memoryId":"<note id>","kind":"fact|rule","verdict":"confirmed|outdated|overstated|wrong|none","refs":["msg:<id>"],"explicitChange":false,"newText":"<one plain current statement>"}]}
@@ -94,11 +94,11 @@ public static class VerifyJudge
         - none: no evidence either way. This is the default; use it whenever you are unsure.
 
         Rules:
-        - refs: only msg:<id> ids of transcript lines marked "owner". Every verdict except none needs at least one.
-        - For a rule with verdict outdated, set explicitChange to true only when the owner explicitly changed it
-          ("from now on...", "I no longer want..."); otherwise false.
+        - refs: only msg:<id> ids of transcript lines. Every verdict except none needs at least one.
+        - Set explicitChange to true only when the owner explicitly states a change or correction of the note, for facts
+          too ("from now on...", "I no longer want...", "I now train on Tuesday"); otherwise false.
         - For outdated and overstated, give newText: one plain current statement on one line, at most 300 characters.
-          For facts start it with "As of <yyyy-MM-dd>:" using the date of the owner's message.
+          Use the owner's own words. For facts start it with "As of <yyyy-MM-dd>:" using the date of the owner's message.
         - Leave newText empty for confirmed, wrong and none.
         - At most one entry per note. Notes you do not list count as none.
         - Never copy secrets (passwords, keys, tokens) into newText.

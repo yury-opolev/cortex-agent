@@ -37,7 +37,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    the source refs (there is no memory versioning — the fact can be re-derived from history).
 3. **memory_verify** ("dreaming", [spec](superpowers/specs/2026-12-01-nightly-dreaming-memory-verify-design.md)) —
    every owner-local day since the last verified day (≤ 3, state `consolidation-verify`, cursor
-   `yyyy-MM-dd|chunk|runId|changes`) is chunked like the review (no signals). Chunks without owner messages are
+   `yyyy-MM-dd|chunk|runId|changes`) is chunked like the review (no signals). The judge's transcript holds **only the
+   owner's messages** (`[msg:id owner HH:mm] text`, owner-local time, one line, `</` neutralised): assistant replies,
+   external injections and tool lines never reach it. Chunks without owner messages are
    skipped. Related memories per chunk (≤ `verifyMaxMemoriesPerChunk`, 8): those created from the chunk (`FromChunk`:
    cites a `msg:` source in the chunk **and** was created at/after the chunk's first message, so an extraction after
    midnight still counts), then the top 3 hits of one hybrid `memory_search`-engine query (no reranker) per owner
@@ -46,12 +48,16 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    (`fact`/`rule`) and a verdict (`confirmed`, `outdated`, `overstated`, `wrong`, `none`) with the owner `msg:` refs
    that prove it. **Only the owner's own words are evidence.** Code applies it: `confirmed`/`none` → counted;
    `outdated` fact or `overstated` → content replaced by `newText` (id, title and tags kept; re-embedded) and the
-   cited refs added as sources; `outdated` rule → only with `explicitChange` ("from now on…"), else counted
-   `rule_change_ignored`; `wrong` → only for memories created from the chunk, deleted through the hygiene invalidator
+   cited refs added as sources; any `outdated`/`overstated` rewrite needs `explicitChange` (the owner explicitly
+   states a change or correction, for facts too: "I now train on Tuesday") unless the **current** memory already
+   starts with "As of " (provably a dated fact) — independent of the `kind` label — else counted `rule_change_ignored`; `wrong` → only for memories created from the chunk, deleted through the hygiene invalidator
    (reason `unsupported`; the invalidator re-checks `UpdatedAt` under the lock). **Guards:** every ref an owner
    message of the chunk; never owner-edited or quarantined; `newText` one line, ≤ 300 chars, changed, no
    secret-shaped token (shared redactor + sanitiser residual rules: long letters+digits tokens, and "key/pin/code is
-   <value containing a digit>"), facts start with "As of "; `wrong` is blocked with guard `merged` when a from-chunk
+   <value containing a digit>"), facts start with "As of "; `newText` must be grounded in the cited owner
+   messages (guard `ungrounded_text`: after dropping a leading "As of <date>:", ≥ 60% of its words of 3+ letters/digits,
+   minus a small stopword list incl. "owner", occur in the cited messages; a trailing plural "s" is ignored, no other
+   stemming, so a loose paraphrase is blocked); `wrong` is blocked with guard `merged` when a from-chunk
    memory was updated after its creation (it may now carry other content); ≤ `maxVerifyChangesPerNight` (20) changes
    per run across days (`capped`); re-read under the consolidation lock, skipped as `stale` if the content or
    `UpdatedAt` changed. The cursor advances to the next chunk once a chunk is applied; if a step throws, the runner

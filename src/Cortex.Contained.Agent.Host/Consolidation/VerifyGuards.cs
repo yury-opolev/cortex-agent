@@ -35,6 +35,9 @@ public static class VerifyGuardNames
     /// <summary>Guard 6: the memory changed, gained an owner edit or was quarantined since the judge saw it.</summary>
     public const string Stale = "stale";
 
+    /// <summary>Guard 4: too little of newText's wording appears in the cited owner messages (<see cref="VerifyGrounding"/>).</summary>
+    public const string UngroundedText = "ungrounded_text";
+
     /// <summary>Guard 3b: <c>wrong</c> for a memory created from the chunk but merged with other content since (its content no longer comes only from this chunk).</summary>
     public const string Merged = "merged";
 }
@@ -97,17 +100,63 @@ public static partial class VerifyText
     private static partial Regex KeyValue();
 }
 
+/// <summary>
+/// Grounding of a replacement text in the owner's cited messages: after dropping a leading "As of &lt;date&gt;:", at
+/// least <see cref="MinGroundedShare"/> of its meaningful words (lower-cased letters and digits, 3+ characters, not a
+/// stopword) must occur in the cited messages. A trailing plural "s" is ignored on both sides; nothing else is
+/// stemmed, so a loose paraphrase is blocked (the memory then stays as it is).
+/// </summary>
+public static partial class VerifyGrounding
+{
+    /// <summary>Required share of meaningful words found in the cited messages.</summary>
+    public const double MinGroundedShare = 0.6;
+
+    private static readonly FrozenSet<string> Stopwords = FrozenSet.ToFrozenSet(
+        [
+            "the", "and", "for", "with", "that", "this", "from", "was", "are", "has", "have", "had", "his", "her", "their",
+            "its", "not", "but", "now", "also", "will", "would", "can", "owner", "user", "about", "than", "then", "into",
+        ],
+        StringComparer.Ordinal);
+
+    /// <summary>True when <paramref name="newText"/> is grounded in <paramref name="citedMessages"/>.</summary>
+    public static bool IsGrounded(string newText, IEnumerable<string> citedMessages)
+    {
+        ArgumentNullException.ThrowIfNull(newText);
+        ArgumentNullException.ThrowIfNull(citedMessages);
+        var words = Words(DatePrefix().Replace(newText, string.Empty)).ToList();
+        if (words.Count == 0)
+        {
+            return false;
+        }
+
+        var cited = Words(string.Join(' ', citedMessages)).ToHashSet(StringComparer.Ordinal);
+        return words.Count(cited.Contains) >= MinGroundedShare * words.Count;
+    }
+
+    private static IEnumerable<string> Words(string text) =>
+        NonWord().Split(text.ToLowerInvariant())
+            .Where(w => w.Length >= 3 && !Stopwords.Contains(w))
+            .Select(w => w.Length > 3 && w.EndsWith('s') ? w[..^1] : w);
+
+    [GeneratedRegex(@"^\s*As of [^:]*:\s*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex DatePrefix();
+
+    [GeneratedRegex(@"[^\p{L}\p{N}]+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex NonWord();
+}
+
 /// <summary>Code-enforced memory_verify guards 1–4 (guard 5, the cap, and guard 6, the re-read, are applied at write time).</summary>
 public static class VerifyGuards
 {
     private static readonly TimeSpan MergeSlack = TimeSpan.FromSeconds(1);
 
     /// <summary>The guard that blocks <paramref name="verdict"/> on <paramref name="candidate"/>, or null when it may be applied.</summary>
-    public static string? Check(VerifyVerdict verdict, VerifyCandidate candidate, IReadOnlyDictionary<string, RefOrigin> origins)
+    public static string? Check(VerifyVerdict verdict, VerifyCandidate candidate, IReadOnlyDictionary<string, RefOrigin> origins, IReadOnlyDictionary<string, string> ownerText)
     {
         ArgumentNullException.ThrowIfNull(verdict);
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(origins);
+        ArgumentNullException.ThrowIfNull(ownerText);
         if (verdict.Refs.Count == 0 || verdict.Refs.Any(r => !origins.TryGetValue(r, out var origin) || origin != RefOrigin.Owner))
         {
             return VerifyGuardNames.Evidence;
@@ -129,6 +178,7 @@ public static class VerifyGuards
             return candidate.Memory.UpdatedAt > candidate.Memory.CreatedAt + MergeSlack ? VerifyGuardNames.Merged : null;
         }
 
-        return VerifyText.Check(verdict.NewText, candidate.Memory.Content, verdict.Kind);
+        return VerifyText.Check(verdict.NewText, candidate.Memory.Content, verdict.Kind)
+            ?? (VerifyGrounding.IsGrounded(verdict.NewText!, verdict.Refs.Where(ownerText.ContainsKey).Select(r => ownerText[r])) ? null : VerifyGuardNames.UngroundedText);
     }
 }

@@ -140,7 +140,7 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
                     continue;
                 }
 
-                var userPrompt = VerifyJudge.BuildUserPrompt(date, chunk.Transcript.Text, candidates, zone);
+                var userPrompt = VerifyJudge.BuildUserPrompt(date, VerifyChunks.OwnerTranscript(chunk, zone), candidates, zone);
                 var result = await this.llm.CompleteAsync(this.Name, VerifyJudge.SystemPrompt, userPrompt, context, cancellationToken).ConfigureAwait(false);
                 if (result.ShouldStop)
                 {
@@ -158,9 +158,9 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
                 var verdicts = VerifyJudge.Parse(
                     result.Content!,
                     candidates.Select(c => c.Memory.MemoryId).ToHashSet(StringComparer.Ordinal),
-                    chunk.MessageRefs.ToHashSet(StringComparer.Ordinal));
+                    chunk.OwnerMessages.Select(m => MemorySources.Message(m.Id)).ToHashSet(StringComparer.Ordinal));
                 this.CountVerdicts(candidates, verdicts, tally);
-                changes = await this.ApplyAsync(candidates, verdicts, date, index, context, options.MaxVerifyChangesPerNight, changes, tally, cancellationToken).ConfigureAwait(false);
+                changes = await this.ApplyAsync(candidates, verdicts, chunk, date, index, context, options.MaxVerifyChangesPerNight, changes, tally, cancellationToken).ConfigureAwait(false);
             }
 
             this.store.SetLastCompletedDate(StateTaskName, date);
@@ -186,6 +186,7 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
     private async Task<int> ApplyAsync(
         IReadOnlyList<VerifyCandidate> candidates,
         IReadOnlyList<VerifyVerdict> verdicts,
+        VerifyChunk chunk,
         DateOnly date,
         int index,
         StepContext context,
@@ -200,6 +201,7 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
             return changes;
         }
 
+        var ownerText = chunk.OwnerMessages.ToDictionary(m => MemorySources.Message(m.Id), m => m.Content, StringComparer.Ordinal);
         var byId = candidates.ToDictionary(c => c.Memory.MemoryId, StringComparer.Ordinal);
         var cited = actionable.SelectMany(v => v.Refs).Distinct(StringComparer.Ordinal).ToList();
         var origins = new Dictionary<string, RefOrigin>(StringComparer.Ordinal);
@@ -214,14 +216,18 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
 
         foreach (var verdict in actionable)
         {
-            if (verdict.Verdict == VerifyVerdicts.Outdated && verdict.Kind == VerifyKinds.Rule && !verdict.ExplicitChange)
+            var candidate = byId[verdict.MemoryId];
+
+            // Independent of the model's kind label: only a provably dated fact may be rewritten without the owner saying so.
+            if (verdict.Verdict is VerifyVerdicts.Outdated or VerifyVerdicts.Overstated
+                && !verdict.ExplicitChange
+                && !candidate.Memory.Content.StartsWith(VerifyText.FactPrefix, StringComparison.Ordinal))
             {
                 tally.Add("rule_change_ignored");
                 continue;
             }
 
-            var candidate = byId[verdict.MemoryId];
-            if (VerifyGuards.Check(verdict, candidate, origins) is { } guard)
+            if (VerifyGuards.Check(verdict, candidate, origins, ownerText) is { } guard)
             {
                 this.Block(guard, tally);
                 continue;

@@ -33,6 +33,31 @@ public static class VerifyChunks
         })];
     }
 
+    /// <summary>
+    /// The judge's transcript: only the owner's messages, one line each (<c>[msg:id owner HH:mm] text</c>, owner-local
+    /// time, single line, closing tags neutralised, capped like the review). Assistant replies, external messages and tool
+    /// lines are never evidence, so they never reach the judge.
+    /// </summary>
+    public static string OwnerTranscript(VerifyChunk chunk, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(chunk);
+        ArgumentNullException.ThrowIfNull(zone);
+        var builder = new System.Text.StringBuilder();
+        foreach (var message in chunk.OwnerMessages)
+        {
+            var content = message.Content.Replace('\r', ' ').Replace('\n', ' ').Replace("</", "<\\/", StringComparison.Ordinal);
+            if (content.Length > ReviewTranscript.MaxMessageChars)
+            {
+                content = string.Concat(content.AsSpan(0, ReviewTranscript.MaxMessageChars), "…");
+            }
+
+            var local = TimeZoneInfo.ConvertTime(message.Timestamp, zone);
+            builder.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[{MemorySources.Message(message.Id)} owner {local:HH:mm}] {content}")).Append('\n');
+        }
+
+        return builder.ToString();
+    }
+
     /// <summary>True for the owner's own words (role <c>user</c>, category <c>Normal</c>), as <see cref="RefTrustResolver"/> classifies them.</summary>
     public static bool IsOwner(MessageRecord message)
     {
