@@ -122,7 +122,8 @@ public sealed partial class ConsolidationSettingsStore
                 WindowEnd = patch.WindowEnd ?? start.WindowEnd,
                 AutoApplyLowRisk = patch.AutoApplyLowRisk ?? start.AutoApplyLowRisk,
                 MaxLlmCalls = patch.MaxLlmCalls ?? start.MaxLlmCalls,
-                PausedSteps = patch.PausedSteps ?? start.PausedSteps,
+                // The Bridge never carries pausedSteps, so a reset must not drop a hand-set value.
+                PausedSteps = patch.PausedSteps ?? this.current.PausedSteps,
             };
             var errors = ConsolidationSettings.Resolve(baseline, next).Validate();
             if (errors.Count > 0)
