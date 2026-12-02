@@ -90,11 +90,11 @@ public sealed class ConsolidationSettingsStoreTests : IDisposable
     public void Reset_KeepsAHandSetPausedSteps()
     {
         var store = this.Store();
-        store.Apply(new ConsolidationOverrides { PausedSteps = "review|verify", MaxLlmCalls = 10 }, resetToDefaults: false, new ConsolidationOptions());
+        store.Apply(new ConsolidationOverrides { PausedSteps = "review|memory_verify", MaxLlmCalls = 10 }, resetToDefaults: false, new ConsolidationOptions());
 
         store.Apply(new ConsolidationOverrides(), resetToDefaults: true, new ConsolidationOptions());
 
-        Assert.Equal("review|verify", store.Current.PausedSteps);
+        Assert.Equal("review|memory_verify", store.Current.PausedSteps);
         Assert.Null(store.Current.MaxLlmCalls);
     }
 
