@@ -36,7 +36,7 @@ internal readonly record struct VerifyCursor(DateOnly? Date, int Chunk, long Run
 /// re-read in <see cref="IMemoryVerifyWriter"/>). Events, logs and metrics carry ids, counts, kinds, verdicts and guard
 /// names only.
 /// </summary>
-public sealed partial class MemoryVerifyStep : IConsolidationStep
+public sealed partial class MemoryVerifyStep : IConsolidationStep, ISkippableStep
 {
     /// <summary>Maintenance task name of the last verified day.</summary>
     public const string StateTaskName = "consolidation-verify";
@@ -91,6 +91,15 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
     public string Name => ConsolidationSteps.Verify;
 
     /// <inheritdoc />
+    public void MarkSkippedThrough(DateOnly day)
+    {
+        if (this.store.GetLastCompletedDate(StateTaskName) is not { } last || last < day)
+        {
+            this.store.SetLastCompletedDate(StateTaskName, day);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -98,6 +107,7 @@ public sealed partial class MemoryVerifyStep : IConsolidationStep
         if (!this.memoryEnabled())
         {
             counts.Add("skipped_memory_disabled");
+            this.MarkSkippedThrough(context.TargetDate);
             return StepResult.Done(counts.Snapshot());
         }
 

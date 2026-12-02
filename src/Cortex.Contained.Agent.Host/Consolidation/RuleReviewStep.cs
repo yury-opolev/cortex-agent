@@ -35,7 +35,7 @@ internal readonly record struct ReviewCursor(DateOnly? Date, int Chunk)
 /// invalidations, applied rules) are chunked; one reviewer call per chunk extracts lessons, which are stored for the
 /// curator. A day is marked reviewed when all its chunks are done.
 /// </summary>
-public sealed partial class RuleReviewStep : IConsolidationStep
+public sealed partial class RuleReviewStep : IConsolidationStep, ISkippableStep
 {
     /// <summary>Maintenance task name of the last reviewed day.</summary>
     public const string StateTaskName = "consolidation-review";
@@ -97,6 +97,15 @@ public sealed partial class RuleReviewStep : IConsolidationStep
             EventTypes.DeliveryAttempted => GroundingSpanCodec.Decode(signal.Payload["grounding"]) is { Ungrounded: > 0 },
             _ => true,
         };
+    }
+
+    /// <inheritdoc />
+    public void MarkSkippedThrough(DateOnly day)
+    {
+        if (this.maintenance.GetLastCompletedDate(StateTaskName) is not { } last || last < day)
+        {
+            this.maintenance.SetLastCompletedDate(StateTaskName, day);
+        }
     }
 
     /// <inheritdoc />

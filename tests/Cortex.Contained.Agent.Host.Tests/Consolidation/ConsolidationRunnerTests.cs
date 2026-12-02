@@ -89,6 +89,32 @@ public sealed class ConsolidationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task PausedSkippableStep_IsMarkedSkippedThroughTheTargetDate_OthersAreNot()
+    {
+        this.options.PausedSteps = "review|curate";
+        var review = new SkippableStep(ConsolidationSteps.Review);
+        var curate = new ScriptedStep(ConsolidationSteps.Curate);
+        var verify = new SkippableStep(ConsolidationSteps.Verify);
+
+        await this.Runner(review, curate, verify).RunAsync(this.window, CancellationToken.None);
+
+        Assert.Equal([Target], review.Skipped);
+        Assert.Empty(verify.Skipped);
+    }
+
+    private sealed class SkippableStep(string name) : IConsolidationStep, ISkippableStep
+    {
+        public List<DateOnly> Skipped { get; } = [];
+
+        public string Name => name;
+
+        public void MarkSkippedThrough(DateOnly day) => this.Skipped.Add(day);
+
+        public Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(StepResult.Done(ScriptedStep.NoCounts));
+    }
+
+    [Fact]
     public async Task EmptyPausedSteps_RunsEveryStep()
     {
         this.options.PausedSteps = string.Empty;

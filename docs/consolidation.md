@@ -17,6 +17,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
 - No daytime catch-up. The review and memory_verify each cover every day since their last completed day (≤ 3).
 - **Paused steps.** `pausedSteps` (`|`-separated, default `review|curate`) are skipped as done each run: no LLM
   calls, no cursor, no budget use, one `step … paused by configuration` log line and `{"paused":1}` in the run event.
+  A paused `review` or `memory_verify` (the steps with their own last-completed day, `ISkippableStep`) advances that day
+  to the run's target date, as does `memory_verify` when memory is disabled, so re-enabling it processes only new days
+  instead of replaying the oldest missed ones. `memory_hygiene`, `digests` and `curate` keep no day state.
   `hooks` cannot be paused (validation error). Not edited by the Bridge: set it in config or in
   `consolidation-settings.json`.
 - Bridge → tenant Settings → "Proposed rule changes" → **Run now** starts a manual run (150-minute window, same guards).

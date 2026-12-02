@@ -44,6 +44,16 @@ public sealed record StepResult(StepStatus Status, string? Cursor, IReadOnlyDict
     public static StepResult Stopped(StepStatus status, string? cursor, IReadOnlyDictionary<string, int> counts) => new(status, cursor, counts);
 }
 
+/// <summary>
+/// A step with its own last-completed-day state (<see cref="MaintenanceStore"/>). When the runner skips it (paused by
+/// configuration) it advances that day, so re-enabling it does not replay long-past days.
+/// </summary>
+public interface ISkippableStep
+{
+    /// <summary>Sets the last-completed day to <paramref name="day"/> (never backwards).</summary>
+    void MarkSkippedThrough(DateOnly day);
+}
+
 /// <summary>One nightly consolidation step. Steps check <see cref="StepContext.Activity"/> at safe points and pause.</summary>
 public interface IConsolidationStep
 {

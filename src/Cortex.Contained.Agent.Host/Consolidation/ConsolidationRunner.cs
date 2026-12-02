@@ -145,6 +145,7 @@ public sealed partial class ConsolidationRunner
             if (paused.Contains(stepName))
             {
                 // Skipped as done for this run: no LLM call, no cursor, no budget use.
+                (step as ISkippableStep)?.MarkSkippedThrough(targetDate);
                 this.store.UpsertStep(runId, stepName, MaintenanceStatuses.Done, null, budget.Used(stepName), PausedCounts);
                 this.LogStepSkippedPaused(stepName);
                 continue;

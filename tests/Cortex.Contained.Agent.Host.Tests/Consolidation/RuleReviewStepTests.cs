@@ -52,6 +52,16 @@ public sealed class RuleReviewStepTests : IDisposable
         }
     }
 
+    [Fact]
+    public void MarkSkippedThrough_AdvancesTheLastReviewedDay_ButNeverBackwards()
+    {
+        var step = this.Step();
+        step.MarkSkippedThrough(new DateOnly(2026, 11, 29));
+        step.MarkSkippedThrough(new DateOnly(2026, 11, 25));
+
+        Assert.Equal(new DateOnly(2026, 11, 29), this.maintenance.GetLastCompletedDate(RuleReviewStep.StateTaskName));
+    }
+
     private RuleReviewStep Step()
     {
         var models = Substitute.For<IModelProvider>();

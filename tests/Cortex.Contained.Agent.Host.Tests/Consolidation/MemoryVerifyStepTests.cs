@@ -222,16 +222,43 @@ public sealed partial class MemoryVerifyStepTests : IDisposable
     }
 
     [Fact]
-    public async Task MemoryDisabled_IsSkippedWithoutCalls_AndKeepsTheDay()
+    public async Task MemoryDisabled_IsSkippedWithoutCalls_AndAdvancesToTheTargetDate()
     {
         this.memoryEnabled = false;
+        this.store.SetLastCompletedDate(MemoryVerifyStep.StateTaskName, new DateOnly(2026, 11, 20));
 
         var result = await this.Step().RunAsync(this.Context(), CancellationToken.None);
 
         Assert.Equal(StepStatus.Done, result.Status);
         Assert.Equal(1, result.Counts["skipped_memory_disabled"]);
         Assert.Empty(this.llm.Requests);
-        Assert.Null(this.store.GetLastCompletedDate(MemoryVerifyStep.StateTaskName));
+        Assert.Equal(Yesterday, this.store.GetLastCompletedDate(MemoryVerifyStep.StateTaskName));
+    }
+
+    [Fact]
+    public async Task PausedByConfiguration_AdvancesTheLastVerifiedDay_SoUnpausingProcessesOnlyNewDays()
+    {
+        this.store.SetLastCompletedDate(MemoryVerifyStep.StateTaskName, new DateOnly(2026, 11, 20));
+        this.options.PausedSteps = ConsolidationSteps.Verify;
+        var step = this.Step();
+        var time = ConsolidationTestKit.Time(30, 3, 30);
+        var runner = new ConsolidationRunner(
+            [step],
+            this.store,
+            this.activity,
+            ConsolidationTestKit.Clock(time),
+            time,
+            () => this.options,
+            new ConsolidationEventRecorder(this.log, time, NullLogger<ConsolidationEventRecorder>.Instance),
+            NullLogger<ConsolidationRunner>.Instance);
+
+        await runner.RunAsync(NightlyWindow.For(new DateOnly(2026, 11, 30), ConsolidationTestKit.Paris, new TimeOnly(3, 30), new TimeOnly(6, 0)), CancellationToken.None);
+
+        Assert.Empty(this.llm.Requests);
+        Assert.Equal(Yesterday, this.store.GetLastCompletedDate(MemoryVerifyStep.StateTaskName));
+        this.options.PausedSteps = string.Empty;
+        await step.RunAsync(this.Context(), CancellationToken.None);
+        Assert.Empty(this.llm.Requests);
     }
 
     [Fact]
