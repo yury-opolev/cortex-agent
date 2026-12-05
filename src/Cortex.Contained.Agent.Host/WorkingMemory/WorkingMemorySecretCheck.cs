@@ -16,6 +16,9 @@ public static partial class WorkingMemorySecretCheck
     // Symbols that make a value look like a password rather than a word (hyphen, underscore and dot do not count).
     private const string Symbols = "!@#$%^&*+=~|\\<>?/";
 
+    // Below this share of class changes a slash path reads like words, not like random base64.
+    private const double PathChangeRatio = 0.4;
+
     /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
     public static bool HasSecret(string text)
     {
@@ -50,20 +53,63 @@ public static partial class WorkingMemorySecretCheck
         return value.Length >= 6 && value.Any(c => char.IsAsciiDigit(c) || Symbols.Contains(c, StringComparison.Ordinal));
     }
 
-    // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
-    // other tokens are judged whole, so a slash-bearing base64 secret (an AWS secret key) is still caught.
+    // A URL, or a slash path that reads like words (it has "." "-" "_" ":" or few case/digit changes), is judged per "/"
+    // segment: a commit URL or an Azure resource path is not one blob. Everything else is judged whole, so a bare
+    // slash-bearing base64 secret (an AWS secret key, an Azure storage key — "+" or "=" padding, random case/digit mix)
+    // and an "AccountKey=…" connection string are still caught however many "/" they contain.
     private static bool HasBlob(string text)
     {
         foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
-            var pathLike = token.Contains("://", StringComparison.Ordinal) || token.Count(c => c == '/') >= 3;
-            if (pathLike ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
+            if (IsPathLike(token) ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool IsPathLike(string token)
+    {
+        if (token.Contains("://", StringComparison.Ordinal) && !token.Contains(';', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (token.Count(c => c == '/') < 3 || token.Contains('+', StringComparison.Ordinal) || token.Contains('=', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return token.Any(c => c is '.' or '-' or '_' or ':') || CaseDigitChangeRatio(token) < PathChangeRatio;
+    }
+
+    // Random base64 changes class (lower / upper / digit) between ~70% of its characters, words and camelCase names ~10-25%.
+    private static double CaseDigitChangeRatio(string token)
+    {
+        var changes = 0;
+        var length = 0;
+        var previous = -1;
+        foreach (var c in token)
+        {
+            if (c == '/')
+            {
+                previous = -1;
+                continue;
+            }
+
+            var kind = char.IsAsciiDigit(c) ? 0 : char.IsAsciiLetterUpper(c) ? 1 : 2;
+            length++;
+            if (previous >= 0 && previous != kind)
+            {
+                changes++;
+            }
+
+            previous = kind;
+        }
+
+        return length == 0 ? 0 : (double)changes / length;
     }
 
     private static bool HasBlobRun(string text)
