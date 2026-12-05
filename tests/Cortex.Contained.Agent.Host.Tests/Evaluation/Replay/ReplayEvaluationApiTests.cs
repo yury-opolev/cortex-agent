@@ -45,7 +45,9 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         }
     }
 
-    private ReplayEvaluationApi Api()
+    private ReplayEvaluationApi Api() => this.ApiWith(this.jobs);
+
+    private ReplayEvaluationApi ApiWith(EvaluationJobService service)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -54,7 +56,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         var corpus = new ReplayCorpusReader(Store(this.messages));
         return new ReplayEvaluationApi(
             this.store,
-            this.jobs,
+            service,
             corpus,
             new ReplaySessionFinder(corpus, (_, _, _, _) => Task.FromResult<IReadOnlyList<ReplayTopicHit>>([]), TimeSpan.FromMinutes(60)),
             () => new ReplayOptions { Models = ["claude-opus-5.5"] },
@@ -133,6 +135,55 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         Assert.Equal(("S1@claude-opus-5.5", ReplayOutcomes.Challenger), (opened.A!.Label, opened.JudgeChoice));
         Assert.Equal(1, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.Calibration!.Agreed);
         Assert.Throws<InvalidOperationException>(() => api.Choose(new ReplayChoiceDto(0, "B")));
+    }
+
+    [Fact]
+    public async Task Simulate_NotAvailableYet_IsRefusedAndLeavesTheCompletedRunAlone()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+
+        var result = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [this.store.ReadState()!.SessionIds[0]] }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+
+        Assert.False(result.Ok);
+        Assert.Contains("not available yet", result.Error, StringComparison.Ordinal);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+        Assert.Equal(0, this.jobRuns);
+    }
+
+    [Fact]
+    public async Task Start_DoesNotPersistRunning_TheRunnerSetsItWhenItAcceptsTheRun()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+
+        var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start, BudgetUsd = 55 }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+
+        Assert.True(started.Ok, started.Error);
+        var state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Confirmed, 55d), (state.Status, state.BudgetUsd));
+    }
+
+    [Fact]
+    public async Task Start_WhileTheJobRuns_ReportsRunning()
+    {
+        var gate = new TaskCompletionSource();
+        using var blocking = new EvaluationJobService(
+            new Dictionary<string, EvaluationCommand>(StringComparer.Ordinal) { [ReplayEvaluationApi.Tool] = async (_, _) => { await gate.Task; return 0; } },
+            () => EvalProtection.Plaintext,
+            TimeProvider.System,
+            NullLogger<EvaluationJobService>.Instance);
+        var api = ApiWith(blocking);
+        await ConfirmAsync(api);
+
+        await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None);
+
+        Assert.Equal(ReplayRunStatuses.Running, api.Status().Status);
+        gate.SetResult();
+        await blocking.WhenIdleAsync();
     }
 
     [Fact]

@@ -59,9 +59,12 @@ public sealed partial class ReplayEvaluationApi
         var items = this.Calibration();
         var report = this.store.Read<ReplayReport>(ReplayKinds.Report, "report");
         var orphaned = state.Status == ReplayRunStatuses.Running && job?.State != EvaluationJobStates.Running;
+        var status = orphaned ? ReplayRunStatuses.Stopped
+            : job?.State == EvaluationJobStates.Running && state.Status is ReplayRunStatuses.Confirmed or ReplayRunStatuses.Stopped or ReplayRunStatuses.Cancelled ? ReplayRunStatuses.Running
+            : state.Status;
         return new ReplayEvaluationDto
         {
-            Status = orphaned ? ReplayRunStatuses.Stopped : state.Status,
+            Status = status,
             RunId = state.RunId.Length == 0 ? null : state.RunId,
             Phase = state.Phase,
             Message = orphaned ? "The run is not running any more (agent restart?); Resume continues where it stopped." : state.Message,
@@ -132,13 +135,8 @@ public sealed partial class ReplayEvaluationApi
 
                 return this.StartJob(state, ["run"]);
             case ReplayActions.Simulate:
-                if (running is not null || state.Status != ReplayRunStatuses.Completed)
-                {
-                    return this.Fail("Simulations run after a completed replay run.");
-                }
-
-                var ids = command.SessionIds.Where(id => state.SessionIds.Contains(id, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).Take(MaxSimulatedSessions).ToList();
-                return ids.Count == 0 ? this.Fail("Choose 1–3 of the confirmed sessions to simulate.") : this.StartJob(state, ["simulate", .. ids]);
+                // Closed-loop simulation lands with the simulator (plan Task 17): the runner has no `simulate` command yet.
+                return this.Fail("Closed-loop simulation is not available yet.");
             case ReplayActions.Cancel:
                 return running is not null && this.jobs.Cancel(running.Id) ? this.Ok() : this.Fail("No replay run is running.");
             case ReplayActions.SubmitCalibration:
@@ -315,15 +313,13 @@ public sealed partial class ReplayEvaluationApi
 
     private ReplayCommandResultDto StartJob(ReplayRunState state, IReadOnlyList<string> args)
     {
-        var previous = state.Status;
-        state.Status = ReplayRunStatuses.Running;
+        // The status stays as it is: the runner sets Running itself when it accepts the run, so a job the runner
+        // refuses (or that never starts) cannot leave the run stuck in Running. Status() shows Running while the job runs.
         state.Message = null;
         this.store.WriteState(state);
         var job = this.jobs.Start(new EvaluationStartRequestDto { Tool = Tool, Args = args });
         if (job.State == EvaluationJobStates.Refused)
         {
-            state.Status = previous;
-            this.store.WriteState(state);
             return this.Fail(job.Output);
         }
 
