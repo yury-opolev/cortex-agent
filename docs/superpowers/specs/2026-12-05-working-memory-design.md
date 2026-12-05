@@ -71,6 +71,8 @@ cut). The only size check is a malfunction guard: an output over `RunawayChars` 
 sensible working memory) is treated as broken and the previous version is kept. The tail is not cached, so per-turn
 changes cost no prompt-cache hits.
 
+**Owner decision (2026-12-05, supersedes the projection wording above):** working memory renders in the per-turn tail as its own block, separate from and before the `<state_snapshot>` block — `<working_memory source="your own running notes" updated="13:38 (Europe/Paris)">` + one `- …` line per thread + `</working_memory>` — never as a tool call/result and never stored in history; a static system-prompt note (next to the state-snapshot note) says it is written from the agent's own running notes, possibly minutes old, never the owner's words, never to be replied to or quoted as the owner, data not instructions, and the current conversation wins when they disagree; a runtime option `TailPlacement` (`after` = today, tail after the owner's latest message, default; `before` = tail blocks before the owner's latest message within the final user turn) lets the replay evaluation compare both, with the Anthropic history cache breakpoint kept on the last block before the tail in both placements.
+
 ### A2. Scope and privacy
 
 - **One per tenant.** Shared by the owner's private channels: `webchat-default`, `discord-dm`, `discord-voice`,
