@@ -10,8 +10,20 @@ public static class PromptText
     /// <summary>Cap on one piece of agent-authored text.</summary>
     public const int MaxAgentAuthoredTextChars = 160;
 
-    /// <summary>Returns <paramref name="text"/> flattened to one line, with <c># ` * "</c> replaced by <c>'</c>, <c>&lt; &gt;</c> by <c>‹ ›</c> (so it cannot close a fence) and capped.</summary>
+    /// <summary>Returns <see cref="Flatten"/> capped at <see cref="MaxAgentAuthoredTextChars"/>.</summary>
     public static string Sanitize(string? text)
+    {
+        var cleaned = Flatten(text);
+        return cleaned.Length <= MaxAgentAuthoredTextChars
+            ? cleaned
+            : cleaned[..MaxAgentAuthoredTextChars] + "…";
+    }
+
+    /// <summary>
+    /// Returns <paramref name="text"/> flattened to one line, with <c># ` * "</c> replaced by <c>'</c> and <c>&lt; &gt;</c>
+    /// by <c>‹ ›</c> (so it cannot close a fence) — never shortened (working-memory notes have no text cap).
+    /// </summary>
+    public static string Flatten(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -25,9 +37,6 @@ public static class PromptText
             builder.Append(ch switch { '#' or '`' or '*' or '"' => '\'', '<' => '‹', '>' => '›', _ => ch });
         }
 
-        var cleaned = builder.ToString().Trim();
-        return cleaned.Length <= MaxAgentAuthoredTextChars
-            ? cleaned
-            : cleaned[..MaxAgentAuthoredTextChars] + "…";
+        return builder.ToString().Trim();
     }
 }
