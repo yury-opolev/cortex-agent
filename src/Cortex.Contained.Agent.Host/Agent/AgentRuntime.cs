@@ -149,6 +149,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
     private readonly Context.Digest.IConversationDigestStore digests;
+    private readonly WorkingMemory.IWorkingMemoryRuntime? workingMemory;
 
     /// <summary>
     /// Safety-net round limit. The real termination signals are: model stops calling tools,
@@ -237,8 +238,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.ReplyOutcomeRecorder? replyOutcomes = null,
         Func<bool>? notificationsGoverned = null,
         Events.Grounding.EvidenceCapture? evidenceCapture = null,
-        Events.SubagentEvidenceIndex? subagentEvidence = null)
+        Events.SubagentEvidenceIndex? subagentEvidence = null,
+        WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
+        WorkingMemory.WorkingMemoryTail? workingMemoryTail = null)
     {
+        this.workingMemory = workingMemory;
         this.subagentEvidence = subagentEvidence;
         this.evidenceCapture = evidenceCapture;
         this.replyRuleOptions = replyRuleOptions;
@@ -321,7 +325,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             this.digests,
             notifyNote: () => this.notificationsGoverned?.Invoke() == true,
             groundingNote: () => this.evidenceCapture?.Enabled == true,
-            memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true);
+            memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true,
+            workingMemory: workingMemoryTail);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -827,6 +832,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                     });
                 }
             }
+
+            // Working memory: a content-free trigger; the update runs in the background, never on the reply path.
+            this.NotifyWorkingMemory(message, turn);
         }
         catch (OperationCanceledException)
         {
@@ -896,7 +904,30 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// True when the turn already put something into this conversation's history itself, via a
     /// proactive send. Recording <paramref name="FinalText"/> as well would duplicate it.
     /// </param>
-    private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation);
+    /// <param name="ProactiveChannels">Channels the turn sent to with <c>send_message</c> (a background run "finished with a delivery").</param>
+    private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation, IReadOnlyList<string> ProactiveChannels);
+
+    /// <summary>Enqueues a working-memory update for a completed private turn (spec A3.1).</summary>
+    private void NotifyWorkingMemory(AgentMessage message, TurnOutcome turn)
+    {
+        if (this.workingMemory is not { } memory || !memory.Options.Enabled)
+        {
+            return;
+        }
+
+        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel);
+        if (channelId is null)
+        {
+            return;
+        }
+
+        memory.OnTurnCompleted(new WorkingMemory.WorkingMemoryTrigger(
+            message.ConversationId, channelId, message.CorrelationId, this.ownerClock?.UtcNow ?? DateTimeOffset.UtcNow));
+        this.LogWorkingMemoryTriggered(message.ConversationId, message.CorrelationId);
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "[working-memory] {ConversationId} corr={CorrelationId} turn completed; update queued")]
+    private partial void LogWorkingMemoryTriggered(string conversationId, string correlationId);
 
     /// <summary>
     /// Records what a composer run (a fired timer) did, in the live conversation.
@@ -1026,6 +1057,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ConversationId = session.ConversationId,
                 Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
                 ReasoningEffort = this.reasoningEffort,
+                PromptCacheTtl = this.workingMemory?.Options.LongCacheTtl == true ? LlmCompletionRequest.OneHourCacheTtl : null,
             };
 
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
@@ -1184,7 +1216,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             Uptime = DateTimeOffset.UtcNow,
         }).ConfigureAwait(false);
 
-        return new TurnOutcome(finalText, deliveredToConversation);
+        return new TurnOutcome(finalText, deliveredToConversation, [.. turnContext.ProactiveMessages.Collected.Select(p => p.ChannelId)]);
     }
 
     /// <summary>Records the outcome of a directed turn (an empty final text sends nothing).</summary>
@@ -2126,6 +2158,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             this.LogDigestDeleted(channelId, "reset");
         }
 
+        // Working memory is shared by the private channels: a reset of any of them clears it (D10).
+        if (this.workingMemory is { } memory && memory.IsPrivateChannel(ConversationResolver.ParseConversationId(channelId).ChannelId))
+        {
+            await memory.ClearAsync("reset", cancellationToken).ConfigureAwait(false);
+        }
+
         this.LogSessionReset(channelId);
     }
 
@@ -2153,6 +2191,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         if (deletedDigests > 0)
         {
             this.LogDigestDeleted("*", "reset_all");
+        }
+
+        if (this.workingMemory is not null)
+        {
+            await this.workingMemory.ClearAsync("reset_all", cancellationToken).ConfigureAwait(false);
         }
 
         this.LogAllSessionsReset();
