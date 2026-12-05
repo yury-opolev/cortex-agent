@@ -13,6 +13,9 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
     /// <summary>Default call timeout.</summary>
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>Output token limit: well above <see cref="WorkingMemoryOptions.RunawayChars"/>, so a long legitimate edit is never cut (the owner rule: no text caps).</summary>
+    internal const int MaxOutputTokens = 16_384;
+
     private readonly ILlmClient client;
     private readonly IModelProvider models;
     private readonly Func<WorkingMemoryOptions> options;
@@ -66,12 +69,13 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
                 new LlmMessage { Role = "user", Content = WorkingMemoryPrompts.BuildUserPrompt(faded, kept, omitted, now, this.zone) },
             ],
             Temperature = 0.0,
-            MaxTokens = TokenLimits.Medium,
+            MaxTokens = MaxOutputTokens,
             RequestId = $"working-memory-{Guid.NewGuid():N}",
             ConversationId = "working-memory",
         };
 
         string content;
+        string? finishReason;
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
             linked.CancelAfter(this.timeout);
@@ -84,6 +88,7 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
                 }
 
                 content = result.Content;
+                finishReason = result.FinishReason;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -99,6 +104,12 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
         {
             this.LogRejected("runaway", content.Length);
             return Kept(WorkingMemoryOutcome.Runaway, previous, "runaway");
+        }
+
+        if (string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase) || string.Equals(finishReason, "max_tokens", StringComparison.OrdinalIgnoreCase))
+        {
+            this.LogRejected("truncated", content.Length);
+            return Kept(WorkingMemoryOutcome.Runaway, previous, "truncated");
         }
 
         var edit = WorkingMemoryOpParser.Parse(content);

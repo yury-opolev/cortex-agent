@@ -21,12 +21,12 @@ public sealed class WorkingMemoryReflectorTests
     private WorkingMemoryReflector Reflector(TimeSpan? timeout = null) =>
         new(this.llm, this.models, () => this.options, Paris, NullLogger<WorkingMemoryReflector>.Instance, _ => "wm_new00001", timeout);
 
-    private void Answer(string content) =>
+    private void Answer(string content, string? finishReason = null) =>
         this.llm.CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 this.requests.Add(call.Arg<LlmCompletionRequest>());
-                return new LlmCompletionResult { Success = true, Content = content };
+                return new LlmCompletionResult { Success = true, Content = content, FinishReason = finishReason };
             });
 
     [Fact]
@@ -137,6 +137,44 @@ public sealed class WorkingMemoryReflectorTests
 
         Assert.Equal(WorkingMemoryOutcome.Runaway, result.Outcome);
         Assert.Same(previous, result.Threads);
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("max_tokens")]
+    public async Task ApplyAsync_OutputCutByTheTokenLimit_IsRunawayNotInvalidOutput(string finishReason)
+    {
+        this.Answer("{\"ops\":[{\"op\":\"update\",\"id\":\"wm_a\",\"state\":\"half a sent", finishReason);
+        var previous = new[] { MindThread("wm_a") };
+
+        var result = await this.Reflector().ApplyAsync(previous, [Owner(5, "hi")], Now, CancellationToken.None);
+
+        Assert.Equal(WorkingMemoryOutcome.Runaway, result.Outcome);
+        Assert.Equal("truncated", result.FailureReason);
+        Assert.Same(previous, result.Threads);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("end_turn")]
+    [InlineData(null)]
+    public async Task ApplyAsync_NormalFinishReasons_AreAccepted(string? finishReason)
+    {
+        this.Answer("{\"ops\":[]}", finishReason);
+
+        var result = await this.Reflector().ApplyAsync([MindThread("wm_a")], [Owner(5, "hi")], Now, CancellationToken.None);
+
+        Assert.Equal(WorkingMemoryOutcome.Updated, result.Outcome);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_TokenLimit_CoversRunawayChars()
+    {
+        this.Answer("{\"ops\":[]}");
+
+        await this.Reflector().ApplyAsync([], [Owner(5, "hi")], Now, CancellationToken.None);
+
+        Assert.True(Assert.Single(this.requests).MaxTokens * 3 >= new WorkingMemoryOptions().RunawayChars);
     }
 
     [Fact]

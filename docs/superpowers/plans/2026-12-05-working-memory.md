@@ -44,7 +44,7 @@ git commit -m "<type(scope): subject>" -m "Co-authored-by: Copilot <223556219+Co
 | D13 | Part B "runs on its own lane after the reply". | In `AgentRuntime.SessionLoopAsync`, right after the turn, on the conversation's own loop: `CompactRecentWindowAsync` runs `CompactionOrchestrator.CompactForMaintenanceAsync(session, 4)` when Part B is on, the session persists a digest, its history estimate exceeds `RecentWindowTokens`, and nothing is pending on the lane; with Part A on it first waits (up to 30 s, `IWorkingMemoryRuntime.WaitForIdleAsync`) for a pending working-memory update to finish — so the evicted turns are already reflected ("verbatim window covers the updater's lag") — and defers to the next turn on timeout. A message arriving for that conversation cancels the compaction (`Cancelled`, history untouched), so replies never wait. The 65 % in-turn threshold is untouched. |
 | D14 | 1-hour cache TTL plumbing. | `LlmCompletionRequest.PromptCacheTtl` (`"1h"` or null) set only on main-agent turn requests; `AnthropicApiClient` sets `cache_control.ttl = "1h"` on all three breakpoints and adds the `extended-cache-ttl-2025-04-11` beta, except for `github-copilot-api` credentials (left on 5 minutes). Other providers ignore the field. |
 | D15 | Card title "On Emma's mind" in a multi-tenant UI. | Literal title from the spec ("On Emma's mind"); it is the owner's single-agent install. |
-| D16 | Reflector model, temperature, output size. | `Model` ?? `IModelProvider.MemoryModel`, temperature 0, `MaxTokens = TokenLimits.Medium` (4,096), timeout 20 s, `ConversationId = "working-memory"`. Input text is bounded (owner text whole, assistant text ≤ 4,000 chars + note, newest exchanges kept up to 60,000 chars); working-memory output text is never truncated. |
+| D16 | Reflector model, temperature, output size. | `Model` ?? `IModelProvider.MemoryModel`, temperature 0, `MaxTokens = 16,384` (above `RunawayChars` 20,000 so a long legitimate edit is never cut; an answer that still ends with finish reason `length`/`max_tokens` is a `Runaway` with reason `truncated`, not `InvalidOutput`), timeout 20 s, `ConversationId = "working-memory"`. Input text is bounded (owner text whole, assistant text ≤ 4,000 chars + note, newest exchanges kept up to 60,000 chars); working-memory output text is never truncated. |
 | D17 | Thread ids. | `wm_` + 8 lowercase hex (random), unique among current threads; stable for the thread's life. |
 | D18 | Channel labels in the rendered line. | Canonical channel ids joined by `+` (`discord-voice+discord-dm`); `since HH:mm` only when `startedAt < touchedAt`. |
 | D19 | Secret filter for working-memory text (owner decision: "narrow"). | `WorkingMemorySecretCheck` instead of `VerifyText.HasSecretShape` (built for long-term memory, it also flags URLs, @handles, e-mails, phones, 9+ digit numbers and 20+ char tokens such as branch names and GUIDs, silently dropping whole ops). It blocks only: provider key/token formats and `key=value` secrets (reusing the redactor's rules via `SensitiveDataRedactor.HasProviderTokenShape`/`HasKeyValueSecret`), JWTs, "password/secret/token/api key is|=|: <value with a digit>", URLs with `user:pass@` or a `token`/`key`/`secret`/`signature`/`password` query parameter, and base64/hex runs of 40+ characters containing letters and digits (40- and 64-digit hex git object ids excepted). Long-term memory behaviour is unchanged. |
@@ -2506,7 +2506,7 @@ public enum WorkingMemoryOutcome
     /// <summary>The answer was not the op contract.</summary>
     InvalidOutput,
 
-    /// <summary>The answer was longer than <see cref="WorkingMemoryOptions.RunawayChars"/>.</summary>
+    /// <summary>The answer was longer than <see cref="WorkingMemoryOptions.RunawayChars"/> or was cut by the token limit.</summary>
     Runaway,
 }
 
@@ -2612,7 +2612,7 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
                 new LlmMessage { Role = "user", Content = WorkingMemoryPrompts.BuildUserPrompt(faded, kept, omitted, now, this.zone) },
             ],
             Temperature = 0.0,
-            MaxTokens = TokenLimits.Medium,
+            MaxTokens = MaxOutputTokens,
             RequestId = $"working-memory-{Guid.NewGuid():N}",
             ConversationId = "working-memory",
         };

@@ -15,7 +15,7 @@ public enum WorkingMemoryOutcome
     /// <summary>The answer was not the op contract.</summary>
     InvalidOutput,
 
-    /// <summary>The answer was longer than <see cref="WorkingMemoryOptions.RunawayChars"/>.</summary>
+    /// <summary>The answer was longer than <see cref="WorkingMemoryOptions.RunawayChars"/> or was cut by the token limit.</summary>
     Runaway,
 }
 
