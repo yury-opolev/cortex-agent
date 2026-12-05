@@ -142,6 +142,7 @@ scripts/
 - [Event log and provenance](docs/event-log.md) — content-free events for messages, tools and sends; delivery reports; `event_get`; backfill; encryption at rest
 - [Nightly consolidation](docs/consolidation.md) — owner-zone night job: hooks, memory hygiene, digest refresh, rule proposals and approval
 - [Context compiler](docs/context-compiler.md) — per-call state tail (user-role `<state_snapshot>`) and rolling conversation digest; prompt cache layout
+- [Replay evaluation](docs/replay-eval.md) — offline replay of the owner's past sessions under today's and the ambient settings (S0/S1/S1B/S2 × models): point-in-time reconstruction, blind pairwise judge in both orders with owner calibration, hygiene check, budget stop; Recall page card
 
 ## Build configuration
 

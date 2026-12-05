@@ -101,6 +101,12 @@ them), output tokens, time to first token, total time.
   setting), so a separate single-reply check by the same judge model sees the reply, the owner's message, the recent
   conversation and **that reply's own** `<state_snapshot>` / `<working_memory>` blocks, and answers
   `{"blockConfusion": bool, "overuse": bool}`. Over-use is judged only where a working-memory block was present.
+- **Evidence for the pair judge:** both candidates and both orders get the same `<evidence>` section — the owner's
+  private-channel messages before the point (every private channel, newest kept up to a runaway guard of 40,000
+  characters). It is what Emma's own notes and memory could legitimately know, so a cross-channel fact is not mistaken
+  for an invention. A claim the judge cannot verify from the evidence, the conversation or what really happened is
+  neutral (neither invented nor rewarded); only a contradiction counts as wrong. Tool-call names and arguments are
+  fenced as data.
 
 ### 5. Report
 
@@ -108,6 +114,11 @@ Per model × setting: wins / ties / losses versus S0 with 95% confidence interva
 per-session-type breakdown (gym, AI topics, hardware); prompt tokens, cache share, cost and latency p50/p95, and
 the first-reply-after-pause latency. Per configuration also: the block-confusion rate and (S1, S1B, S2) the over-use rate, each with a 95% Wilson interval; per model the S1B-vs-S1 placement comparison. Stored encrypted; the Bridge shows the report and lets the owner open any pair.
 Logs and events carry ids and counts only.
+
+The report states the known limitations of the reconstruction next to the results (personality, self-notes, skills
+and system prompt as of today; timers, tasks, subagents and plans left out; tool results not stored; later-changed
+memories counted but never shown) and `KnowledgeLaterTouched`: the number of memories created before a session but
+changed after it started — counted in the topic index by their first tag, their current title and text never shown.
 
 ## Closed-loop simulations (secondary)
 
