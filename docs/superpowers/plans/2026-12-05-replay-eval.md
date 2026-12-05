@@ -1256,6 +1256,26 @@ public sealed class ReplayCorpusTests
     }
 
     [Fact]
+    public async Task ReadAsync_MoreRowsThanOnePage_ReturnsEveryInRangeRowOnceInOrder()
+    {
+        var to = T0.AddHours(2);
+        var rows = new List<ReplayMessage>();
+        for (var i = 1; i <= 50; i++)
+        {
+            rows.Add(Owner(i, Dm, to.AddMinutes(i), "after the range"));
+        }
+
+        for (var i = 51; i <= 1051; i++)
+        {
+            rows.Add(i % 2 == 0 ? Emma(i, Dm, T0.AddSeconds(i), "e" + i) : Owner(i, Dm, T0.AddSeconds(i), "o" + i));
+        }
+
+        var messages = await new ReplayCorpusReader(Store([.. rows])).ReadAsync(Dm, T0, to, CancellationToken.None);
+
+        Assert.Equal(Enumerable.Range(51, 1001).Select(i => (long)i), messages.Select(m => m.Id));
+    }
+
+    [Fact]
     public void CanonicalChannel_VoiceConversation_IsDiscordVoice()
     {
         Assert.Equal("discord-voice", ReplayCorpusReader.CanonicalChannel(Voice));
