@@ -40,6 +40,50 @@ public sealed class ReplayCostTests
     }
 
     [Fact]
+    public async Task MeteredClient_UsageOnATrailingChunkAfterComplete_IsCountedOnce()
+    {
+        var inner = new ScriptedLlm
+        {
+            Stream = _ =>
+            [
+                new LlmStreamChunk { ContentDelta = "ok" },
+                new LlmStreamChunk { IsComplete = true },
+                new LlmStreamChunk { Usage = new LlmTokenUsage { PromptTokens = 4, CompletionTokens = 2 } },
+            ],
+        };
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 100, spentSoFar: 0);
+        var request = new LlmCompletionRequest { Model = "claude-sonnet-5.5", Messages = [], RequestId = "r", ConversationId = "c" };
+
+        await foreach (var _ in new ReplayMeteredLlmClient(inner, meter).StreamCompleteAsync(request, CancellationToken.None))
+        {
+        }
+
+        Assert.Equal(((4 * 3) + (2 * 15)) / 1_000_000d, meter.Spent, 12);
+    }
+
+    [Fact]
+    public async Task MeteredClient_AbandonedStream_StillCountsTheUsageSeen()
+    {
+        var inner = new ScriptedLlm
+        {
+            Stream = _ =>
+            [
+                new LlmStreamChunk { Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 1 } },
+                new LlmStreamChunk { ContentDelta = "never read" },
+            ],
+        };
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 100, spentSoFar: 0);
+        var request = new LlmCompletionRequest { Model = "claude-sonnet-5.5", Messages = [], RequestId = "r", ConversationId = "c" };
+
+        await foreach (var _ in new ReplayMeteredLlmClient(inner, meter).StreamCompleteAsync(request, CancellationToken.None))
+        {
+            break;
+        }
+
+        Assert.Equal(((10 * 3) + (1 * 15)) / 1_000_000d, meter.Spent, 12);
+    }
+
+    [Fact]
     public async Task MeteredClient_OverBudget_RefusesBeforeCalling()
     {
         var inner = new ScriptedLlm();

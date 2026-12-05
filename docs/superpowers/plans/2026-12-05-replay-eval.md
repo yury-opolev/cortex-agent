@@ -1046,14 +1046,25 @@ public sealed class ReplayMeteredLlmClient : ILlmClient
     {
         ArgumentNullException.ThrowIfNull(request);
         this.meter.EnsureWithinBudget();
-        await foreach (var chunk in this.inner.StreamCompleteAsync(request, cancellationToken).ConfigureAwait(false))
-        {
-            if (chunk.IsComplete)
-            {
-                this.meter.Add(request.Model, chunk.Usage);
-            }
 
-            yield return chunk;
+        // OpenAI-compatible streams send usage on a trailing chunk that is not the completion marker, and a consumer
+        // may stop early: remember the last usage seen and record it once, whatever ends the stream.
+        LlmTokenUsage? usage = null;
+        try
+        {
+            await foreach (var chunk in this.inner.StreamCompleteAsync(request, cancellationToken).ConfigureAwait(false))
+            {
+                if (chunk.Usage is not null)
+                {
+                    usage = chunk.Usage;
+                }
+
+                yield return chunk;
+            }
+        }
+        finally
+        {
+            this.meter.Add(request.Model, usage);
         }
     }
 }
@@ -3928,7 +3939,7 @@ public sealed partial class ReplayGenerator
                 calls[delta.Index] = (delta.Name ?? call.Name, call.Arguments.Append(delta.ArgumentsDelta));
             }
 
-            if (chunk.IsComplete)
+            if (chunk.Usage is not null)
             {
                 usage = chunk.Usage;
             }
