@@ -9913,13 +9913,23 @@ keeps what it owns — lag rule, single-consumer coalescing, cache (`ReplayWorki
 `real`). The implementation is recorded at confirm, refused on a mismatched resume and shown in the report.
 
 Decisions this task encodes (documented in `docs\replay-eval.md`):
-- **No detail knob:** the real reflector's prompt asks for "typically 5-7" concise threads whatever the setting, so S2's
-  "richer" working memory differs from S1 only by the rendered `MaxThreads` (12 vs 7).
+- **No detail knob (decided, owner 2026-12-05, Q3):** the real reflector's prompt asks for "typically 5-7" concise threads whatever the setting, so S2's
+  "richer" working memory differs from S1 only by the rendered `MaxThreads` (12 vs 7) — accepted.
 - **Budget stop:** the real reflector turns every client exception into `Failed` (like live). The adapter remembers a
   `ReplayBudgetExceededException` thrown by the metered client and rethrows it after the call, so a budget stop still
   stops the run resumably and is never cached as a kept version.
-- **Input lines:** the live reflector also reads content-free tool-result and delivery lines (`ev_…`) from the event
-  log; the replay passes message lines only (the same for every configuration).
+- **Input lines (decided, owner 2026-12-05, Q4):** the live reflector also reads content-free tool-result and delivery
+  lines (`ev_…`) from the event log. In this task the replay rebuilds them point-in-time — only events before the
+  point (through the same as-of event log, `AsOfEventLog`, with delivery states masked) — when the event log has them,
+  feeding `WorkingMemoryExchanges.From(messages, events)` like live; if the event log lacks them for a session, the
+  report states it as a limitation (message lines only, the same for every configuration).
+- **Shipped shape (decided, owner 2026-12-05, Q1/Q2):** the eval must measure what ships. After this task S1, S1B and
+  S2 use the shipped shape: the real renderer's block order (`<working_memory>` placed exactly as the live code places
+  it) and, for `before`, the live insertion (a separate user item ahead of the owner's message) through the shipped
+  `StateTailRenderer.Compose` + `TailPlacer`, and the shipped system-prompt note (`WorkingMemoryRenderer.SystemPromptNote`)
+  instead of the replay's own `ReplayRequestBuilder.WorkingMemoryNote`/`BeforePlacementNote`. Until this task the
+  prototype's shape stays as it is. `ReplayTailPlacer` and the replay notes are then used only by the prototype
+  implementation (kept for A/B) or deleted if the A/B is dropped; tests assert the shipped order and insertion.
 - **Model:** `ReplayOptions.WorkingMemoryModel`, else the memory model (the real reflector's own fallback). Live uses
   `Agent:WorkingMemory:Model` when set — the docs tell the owner to set both alike.
 
@@ -10601,7 +10611,19 @@ for Tasks 15–18. Both compile with warnings as errors; the targeted suites pas
 Agent Host and 53 Bridge evaluation/web-UI tests; after Task 18, 369 replay and working-memory tests and 56 Bridge
 tests.
 
-**Open questions for the owner.**
+**Decisions on the planner's open questions (owner, 2026-12-05).**
+1. **Q1 — tail shape:** the eval measures what ships. After Task 18 S1/S1B/S2 use the shipped shape: the real
+   renderer's block order and, for `before`, the live insertion (a separate user item ahead of the owner's message)
+   via `StateTailRenderer.Compose` + `TailPlacer`. Until Task 18 the prototype's shape stays as it is.
+2. **Q2 — system-prompt note:** after Task 18 the shipped `WorkingMemoryRenderer.SystemPromptNote` replaces the
+   replay's own note. Until then the prototype's note stays.
+3. **Q3 — detail:** S2's richer working memory = more shown threads (12 vs 7) is acceptable; no detail knob.
+4. **Q4 — event lines:** in Task 18 rebuild the tool-result and delivery lines the live reflector reads from the event
+   log, point-in-time (only events before the point), if the event log has them; otherwise report it as a limitation.
+5. **Q5 — voice keys:** verified: Discord voice rows are stored with `ChannelId` `discord-voice`
+   (`DiscordChannel.VoiceChannelId`), which is in the private list; no change.
+
+**Superseded open questions (kept for the record).**
 1. The shipped tail puts `<working_memory>` before `<state_snapshot>` and, for `before`, inserts the tail as its own
    user item before your message; the replay (owner decision 2) puts the blocks inside your message, state first. Keep
    the replay's shape, or switch the replay to the shipped `StateTailRenderer.Compose` + `TailPlacer` after Task 18?

@@ -36,6 +36,13 @@ prompt building, digest merger and working-memory updater, so it measures the co
   block as the owner's words and does not narrate it ("as your notes say…"); reported as a rate per configuration.
 - **Over-use:** per configuration, how often a reply brings up working-memory content the owner's message did not call
   for.
+- **Measure what ships:** once the real working-memory code exists, S1, S1B and S2 use the **shipped** shape — the real
+  renderer's block order and, for `before`, the live insertion (a separate message ahead of the owner's) — and the
+  shipped system-prompt note. Until then the prototype's shape stays. The real reflector's rendered thread count is
+  the only richness difference (S2 shows 12 threads, S1 7; no detail knob). In the working-memory input the replay
+  also rebuilds the tool-result and delivery lines the live reflector reads from the event log, point-in-time (only
+  events before the point), where the event log has them; otherwise this is reported as a limitation. Discord voice
+  rows are stored with channel `discord-voice`, which is in the private-channel list (no change).
 
 ## Research constraints applied (2026-12-05)
 
