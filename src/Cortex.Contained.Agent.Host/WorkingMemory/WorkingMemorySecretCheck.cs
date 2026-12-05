@@ -25,7 +25,23 @@ public static partial class WorkingMemorySecretCheck
             || HasBlob(text);
     }
 
+    // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
+    // other tokens are judged whole, so a slash-bearing base64 secret (an AWS secret key) is still caught.
     private static bool HasBlob(string text)
+    {
+        foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pathLike = token.Contains("://", StringComparison.Ordinal) || token.Count(c => c == '/') >= 3;
+            if (pathLike ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasBlobRun(string text)
     {
         foreach (Match match in Blob().Matches(text))
         {
