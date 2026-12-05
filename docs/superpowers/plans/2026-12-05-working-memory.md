@@ -47,6 +47,7 @@ git commit -m "<type(scope): subject>" -m "Co-authored-by: Copilot <223556219+Co
 | D16 | Reflector model, temperature, output size. | `Model` ?? `IModelProvider.MemoryModel`, temperature 0, `MaxTokens = TokenLimits.Medium` (4,096), timeout 20 s, `ConversationId = "working-memory"`. Input text is bounded (owner text whole, assistant text ≤ 4,000 chars + note, newest exchanges kept up to 60,000 chars); working-memory output text is never truncated. |
 | D17 | Thread ids. | `wm_` + 8 lowercase hex (random), unique among current threads; stable for the thread's life. |
 | D18 | Channel labels in the rendered line. | Canonical channel ids joined by `+` (`discord-voice+discord-dm`); `since HH:mm` only when `startedAt < touchedAt`. |
+| D19 | Secret filter for working-memory text (owner decision: "narrow"). | `WorkingMemorySecretCheck` instead of `VerifyText.HasSecretShape` (built for long-term memory, it also flags URLs, @handles, e-mails, phones, 9+ digit numbers and 20+ char tokens such as branch names and GUIDs, silently dropping whole ops). It blocks only: provider key/token formats and `key=value` secrets (reusing the redactor's rules via `SensitiveDataRedactor.HasProviderTokenShape`/`HasKeyValueSecret`), JWTs, "password/secret/token/api key is|=|: <value with a digit>", URLs with `user:pass@` or a `token`/`key`/`secret`/`signature`/`password` query parameter, and base64/hex runs of 40+ characters containing letters and digits (40- and 64-digit hex git object ids excepted). Long-term memory behaviour is unchanged. |
 
 ## File Structure
 
@@ -63,6 +64,7 @@ git commit -m "<type(scope): subject>" -m "Co-authored-by: Copilot <223556219+Co
 | `WorkingMemory/WorkingMemoryExchanges.cs` | Messages/events → exchanges; exchange line format; newest-first input fitting. |
 | `WorkingMemory/WorkingMemoryOps.cs` | Edit-op records + `WorkingMemoryOpParser` (the JSON contract). |
 | `WorkingMemory/WorkingMemoryOpApplier.cs` | Validates and applies ops (refs, secrets, unknown ids, order, fading, code-set times/channels). |
+| `WorkingMemory/WorkingMemorySecretCheck.cs` | The narrow secret filter for working-memory text (D19). |
 | `WorkingMemory/WorkingMemoryPrompts.cs` | Reflector system prompt (verbatim) and user-prompt builder. |
 | `WorkingMemory/IWorkingMemoryReflector.cs` | The public reflector interface + `WorkingMemoryReflection` result + `WorkingMemoryOutcome`. |
 | `WorkingMemory/WorkingMemoryReflector.cs` | One LLM call → parse → apply (20 s timeout, runaway guard). |
@@ -1880,8 +1882,8 @@ public sealed class WorkingMemoryOpApplierTests
         var result = Apply(
             [MindThread("wm_a")],
             Update("wm_a", "the gym door password is hunter22", "msg:5"),
-            Add("Wifi", "the wifi key is Tr0ub4dor3xyz", "msg:7"),
-            new WorkingMemoryOp(WorkingMemoryOpKind.Retitle, "wm_a", "pin: 4821", null, []));
+            Add("Wifi", "router login https://admin:hunter2x@192.168.0.1/", "msg:7"),
+            new WorkingMemoryOp(WorkingMemoryOpKind.Retitle, "wm_a", "token=abc123def", null, []));
 
         Assert.Equal(3, result.Dropped[WorkingMemoryDropReasons.Secret]);
         Assert.Equal("Day B", Assert.Single(result.Threads).State);
@@ -1960,8 +1962,6 @@ Expected: build FAILS — `WorkingMemoryOpApplier` not found.
 `src/Cortex.Contained.Agent.Host/WorkingMemory/WorkingMemoryOpApplier.cs`:
 
 ```csharp
-using Cortex.Contained.Agent.Host.Consolidation;
-
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
 
 /// <summary>Why an op was not applied (log and metric tag values).</summary>
@@ -1973,7 +1973,7 @@ public static class WorkingMemoryDropReasons
     /// <summary>A required title or state is missing.</summary>
     public const string Invalid = "invalid";
 
-    /// <summary>The title or state holds a secret-shaped token.</summary>
+    /// <summary>The title or state holds a real secret shape (<see cref="WorkingMemorySecretCheck"/>).</summary>
     public const string Secret = "secret";
 
     /// <summary>An update/add cites no ref that appears in the input.</summary>
@@ -2070,7 +2070,7 @@ public static class WorkingMemoryOpApplier
                 return WorkingMemoryDropReasons.Invalid;
             }
 
-            if (VerifyText.HasSecretShape(op.Title) || VerifyText.HasSecretShape(op.State))
+            if (WorkingMemorySecretCheck.HasSecret(op.Title) || WorkingMemorySecretCheck.HasSecret(op.State))
             {
                 return WorkingMemoryDropReasons.Secret;
             }
@@ -2112,7 +2112,7 @@ public static class WorkingMemoryOpApplier
                     return WorkingMemoryDropReasons.Invalid;
                 }
 
-                if (VerifyText.HasSecretShape(op.Title))
+                if (WorkingMemorySecretCheck.HasSecret(op.Title))
                 {
                     return WorkingMemoryDropReasons.Secret;
                 }
@@ -2126,7 +2126,7 @@ public static class WorkingMemoryOpApplier
                     return WorkingMemoryDropReasons.Invalid;
                 }
 
-                if (VerifyText.HasSecretShape(op.State))
+                if (WorkingMemorySecretCheck.HasSecret(op.State))
                 {
                     return WorkingMemoryDropReasons.Secret;
                 }

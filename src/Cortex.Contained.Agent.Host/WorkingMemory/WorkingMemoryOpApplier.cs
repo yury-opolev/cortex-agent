@@ -1,5 +1,3 @@
-using Cortex.Contained.Agent.Host.Consolidation;
-
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
 
 /// <summary>Why an op was not applied (log and metric tag values).</summary>
@@ -108,7 +106,7 @@ public static class WorkingMemoryOpApplier
                 return WorkingMemoryDropReasons.Invalid;
             }
 
-            if (VerifyText.HasSecretShape(op.Title) || VerifyText.HasSecretShape(op.State))
+            if (WorkingMemorySecretCheck.HasSecret(op.Title) || WorkingMemorySecretCheck.HasSecret(op.State))
             {
                 return WorkingMemoryDropReasons.Secret;
             }
@@ -150,7 +148,7 @@ public static class WorkingMemoryOpApplier
                     return WorkingMemoryDropReasons.Invalid;
                 }
 
-                if (VerifyText.HasSecretShape(op.Title))
+                if (WorkingMemorySecretCheck.HasSecret(op.Title))
                 {
                     return WorkingMemoryDropReasons.Secret;
                 }
@@ -164,7 +162,7 @@ public static class WorkingMemoryOpApplier
                     return WorkingMemoryDropReasons.Invalid;
                 }
 
-                if (VerifyText.HasSecretShape(op.State))
+                if (WorkingMemorySecretCheck.HasSecret(op.State))
                 {
                     return WorkingMemoryDropReasons.Secret;
                 }

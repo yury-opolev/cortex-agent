@@ -63,6 +63,18 @@ public static partial class SensitiveDataRedactor
         return result;
     }
 
+    /// <summary>
+    /// True when <paramref name="input"/> holds a known provider key or token (sk-…, key-…, ghp_…, xox…, glpat-…, AIza…,
+    /// AKIA…, a PEM private-key header). The same patterns <see cref="Redact"/> applies; unlike it this ignores phone
+    /// numbers, long digit runs and base64-looking text, so callers that only block real secrets can reuse the rule.
+    /// </summary>
+    public static bool HasProviderTokenShape(string? input) =>
+        !string.IsNullOrEmpty(input) && (ApiKeyPrefixPattern().IsMatch(input) || ProviderTokenPattern().IsMatch(input));
+
+    /// <summary>True when <paramref name="input"/> holds a <c>password=…</c>/<c>token: …</c>-style pair (the <see cref="Redact"/> key-value rule).</summary>
+    public static bool HasKeyValueSecret(string? input) =>
+        !string.IsNullOrEmpty(input) && KeyValueSecretPattern().IsMatch(input);
+
     // Key-value patterns: api_key=value, token: value, secret=value, ****** credential=value
     [GeneratedRegex(
         @"(?i)(api[_\-]?key|token|secret|password|credential)(\s*[=:]\s*)\S+",

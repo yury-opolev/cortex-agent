@@ -95,11 +95,23 @@ public sealed class WorkingMemoryOpApplierTests
         var result = Apply(
             [MindThread("wm_a")],
             Update("wm_a", "the gym door password is hunter22", "msg:5"),
-            Add("Wifi", "the wifi key is Tr0ub4dor3xyz", "msg:7"),
-            new WorkingMemoryOp(WorkingMemoryOpKind.Retitle, "wm_a", "pin: 4821", null, []));
+            Add("Wifi", "router login https://admin:hunter2x@192.168.0.1/", "msg:7"),
+            new WorkingMemoryOp(WorkingMemoryOpKind.Retitle, "wm_a", "token=abc123def", null, []));
 
         Assert.Equal(3, result.Dropped[WorkingMemoryDropReasons.Secret]);
         Assert.Equal("Day B", Assert.Single(result.Threads).State);
+    }
+
+    [Fact]
+    public void OrdinaryIdentifiers_AreNotTreatedAsSecrets()
+    {
+        var result = Apply(
+            [MindThread("wm_a")],
+            Update("wm_a", "Reviewing https://github.com/yury-opolev/cortex-agent/pull/12; waiting for @alice, bob@example.org, parcel 123456789", "msg:5"),
+            Add("Dentist", "appointment at +33 6 12 34 56 78, branch feat/working-memory", "msg:7"));
+
+        Assert.Equal(2, result.Applied);
+        Assert.Empty(result.Dropped);
     }
 
     [Fact]

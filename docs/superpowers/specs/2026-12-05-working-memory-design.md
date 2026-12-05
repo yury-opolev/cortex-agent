@@ -112,7 +112,9 @@ changes cost no prompt-cache hits.
    {"op":"drop","id":"wm_…"},{"op":"retitle","id":"wm_…","title":"…"}]}` — threads not mentioned stay exactly as
    they are; `order` (optional list of ids) re-ranks relevance.
 4. **Code validates and applies the ops:** refs must be ids that appear in the input (others dropped); an op whose
-   state is secret-shaped is dropped (`VerifyText.HasSecretShape`); an op on an unknown id is dropped; no truncation of
+   state is a real secret shape is dropped (`WorkingMemorySecretCheck`: known provider key/token formats, JWTs, `password=`/
+   "the password is …" pairs, URLs carrying credentials, long base64/hex blobs; URLs, @handles, e-mails, phone numbers,
+   long numbers, branch/file names, GUIDs, versions and commit hashes are ordinary content); an op on an unknown id is dropped; no truncation of
    titles or states. More than `MaxThreads` threads → the extra ones (least relevant, last in order) are kept for the
    next update but not rendered. Output over `RunawayChars` → treated as a malfunction. `channels`, `startedAt` and
    `touchedAt` are set by code from the refs' turns (an updated thread gets the channels of its new refs; an untouched

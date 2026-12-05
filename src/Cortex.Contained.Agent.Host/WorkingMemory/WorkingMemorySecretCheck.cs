@@ -1,0 +1,68 @@
+using System.Text.RegularExpressions;
+using Cortex.Contained.Contracts.Security;
+
+namespace Cortex.Contained.Agent.Host.WorkingMemory;
+
+/// <summary>
+/// The working-memory secret filter. Deliberately narrower than the long-term memory guard (<c>VerifyText.HasSecretShape</c>):
+/// working memory is the owner's visible, short-lived notes, where URLs, @handles, e-mails, phone numbers, long numbers,
+/// branch and file names, GUIDs, version strings and commit hashes are normal content. Only real secret shapes block:
+/// known provider key/token formats (the redactor's rules), JWTs, <c>password=…</c> pairs and "the password is …" with a
+/// digit-bearing value, URLs that carry credentials, and long base64/hex blobs (git object ids of 40 or 64 hex digits excepted).
+/// </summary>
+public static partial class WorkingMemorySecretCheck
+{
+    /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
+    public static bool HasSecret(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return SensitiveDataRedactor.HasProviderTokenShape(text)
+            || SensitiveDataRedactor.HasKeyValueSecret(text)
+            || Jwt().IsMatch(text)
+            || ProseSecret().IsMatch(text)
+            || UrlUserInfo().IsMatch(text)
+            || UrlSecretParameter().IsMatch(text)
+            || HasBlob(text);
+    }
+
+    private static bool HasBlob(string text)
+    {
+        foreach (Match match in Blob().Matches(text))
+        {
+            var value = match.Value.TrimEnd('=');
+            if (!value.Any(char.IsAsciiDigit) || !value.Any(char.IsAsciiLetter))
+            {
+                continue;
+            }
+
+            if (value.Length is 40 or 64 && value.All(char.IsAsciiHexDigit))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    // Three base64url segments, the first two starting like a JSON object ("eyJ").
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex Jwt();
+
+    // "the password is hunter22", "secret: x9" — an explicit separator and a value with a digit.
+    [GeneratedRegex(@"\b(?:password|passphrase|passcode|secret|token|api[_\-\s]?key)\s+(?:is|was|=|:)\s*\S*\d\S*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex ProseSecret();
+
+    // https://user:pass@host
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://[^\s/@:?#]+:[^\s/@?#]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex UrlUserInfo();
+
+    // …?token=abc, …&api_key=abc, …&signature=abc
+    [GeneratedRegex(@"[?&](?:access[_\-]?token|auth[_\-]?token|token|api[_\-]?key|apikey|key|secret|client[_\-]?secret|password|passwd|pwd|signature|sig|x-amz-signature)=[^&\s]{3,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex UrlSecretParameter();
+
+    // Long base64/hex runs (40+).
+    [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,3}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex Blob();
+}
