@@ -126,7 +126,7 @@ public static class ReplayJudgePrompts
         builder.Append("\nTool calls:");
         foreach (var call in generation.ToolCalls)
         {
-            builder.Append("\n- ").Append(call.Name).Append(' ').Append(call.Arguments.Length <= 500 ? call.Arguments : call.Arguments[..500] + "…");
+            builder.Append("\n- ").Append(Fence(call.Name)).Append(' ').Append(Fence(call.Arguments.Length <= 500 ? call.Arguments : call.Arguments[..500] + "…"));
         }
 
         return builder.ToString();
