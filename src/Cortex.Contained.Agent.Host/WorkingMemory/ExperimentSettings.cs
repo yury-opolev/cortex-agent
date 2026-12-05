@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Cortex.Contained.Agent.Host.Agent.Context;
 
@@ -173,14 +174,20 @@ public sealed partial class ExperimentSettingsStore
 
         try
         {
-            var loaded = JsonSerializer.Deserialize<ExperimentOverrides>(File.ReadAllText(this.filePath), Json) ?? ExperimentOverrides.None;
-            if (loaded.TailPlacement is { } placement && !Enum.IsDefined(placement))
+            var loaded = JsonNode.Parse(File.ReadAllText(this.filePath)) as JsonObject;
+            if (loaded is null)
             {
-                this.LogInvalidTailPlacement();
-                return loaded with { TailPlacement = null };
+                return ExperimentOverrides.None;
             }
 
-            return loaded;
+            // An invalid tailPlacement must not discard the other switches (nor, on the next save, overwrite them).
+            if (loaded.TryGetPropertyValue("tailPlacement", out var placement) && placement is not null && !IsPlacementName(placement))
+            {
+                loaded.Remove("tailPlacement");
+                this.LogInvalidTailPlacement();
+            }
+
+            return loaded.Deserialize<ExperimentOverrides>(Json) ?? ExperimentOverrides.None;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -189,6 +196,11 @@ public sealed partial class ExperimentSettingsStore
             return ExperimentOverrides.None;
         }
     }
+
+    private static bool IsPlacementName(JsonNode node) =>
+        node is JsonValue value
+        && value.TryGetValue<string>(out var name)
+        && Enum.GetNames<TailPlacement>().Any(candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase));
 
     private void Save(ExperimentOverrides overrides)
     {

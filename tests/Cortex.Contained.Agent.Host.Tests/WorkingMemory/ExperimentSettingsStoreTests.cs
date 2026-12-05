@@ -110,18 +110,34 @@ public sealed class ExperimentSettingsStoreTests : IDisposable
     [InlineData("7")]
     [InlineData("\"7\"")]
     [InlineData("1")]
-    public void Store_NumericTailPlacementInTheFile_IsTreatedAsUnsetAndLaterSavesSucceed(string value)
+    [InlineData("\"sideways\"")]
+    [InlineData("true")]
+    public void Store_InvalidTailPlacementInTheFile_IsTreatedAsUnsetAndTheOtherSwitchesSurvive(string value)
     {
         Directory.CreateDirectory(this.dir);
-        File.WriteAllText(this.FilePath, "{ \"tailPlacement\": " + value + " }");
+        File.WriteAllText(this.FilePath, "{ \"workingMemory\": true, \"longCacheTtl\": false, \"tailPlacement\": " + value + " }");
         var store = this.NewStore();
 
         Assert.Null(store.Current.TailPlacement);
-        var result = store.Apply(new ExperimentOverrides { WorkingMemory = true }, resetToDefaults: false);
+        Assert.True(store.Current.WorkingMemory);
+        Assert.False(store.Current.LongCacheTtl);
+        var result = store.Apply(new ExperimentOverrides { CompactWindow = true }, resetToDefaults: false);
 
         Assert.True(result.Applied);
-        Assert.True(this.NewStore().Current.WorkingMemory);
-        Assert.Null(this.NewStore().Current.TailPlacement);
+        var reloaded = this.NewStore().Current;
+        Assert.True(reloaded.WorkingMemory);
+        Assert.False(reloaded.LongCacheTtl);
+        Assert.True(reloaded.CompactWindow);
+        Assert.Null(reloaded.TailPlacement);
+    }
+
+    [Fact]
+    public void Store_ValidTailPlacementNameInTheFile_IsKept()
+    {
+        Directory.CreateDirectory(this.dir);
+        File.WriteAllText(this.FilePath, "{ \"tailPlacement\": \"before\" }");
+
+        Assert.Equal(TailPlacement.Before, this.NewStore().Current.TailPlacement);
     }
 
     [Fact]
