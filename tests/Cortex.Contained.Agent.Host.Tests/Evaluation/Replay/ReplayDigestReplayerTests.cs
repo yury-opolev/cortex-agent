@@ -25,12 +25,17 @@ public sealed class ReplayDigestReplayerTests : IDisposable
         }
     }
 
-    private ReplayDigestReplayer Replayer()
+    private ReplayDigestReplayer Replayer(ReplayCostMeter? meter = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
         models.MaxOutputTokens.Returns(4096);
-        return new ReplayDigestReplayer(new DigestMerger(this.llm, models, TimeZoneInfo.Utc), new ReplayRunStore(this.dir, () => EvalProtection.Plaintext), 200_000, 8000);
+        return new ReplayDigestReplayer(
+            new DigestMerger(this.llm, models, TimeZoneInfo.Utc),
+            new ReplayRunStore(this.dir, () => EvalProtection.Plaintext),
+            meter ?? new ReplayCostMeter(new ReplayOptions(), 100, 0),
+            200_000,
+            8000);
     }
 
     private static List<LlmMessage> Segment() =>
@@ -68,5 +73,48 @@ public sealed class ReplayDigestReplayerTests : IDisposable
 
         Assert.Equal(DigestSources.Fallback, digest!.Source);
         Assert.Contains(digest.Gaps, g => g.Reason == "merge_failed");
+
+        await this.Replayer().MergeAsync("k2", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+        Assert.Single(this.llm.Requests);
+    }
+
+    [Fact]
+    public async Task MergeAsync_ProviderFailure_FallsBackButIsNotCached()
+    {
+        this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "boom" };
+        var failed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+        Assert.Equal(DigestSources.Fallback, failed!.Source);
+
+        this.llm.Complete = _ => new LlmCompletionResult { Success = true, Content = string.Join("\n", DigestMerger.Headings.Select(h => h + "\n- merged")) };
+        var resumed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+
+        Assert.Equal(DigestSources.Merge, resumed!.Source);
+        Assert.Equal(2, this.llm.Requests.Count);
+    }
+
+    [Fact]
+    public async Task MergeAsync_BudgetAlreadySpent_ThrowsWithoutCallingOrCaching()
+    {
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 1, spentSoFar: 1);
+
+        await Assert.ThrowsAsync<ReplayBudgetExceededException>(() => this.Replayer(meter).MergeAsync("k4", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+
+        Assert.Empty(this.llm.Requests);
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k4"));
+    }
+
+    [Fact]
+    public async Task MergeAsync_BudgetSpentByTheMergeCall_ThrowsInsteadOfCachingAFallback()
+    {
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 1, spentSoFar: 0);
+        this.llm.Complete = _ =>
+        {
+            meter.Add("claude-opus-5.5", new LlmTokenUsage { PromptTokens = 1_000_000 });
+            return new LlmCompletionResult { Success = false, ErrorMessage = "budget" };
+        };
+
+        await Assert.ThrowsAsync<ReplayBudgetExceededException>(() => this.Replayer(meter).MergeAsync("k5", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k5"));
     }
 }

@@ -13,13 +13,15 @@ internal sealed class ReplayDigestReplayer
 {
     private readonly DigestMerger merger;
     private readonly ReplayRunStore store;
+    private readonly ReplayCostMeter meter;
     private readonly int contextWindow;
     private readonly int maxDigestChars;
 
-    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, int contextWindow, int maxDigestChars)
+    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, ReplayCostMeter meter, int contextWindow, int maxDigestChars)
     {
         this.merger = merger;
         this.store = store;
+        this.meter = meter;
         this.contextWindow = contextWindow;
         this.maxDigestChars = maxDigestChars;
     }
@@ -50,6 +52,9 @@ internal sealed class ReplayDigestReplayer
             return cached;
         }
 
+        // DigestMerger swallows every provider exception (the budget stop included) into a failed result: check the
+        // budget before and after the call so a budget stop propagates instead of becoming a cached fallback digest.
+        this.meter.EnsureWithinBudget();
         var merge = await this.merger.MergeAsync(previous, segment, conversationId, this.contextWindow, this.maxDigestChars, now, cancellationToken).ConfigureAwait(false);
         ConversationDigest next;
         if (merge.Success)
@@ -59,6 +64,7 @@ internal sealed class ReplayDigestReplayer
         }
         else
         {
+            this.meter.EnsureWithinBudget();
             next = DigestCoverage.Extend(
                 previous,
                 segment,
@@ -70,6 +76,12 @@ internal sealed class ReplayDigestReplayer
                 now,
                 windowStart);
             this.Failures++;
+
+            // Provider failures and timeouts are transient: used for this pass, recomputed on resume.
+            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
+            {
+                return next;
+            }
         }
 
         this.store.Write(ReplayKinds.Digests, key, next);

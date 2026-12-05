@@ -1949,12 +1949,17 @@ public sealed class ReplayDigestReplayerTests : IDisposable
         }
     }
 
-    private ReplayDigestReplayer Replayer()
+    private ReplayDigestReplayer Replayer(ReplayCostMeter? meter = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
         models.MaxOutputTokens.Returns(4096);
-        return new ReplayDigestReplayer(new DigestMerger(this.llm, models, TimeZoneInfo.Utc), new ReplayRunStore(this.dir, () => EvalProtection.Plaintext), 200_000, 8000);
+        return new ReplayDigestReplayer(
+            new DigestMerger(this.llm, models, TimeZoneInfo.Utc),
+            new ReplayRunStore(this.dir, () => EvalProtection.Plaintext),
+            meter ?? new ReplayCostMeter(new ReplayOptions(), 100, 0),
+            200_000,
+            8000);
     }
 
     private static List<LlmMessage> Segment() =>
@@ -1992,6 +1997,49 @@ public sealed class ReplayDigestReplayerTests : IDisposable
 
         Assert.Equal(DigestSources.Fallback, digest!.Source);
         Assert.Contains(digest.Gaps, g => g.Reason == "merge_failed");
+
+        await this.Replayer().MergeAsync("k2", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+        Assert.Single(this.llm.Requests);
+    }
+
+    [Fact]
+    public async Task MergeAsync_ProviderFailure_FallsBackButIsNotCached()
+    {
+        this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "boom" };
+        var failed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+        Assert.Equal(DigestSources.Fallback, failed!.Source);
+
+        this.llm.Complete = _ => new LlmCompletionResult { Success = true, Content = string.Join("\n", DigestMerger.Headings.Select(h => h + "\n- merged")) };
+        var resumed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+
+        Assert.Equal(DigestSources.Merge, resumed!.Source);
+        Assert.Equal(2, this.llm.Requests.Count);
+    }
+
+    [Fact]
+    public async Task MergeAsync_BudgetAlreadySpent_ThrowsWithoutCallingOrCaching()
+    {
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 1, spentSoFar: 1);
+
+        await Assert.ThrowsAsync<ReplayBudgetExceededException>(() => this.Replayer(meter).MergeAsync("k4", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+
+        Assert.Empty(this.llm.Requests);
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k4"));
+    }
+
+    [Fact]
+    public async Task MergeAsync_BudgetSpentByTheMergeCall_ThrowsInsteadOfCachingAFallback()
+    {
+        var meter = new ReplayCostMeter(new ReplayOptions(), budgetUsd: 1, spentSoFar: 0);
+        this.llm.Complete = _ =>
+        {
+            meter.Add("claude-opus-5.5", new LlmTokenUsage { PromptTokens = 1_000_000 });
+            return new LlmCompletionResult { Success = false, ErrorMessage = "budget" };
+        };
+
+        await Assert.ThrowsAsync<ReplayBudgetExceededException>(() => this.Replayer(meter).MergeAsync("k5", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k5"));
     }
 }
 ```
@@ -2019,13 +2067,15 @@ internal sealed class ReplayDigestReplayer
 {
     private readonly DigestMerger merger;
     private readonly ReplayRunStore store;
+    private readonly ReplayCostMeter meter;
     private readonly int contextWindow;
     private readonly int maxDigestChars;
 
-    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, int contextWindow, int maxDigestChars)
+    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, ReplayCostMeter meter, int contextWindow, int maxDigestChars)
     {
         this.merger = merger;
         this.store = store;
+        this.meter = meter;
         this.contextWindow = contextWindow;
         this.maxDigestChars = maxDigestChars;
     }
@@ -2056,6 +2106,9 @@ internal sealed class ReplayDigestReplayer
             return cached;
         }
 
+        // DigestMerger swallows every provider exception (the budget stop included) into a failed result: check the
+        // budget before and after the call so a budget stop propagates instead of becoming a cached fallback digest.
+        this.meter.EnsureWithinBudget();
         var merge = await this.merger.MergeAsync(previous, segment, conversationId, this.contextWindow, this.maxDigestChars, now, cancellationToken).ConfigureAwait(false);
         ConversationDigest next;
         if (merge.Success)
@@ -2065,6 +2118,7 @@ internal sealed class ReplayDigestReplayer
         }
         else
         {
+            this.meter.EnsureWithinBudget();
             next = DigestCoverage.Extend(
                 previous,
                 segment,
@@ -2076,6 +2130,12 @@ internal sealed class ReplayDigestReplayer
                 now,
                 windowStart);
             this.Failures++;
+
+            // Provider failures and timeouts are transient: used for this pass, recomputed on resume.
+            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
+            {
+                return next;
+            }
         }
 
         this.store.Write(ReplayKinds.Digests, key, next);
@@ -2087,7 +2147,7 @@ internal sealed class ReplayDigestReplayer
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayDigestReplayerTests"`
-Expected: PASS (3 tests).
+Expected: PASS (6 tests).
 
 - [ ] **Step 5: Commit**
 
@@ -5143,10 +5203,10 @@ internal sealed class ReplayReconstructor
     private readonly ReplayDigestReplayer digests;
     private readonly ReplayWorkingMemoryTimeline memory;
 
-    public ReplayReconstructor(ReplayRunnerContext context, ILlmClient llm)
+    public ReplayReconstructor(ReplayRunnerContext context, ILlmClient llm, ReplayCostMeter meter)
     {
         this.context = context;
-        this.digests = new ReplayDigestReplayer(new DigestMerger(llm, context.LiveModel, context.Zone), context.Store, LiveWindow(context), context.Compaction.MaxDigestChars);
+        this.digests = new ReplayDigestReplayer(new DigestMerger(llm, context.LiveModel, context.Zone), context.Store, meter, LiveWindow(context), context.Compaction.MaxDigestChars);
         this.memory = new ReplayWorkingMemoryTimeline(context.WorkingMemory(llm), context.Store, TimeSpan.FromSeconds(context.Options.UpdateLagSeconds));
     }
 
@@ -5342,7 +5402,7 @@ internal sealed partial class ReplayEvaluationRunner
         var points = ctx.Store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? [];
         var configurations = ReplayMatrix.Configurations(options);
         var generator = new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature);
-        var reconstructor = new ReplayReconstructor(ctx, llm);
+        var reconstructor = new ReplayReconstructor(ctx, llm, meter);
         var extras = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var session in sessions)
         {
