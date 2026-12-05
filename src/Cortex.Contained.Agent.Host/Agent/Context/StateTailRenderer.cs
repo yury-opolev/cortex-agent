@@ -5,9 +5,10 @@ using Cortex.Contained.Contracts.Llm;
 namespace Cortex.Contained.Agent.Host.Agent.Context;
 
 /// <summary>
-/// Pure rendering of a <see cref="StateSnapshot"/> into the final user-role item of a request. It is
-/// user-role on purpose: Anthropic and the Responses mapper fold every system message into the cached
-/// system prefix, so a trailing system message would put volatile bytes back into the cache key.
+/// Pure rendering of the per-call tail: the optional <c>&lt;working_memory&gt;</c> block first, then the
+/// <see cref="StateSnapshot"/> block, as one user-role item. It is user-role on purpose: Anthropic and the Responses
+/// mapper fold every system message into the cached system prefix, so a trailing system message would put volatile
+/// bytes back into the cache key.
 /// </summary>
 public static class StateTailRenderer
 {
@@ -23,10 +24,49 @@ public static class StateTailRenderer
     public static LlmMessage Render(StateSnapshot snapshot, OwnerClock clock)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        ArgumentNullException.ThrowIfNull(clock);
+        return Compose(snapshot, null, clock, snapshot.AsOf)!;
+    }
 
-        var asOf = clock.FormatStamp(snapshot.AsOf).Trim('[', ']');
+    /// <summary>
+    /// The tail: <paramref name="workingMemoryBlock"/> (when any) first, then the snapshot block (when any); null when
+    /// both are absent. Never trimmed: the snapshot is already within <c>StateSnapshot:MaxChars</c> and working memory has no cap.
+    /// </summary>
+    public static LlmMessage? Compose(StateSnapshot? snapshot, string? workingMemoryBlock, OwnerClock clock, DateTimeOffset asOf)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        if (snapshot is null && string.IsNullOrEmpty(workingMemoryBlock))
+        {
+            return null;
+        }
+
         var builder = new StringBuilder();
+        if (!string.IsNullOrEmpty(workingMemoryBlock))
+        {
+            builder.Append(workingMemoryBlock);
+        }
+
+        if (snapshot is not null)
+        {
+            if (builder.Length > 0)
+            {
+                builder.Append('\n');
+            }
+
+            AppendSnapshot(builder, snapshot, clock);
+        }
+
+        return new LlmMessage
+        {
+            Role = "user",
+            Content = builder.ToString(),
+            MessageType = LlmMessageType.StateTail,
+            Timestamp = snapshot?.AsOf ?? asOf,
+        };
+    }
+
+    private static void AppendSnapshot(StringBuilder builder, StateSnapshot snapshot, OwnerClock clock)
+    {
+        var asOf = clock.FormatStamp(snapshot.AsOf).Trim('[', ']');
         builder.Append(CultureInfo.InvariantCulture, $"<state_snapshot source=\"system\" as_of=\"{asOf}\">");
         foreach (var section in snapshot.Sections)
         {
@@ -39,12 +79,5 @@ public static class StateTailRenderer
         }
 
         builder.Append("\n</state_snapshot>");
-        return new LlmMessage
-        {
-            Role = "user",
-            Content = builder.ToString(),
-            MessageType = LlmMessageType.StateTail,
-            Timestamp = snapshot.AsOf,
-        };
     }
 }
