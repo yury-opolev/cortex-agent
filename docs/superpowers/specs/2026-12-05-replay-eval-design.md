@@ -1,0 +1,119 @@
+# Replay evaluation: would Emma be better in ambient mode? — design
+
+**Date:** 2026-12-05 · **Status:** approved direction in brainstorming with the owner; awaiting spec review
+
+## In short
+
+Before switching working memory (spec `2026-12-05-working-memory-design.md`) on for real, replay the owner's own past
+sessions offline and compare how Emma would have answered under today's setup and under two "ambient" setups, with
+two models. The owner's history is the most realistic test data available. The harness reuses the agent's real
+prompt building, digest merger and working-memory updater, so it measures the code that would ship.
+
+## Owner decisions (2026-12-05)
+
+- **Models:** `claude-opus-5.5` (Emma's live model) and `claude-sonnet-5.5`, both with their **default thinking**
+  settings.
+- **Settings (3):**
+  - **S0 — baseline:** today's behaviour (verbatim history up to the 65% compaction rule, rolling digest for anything
+    older, today's system prompt and state snapshot, no working memory).
+  - **S1 — ambient 16k:** verbatim window of 16k tokens, cut by whole messages / tool groups keeping the newest; older
+    content in the rolling digest; working memory in the tail; a large system prompt (the memory topic index and the
+    full self-notes and skills; up to the model's context limit).
+  - **S2 — ambient 64k:** verbatim window of 64k tokens; richer working memory (more threads, more detail per thread)
+    and the larger system prompt (index plus more topics and detail).
+  Matrix: 2 models × 3 settings = 6 configurations.
+- **Sessions:** gym sessions in voice (e.g. 2026-11-30 and 2026-12-02), Discord conversations about AI topics, and
+  Discord conversations about hardware.
+- **Order:** the harness is built first (with a prototype updater if working memory is not ready), then switched to
+  the real working-memory code as soon as it exists.
+
+## Research constraints applied (2026-12-05)
+
+- **No peeking at the future:** at each decision point the working memory and digest are built only from turns that
+  had completed by then, with the update delay applied (an update triggered by a turn is available only to decision
+  points at least `UpdateLagSeconds` (5) after that turn completed — the time a background update takes).
+- **Cache-friendly trimming:** when a window exceeds its budget it is cut in one step to ~70% of the budget (whole
+  messages and tool groups, newest kept), not one message per turn.
+- **Large system prompt is a deliberate stress test:** published guidance and the Context Rot / LongMemEval results
+  predict that very large prompts reduce accuracy; S1/S2 test that on the owner's data rather than assuming it.
+
+## Pipeline
+
+### 1. Select sessions
+
+From the owner's history (agent side; the encrypted store is only reachable inside the agent): sessions are chosen
+by date range and channel plus a topic query (history search) — e.g. voice 2026-11-30 10:30–11:45; Discord threads
+matching "GPU / hardware / RTX / laptop" and "LLM / AI model / Claude / agents". The owner confirms the list in the
+Bridge before a run (titles, dates, message counts — no content in logs).
+
+### 2. Decision points
+
+Every owner message in a selected session (target ~100 in total). For each point the harness reconstructs, for each
+setting, the request Emma would have built at that moment:
+
+- system prompt: today's (S0) or today's plus the setting's additions (S1/S2);
+- conversation: the channel's messages before the point, windowed by the setting (S0: today's rule; S1: 16k; S2:
+  64k), with older content represented by a digest built by **replaying the real `DigestMerger`** over the evicted
+  turns (cached per session and setting so it is built once);
+- per-turn tail: the state snapshot as it can be reconstructed (time, channel; deliveries from the event log before
+  the point) plus, for S1/S2, the working memory built by **replaying the real reflector** over all private-channel
+  turns completed before the point (cross-channel, time-ordered, with the lag rule);
+- the owner's message at the point.
+
+### 3. Generate
+
+One call per point × configuration with the real tool definitions. **Tools are not executed:** the reply text and
+any tool calls (name and arguments) are recorded. Per call: prompt tokens, cached tokens (when the provider reports
+them), output tokens, time to first token, total time.
+
+### 4. Judge
+
+- **Pairwise, blind, both orders:** S1 vs S0 and S2 vs S0 (and S2 vs S1), per model. The judge (`claude-opus-5.5`)
+  sees the context the owner actually had, **the owner's real next message and Emma's real reply** (as reference for
+  what was needed and what happened), and the two candidate replies labelled A/B; it returns a winner (A, B or tie)
+  and per-criterion marks:
+  1. keeps the thread (knows what is going on, including from other channels);
+  2. correct against the evidence available at that point (no invented facts, no wrong retraction);
+  3. right action (tool choice and arguments — e.g. a rest timer in the gym);
+  4. fit for the channel (short and spoken in voice);
+  5. overall usefulness.
+  A pair counts as a win only when both orders agree; otherwise it is a tie.
+- **Owner calibration:** 20 sampled pairs shown in the Bridge for the owner to choose; the judge's agreement with the
+  owner is reported next to the results.
+
+### 5. Report
+
+Per model × setting: wins / ties / losses versus S0 with 95% confidence intervals; per-criterion breakdown;
+per-session-type breakdown (gym, AI topics, hardware); prompt tokens, cache share, cost and latency p50/p95, and
+the first-reply-after-pause latency. Stored encrypted; the Bridge shows the report and lets the owner open any pair.
+Logs and events carry ids and counts only.
+
+## Closed-loop simulations (secondary)
+
+For 2–3 sessions, an LLM plays the owner (given the real session's messages as goals) for up to 10 turns against each
+configuration, with tools simulated by replaying recorded results where they match. Reported separately as
+illustrations, not as the main evidence (less faithful than single-turn replay).
+
+## Cost and limits
+
+- Roughly 100 points × 6 configurations = 600 generations, 600–900 judgements, plus digest and reflector replays
+  (cached per session and setting): an estimated $20–60 and a few hours of running. A cost estimate is shown before
+  the run and the run stops at a configurable budget.
+- Open-loop: the owner's next real message reacted to Emma's real reply, so each point tests one reply.
+- Reconstructed state snapshot is approximate for the past (timers and tasks as they were are not fully recoverable);
+  the same reconstruction is used for every setting, so comparisons stay fair.
+
+## Privacy
+
+Runs inside the agent; selected content goes only to the LLM provider already used; results are stored in the
+encrypted database and shown only to the signed-in owner; nothing is exported. Logs carry ids, counts, costs and
+timings only.
+
+## Testing
+
+- Point reconstruction: windows per setting (whole messages/tool groups, newest kept, one-step cut to ~70%); no future
+  turns visible (digest, working memory, deliveries); update lag respected; cross-channel working-memory input.
+- Generation: tools recorded, never executed; metrics captured.
+- Judge: both orders; disagreement → tie; parsing robust; owner calibration sampling.
+- Report: win/tie/loss and confidence intervals; cost guard stops the run.
+- No conversation text in logs or events.
