@@ -101,15 +101,60 @@ public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
     }
 
     [Fact]
-    public async Task StateAtAsync_TurnsFinishedWithinTheLag_AreCoalescedIntoOneUpdate()
+    public async Task StateAtAsync_TurnsFinishedWhileAnUpdateRuns_AreCoalescedIntoTheNextUpdate()
     {
         var exchanges = ReplayExchangeBuilder.Build(
-            [Owner(1, "discord-dm", T0.AddMinutes(-1), "a"), Emma(2, "discord-dm", T0.AddMinutes(-1).AddSeconds(1), "b"), Owner(3, "discord-voice-default", T0.AddMinutes(-1).AddSeconds(2), "c"), Emma(4, "discord-voice-default", T0.AddMinutes(-1).AddSeconds(4), "d")],
+            [
+                Owner(1, "discord-dm", T0.AddMinutes(-1).AddSeconds(-1), "a"), Emma(2, "discord-dm", T0.AddMinutes(-1), "b"),
+                Owner(3, "discord-voice-default", T0.AddMinutes(-1).AddSeconds(1), "c"), Emma(4, "discord-voice-default", T0.AddMinutes(-1).AddSeconds(2), "d"),
+                Owner(5, "discord-dm", T0.AddMinutes(-1).AddSeconds(3), "e"), Emma(6, "discord-dm", T0.AddMinutes(-1).AddSeconds(4), "f"),
+            ],
             Private);
 
         await this.Timeline().StateAtAsync("s|S1", exchanges, T0, Profile, CancellationToken.None);
 
-        Assert.Equal(2, Assert.Single(this.Calls()).Count);
+        var calls = this.Calls();
+        Assert.Equal([1, 2], calls.Select(c => c.Count));
+        Assert.Equal(["discord-dm"], calls[0].Select(e => e.ChannelId));
+    }
+
+    [Fact]
+    public async Task StateAtAsync_APointWhileAnUpdateStillRuns_DoesNotSeeIt_AndTheNextTurnWaitsForIt()
+    {
+        var exchanges = ReplayExchangeBuilder.Build(
+            [Owner(1, "discord-dm", T0.AddSeconds(-1), "a"), Emma(2, "discord-dm", T0, "b"), Owner(3, "discord-dm", T0.AddSeconds(1), "c"), Emma(4, "discord-dm", T0.AddMilliseconds(2500), "d")],
+            Private);
+
+        var state = await this.Timeline().StateAtAsync("s|S1", exchanges, T0.AddMilliseconds(7500), Profile, CancellationToken.None);
+
+        Assert.Equal(1, state.Version);
+        Assert.Equal(["msg:1", "msg:2"], Assert.Single(this.Calls()).Single().Refs);
+    }
+
+    [Fact]
+    public async Task StateAtAsync_BatchesDoNotDependOnWhichPointsAreAsked()
+    {
+        var exchanges = ReplayExchangeBuilder.Build(
+            [
+                Owner(1, "discord-dm", T0.AddMinutes(-9), "a"), Emma(2, "discord-dm", T0.AddMinutes(-9).AddSeconds(1), "b"),
+                Owner(3, "discord-voice-default", T0.AddMinutes(-9).AddSeconds(2), "c"), Emma(4, "discord-voice-default", T0.AddMinutes(-9).AddSeconds(3), "d"),
+                Owner(5, "discord-dm", T0.AddMinutes(-5), "e"), Emma(6, "discord-dm", T0.AddMinutes(-5).AddSeconds(1), "f"),
+            ],
+            Private);
+        List<string[]> Batches() => [.. this.Calls().Select(c => c.SelectMany(e => e.Refs).ToArray())];
+
+        var denseTimeline = this.Timeline();
+        foreach (var at in new[] { T0.AddMinutes(-9).AddSeconds(2), T0.AddMinutes(-9).AddSeconds(4), T0.AddMinutes(-9).AddSeconds(30), T0.AddMinutes(-4) })
+        {
+            await denseTimeline.StateAtAsync("s|dense", exchanges, at, Profile, CancellationToken.None);
+        }
+
+        var dense = Batches();
+        this.memory.ClearReceivedCalls();
+        await this.Timeline().StateAtAsync("s|sparse", exchanges, T0, Profile, CancellationToken.None);
+
+        Assert.Equal(dense, Batches());
+        Assert.Equal(3, dense.Count);
     }
 
     [Fact]

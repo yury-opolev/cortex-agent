@@ -1,11 +1,16 @@
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
+/// <summary>One update of the live single consumer: the exchanges it took, when it started and when it finished.</summary>
+public sealed record ReplayWorkingMemoryBatch(IReadOnlyList<ReplayExchange> Exchanges, DateTimeOffset StartedAt, DateTimeOffset FinishedAt);
+
 /// <summary>
-/// Builds the working memory a decision point would have seen, without peeking at the future: only exchanges that
-/// completed at least the update lag before the point (the time a background update takes), from every private
-/// channel, in time order. Like the live single consumer, an update takes the next exchange plus every later one that
-/// completed while it would still be running (within the lag) — one <see cref="IReplayWorkingMemory.ApplyAsync"/> per
-/// update. Results are cached per key and last exchange, so a resumed run and S1/S1B never update twice.
+/// Builds the working memory a decision point would have seen, without peeking at the future. The batches are
+/// computed once from the whole exchange list by simulating the live single consumer: an update starts when the
+/// previous one has finished and an exchange is pending (<c>start = max(previous finish, first pending completion)</c>),
+/// takes every exchange completed by then and finishes the lag later (the time a background update takes). A point
+/// sees exactly the batches finished by its time — never an update still running — so the batches (and the cached
+/// results) do not depend on which points are asked. One <see cref="IReplayWorkingMemory.ApplyAsync"/> per batch,
+/// cached per key and batch, so a resumed run and S1/S1B never update twice.
 /// </summary>
 public sealed class ReplayWorkingMemoryTimeline
 {
@@ -25,51 +30,63 @@ public sealed class ReplayWorkingMemoryTimeline
     public int Updates { get; private set; }
 
     /// <param name="key">Session and state key (<c>sessionId|S1</c>); points of one key must be asked in time order.</param>
-    /// <param name="exchanges">Every private exchange from the lookback start to the session end, ordered by completion.</param>
+    /// <param name="exchanges">Every private exchange from the lookback start to the session end, ordered by completion; the same list for every call of one key.</param>
     public async Task<ReplayWorkingMemoryState> StateAtAsync(string key, IReadOnlyList<ReplayExchange> exchanges, DateTimeOffset at, ReplayWorkingMemoryProfile profile, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(exchanges);
         if (!this.cursors.TryGetValue(key, out var cursor))
         {
-            cursor = new Cursor();
+            cursor = new Cursor(Batches(exchanges, this.lag));
             this.cursors[key] = cursor;
         }
 
-        var visible = Visible(exchanges, at, this.lag);
-        while (cursor.Applied < visible.Count)
+        while (cursor.Applied < cursor.Batches.Count && cursor.Batches[cursor.Applied].FinishedAt <= at)
         {
-            var batch = NextBatch(visible, cursor.Applied, this.lag);
-            var last = batch[^1];
-            var cacheKey = key + "|" + last.Refs[^1];
+            var batch = cursor.Batches[cursor.Applied];
+            var cacheKey = key + "|" + batch.Exchanges[^1].Refs[^1];
             var next = this.store.Read<ReplayWorkingMemoryState>(ReplayKinds.WorkingMemory, cacheKey);
             if (next is null)
             {
-                next = await this.memory.ApplyAsync(cursor.State, batch, last.CompletedAt, profile, cancellationToken).ConfigureAwait(false);
+                next = await this.memory.ApplyAsync(cursor.State, batch.Exchanges, batch.FinishedAt, profile, cancellationToken).ConfigureAwait(false);
                 this.store.Write(ReplayKinds.WorkingMemory, cacheKey, next);
                 this.Updates++;
             }
 
             cursor.State = next;
-            cursor.Applied += batch.Count;
+            cursor.Applied++;
         }
 
         return cursor.State;
     }
 
-    /// <summary>The exchanges whose update had finished by <paramref name="at"/> (a prefix: the list is ordered by completion).</summary>
-    public static IReadOnlyList<ReplayExchange> Visible(IReadOnlyList<ReplayExchange> exchanges, DateTimeOffset at, TimeSpan lag) =>
-        [.. exchanges.Where(e => e.CompletedAt + lag <= at)];
-
-    /// <summary>One coalesced update: the exchange at <paramref name="start"/> and those completed within the lag after it.</summary>
-    public static IReadOnlyList<ReplayExchange> NextBatch(IReadOnlyList<ReplayExchange> visible, int start, TimeSpan lag)
+    /// <summary>The updates of the single live consumer over <paramref name="exchanges"/> (ordered by completion).</summary>
+    public static IReadOnlyList<ReplayWorkingMemoryBatch> Batches(IReadOnlyList<ReplayExchange> exchanges, TimeSpan lag)
     {
-        ArgumentNullException.ThrowIfNull(visible);
-        var first = visible[start];
-        return [.. visible.Skip(start).TakeWhile(e => e.CompletedAt <= first.CompletedAt + lag)];
+        ArgumentNullException.ThrowIfNull(exchanges);
+        var batches = new List<ReplayWorkingMemoryBatch>();
+        var finished = DateTimeOffset.MinValue;
+        var next = 0;
+        while (next < exchanges.Count)
+        {
+            var start = exchanges[next].CompletedAt > finished ? exchanges[next].CompletedAt : finished;
+            var taken = exchanges.Skip(next).TakeWhile(e => e.CompletedAt <= start).ToList();
+            finished = start + lag;
+            batches.Add(new ReplayWorkingMemoryBatch(taken, start, finished));
+            next += taken.Count;
+        }
+
+        return batches;
     }
 
     private sealed class Cursor
     {
+        public Cursor(IReadOnlyList<ReplayWorkingMemoryBatch> batches)
+        {
+            this.Batches = batches;
+        }
+
+        public IReadOnlyList<ReplayWorkingMemoryBatch> Batches { get; }
+
         public ReplayWorkingMemoryState State { get; set; } = ReplayWorkingMemoryState.Empty;
 
         public int Applied { get; set; }
