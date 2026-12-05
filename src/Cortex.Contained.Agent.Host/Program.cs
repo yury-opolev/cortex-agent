@@ -1440,7 +1440,13 @@ builder.Services.AddSingleton<Func<WorkingMemoryOptions>>(sp =>
     var provider = sp.GetRequiredService<ExperimentSettingsProvider>();
     return () => provider.Current;
 });
-builder.Services.AddSingleton<IWorkingMemoryStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<IWorkingMemoryStore>(sp =>
+{
+    var messageStore = sp.GetRequiredService<MessageStore>();
+    var effectiveOptions = sp.GetRequiredService<Func<WorkingMemoryOptions>>();
+    messageStore.WorkingMemoryEnabled = () => effectiveOptions().Enabled;
+    return messageStore;
+});
 builder.Services.AddSingleton<IWorkingMemoryReflector>(sp => new WorkingMemoryReflector(
     sp.GetRequiredService<ILlmClient>(),
     sp.GetRequiredService<IModelProvider>(),

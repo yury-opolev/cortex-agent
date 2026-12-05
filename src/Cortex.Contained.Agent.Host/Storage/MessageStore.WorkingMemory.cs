@@ -17,6 +17,13 @@ public sealed partial class MessageStore : IWorkingMemoryStore
 
     private const string WorkingMemoryColumns = "Version, Threads, MessageCursor, EventCursor, Coalesced, UpdatedAt";
 
+    /// <summary>
+    /// Whether Part A is switched on (wired in <c>Program.cs</c> to the effective options). A clear with nothing stored is a
+    /// no-op only when this says off (nothing can be in flight); null or on always bumps the version so an in-flight
+    /// update conflicts.
+    /// </summary>
+    internal Func<bool>? WorkingMemoryEnabled { get; set; }
+
     /// <inheritdoc />
     public async Task<WorkingMemoryVersion?> GetLatestWorkingMemoryAsync(CancellationToken cancellationToken)
     {
@@ -164,8 +171,11 @@ public sealed partial class MessageStore : IWorkingMemoryStore
             latestThreads = reader.IsDBNull(2) ? null : reader.GetString(2);
         }
 
-        // Never used, or already cleared: no new marker and no event (a reset with the feature off must leave no trace).
-        if (deleted == 0 && (latestThreads is null || WorkingMemoryJson.Deserialize(latestThreads).Count == 0))
+        // Nothing stored (or only an empty marker). With Part A off nothing can be in flight, so leave no trace (a reset with the
+        // feature off writes nothing). With Part A on an update may be running: the marker still bumps the version so that
+        // writer conflicts, but with nothing deleted there is no event.
+        var nothingToClear = deleted == 0 && (latestThreads is null || WorkingMemoryJson.Deserialize(latestThreads).Count == 0);
+        if (nothingToClear && !this.IsWorkingMemoryEnabled())
         {
             return 0;
         }
@@ -192,10 +202,16 @@ public sealed partial class MessageStore : IWorkingMemoryStore
             await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await this.InsertEventAsync(transaction, WorkingMemoryEvents.Cleared(reason, (int)deleted, marker.Version, now), cancellationToken).ConfigureAwait(false);
-        this.LogWorkingMemoryCleared(reason, (int)deleted, marker.Version);
+        if (!nothingToClear)
+        {
+            await this.InsertEventAsync(transaction, WorkingMemoryEvents.Cleared(reason, (int)deleted, marker.Version, now), cancellationToken).ConfigureAwait(false);
+            this.LogWorkingMemoryCleared(reason, (int)deleted, marker.Version);
+        }
+
         return (int)deleted;
     }
+
+    private bool IsWorkingMemoryEnabled() => this.WorkingMemoryEnabled?.Invoke() ?? true;
 
     private void InitializeWorkingMemorySchema()
     {

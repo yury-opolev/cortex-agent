@@ -116,8 +116,9 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Clear_NothingToClear_WritesNoMarkerAndNoEvent()
+    public async Task Clear_PartADisabledAndNothingToClear_WritesNoMarkerAndNoEvent()
     {
+        this.store.WorkingMemoryEnabled = () => false;
         Assert.Equal(0, await this.store.ClearWorkingMemoryAsync("reset", Now, CancellationToken.None));
         Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
         Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
@@ -134,13 +135,51 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Purge_NothingInWorkingMemory_WritesNoMarkerAndNoEvent()
+    public async Task Purge_PartADisabledAndNothingInWorkingMemory_WritesNoMarkerAndNoEvent()
     {
+        this.store.WorkingMemoryEnabled = () => false;
         await this.SaveAsync("discord-dm", "user", "hi", TimeSpan.FromMinutes(1));
 
         await this.store.PurgeAsync(new MessagePurgeRequest(new HistoryPurgeScope("discord-dm", null)), CancellationToken.None);
 
         Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+    }
+
+    [Fact]
+    public async Task Clear_PartAEnabledAndEmpty_StillBumpsTheVersionSoAnInFlightWriterConflicts()
+    {
+        // An update that read "no versions" and is still calling the reflector.
+        Assert.Equal(0, await this.store.ClearWorkingMemoryAsync("reset", Now, CancellationToken.None));
+
+        Assert.False(await this.store.TryWriteWorkingMemoryAsync(Version(1, "built from reset content"), 0, CancellationToken.None));
+        var latest = await this.store.GetLatestWorkingMemoryAsync(CancellationToken.None);
+        Assert.Equal(1, latest!.Version);
+        Assert.Empty(latest.Threads);
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+        Assert.True(await this.store.TryWriteWorkingMemoryAsync(Version(2), 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Clear_PartAEnabledAndAlreadyEmpty_BumpsTheMarkerWithoutAnEvent()
+    {
+        await this.store.ClearWorkingMemoryAsync("reset", Now, CancellationToken.None);
+        await this.store.ClearWorkingMemoryAsync("reset_all", Now, CancellationToken.None);
+
+        Assert.Equal(2, (await this.store.GetLatestWorkingMemoryAsync(CancellationToken.None))!.Version);
+        Assert.Equal(1, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+    }
+
+    [Fact]
+    public async Task Purge_PartAEnabledAndNothingStored_WritesTheMarkerButNoEvent()
+    {
+        await this.SaveAsync("discord-dm", "user", "hi", TimeSpan.FromMinutes(1));
+
+        await this.store.PurgeAsync(new MessagePurgeRequest(new HistoryPurgeScope("discord-dm", null)), CancellationToken.None);
+
+        Assert.Equal(1, (await this.store.GetLatestWorkingMemoryAsync(CancellationToken.None))!.Version);
+        Assert.False(await this.store.TryWriteWorkingMemoryAsync(Version(1), 0, CancellationToken.None));
         Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
     }
 
