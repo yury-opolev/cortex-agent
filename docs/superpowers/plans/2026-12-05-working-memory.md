@@ -48,6 +48,7 @@ git commit -m "<type(scope): subject>" -m "Co-authored-by: Copilot <223556219+Co
 | D17 | Thread ids. | `wm_` + 8 lowercase hex (random), unique among current threads; stable for the thread's life. |
 | D18 | Channel labels in the rendered line. | Canonical channel ids joined by `+` (`discord-voice+discord-dm`); `since HH:mm` only when `startedAt < touchedAt`. |
 | D19 | Secret filter for working-memory text (owner decision: "narrow"). | `WorkingMemorySecretCheck` instead of `VerifyText.HasSecretShape` (built for long-term memory, it also flags URLs, @handles, e-mails, phones, 9+ digit numbers and 20+ char tokens such as branch names and GUIDs, silently dropping whole ops). It blocks only: provider key/token formats and `key=value` secrets (reusing the redactor's rules via `SensitiveDataRedactor.HasProviderTokenShape`/`HasKeyValueSecret`), JWTs, "password/secret/token/api key is|=|: <value with a digit>", URLs with `user:pass@` or a `token`/`key`/`secret`/`signature`/`password` query parameter, and base64/hex runs of 40+ characters containing letters and digits (40- and 64-digit hex git object ids excepted). Long-term memory behaviour is unchanged. |
+| D20 | The renderer shows the first `MaxThreads` threads, so a new or updated thread must not land behind the cut. | `WorkingMemoryOpApplier.Apply` ranks the result: ids in the reflector's `order` first, then threads added or updated by this reflection (op order), then the rest by `TouchedAt` descending. Content of every thread is unchanged. |
 
 ## File Structure
 

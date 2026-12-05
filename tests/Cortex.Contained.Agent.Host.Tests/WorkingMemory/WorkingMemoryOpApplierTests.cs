@@ -139,6 +139,59 @@ public sealed class WorkingMemoryOpApplierTests
     }
 
     [Fact]
+    public void Add_WithoutOrder_TheNewThreadIsVisibleAmongTheFirstMaxThreads()
+    {
+        var previous = Enumerable.Range(1, 7).Select(i => MindThread("wm_" + i, "T" + i, touchedAgo: TimeSpan.FromMinutes(10 + i))).ToList();
+
+        var result = Apply(previous, Add("Newcomer", "just started", "msg:7"));
+
+        Assert.Equal("wm_new00001", result.Threads[0].Id);
+        Assert.Equal(8, result.Threads.Count);
+        Assert.Contains(WorkingMemoryRenderer.Visible(result.Threads, Now, 7, 12), t => t.Id == "wm_new00001");
+    }
+
+    [Fact]
+    public void Update_OfAThreadBeyondMaxThreads_MakesItVisible()
+    {
+        var previous = Enumerable.Range(1, 8).Select(i => MindThread("wm_" + i, "T" + i, touchedAgo: TimeSpan.FromMinutes(10 + i))).ToList();
+        Assert.DoesNotContain(WorkingMemoryRenderer.Visible(previous, Now, 7, 12), t => t.Id == "wm_8");
+
+        var result = Apply(previous, Update("wm_8", "back in play", "msg:7"));
+
+        Assert.Equal("wm_8", result.Threads[0].Id);
+        Assert.Contains(WorkingMemoryRenderer.Visible(result.Threads, Now, 7, 12), t => t.Id == "wm_8");
+    }
+
+    [Fact]
+    public void Ordering_ExplicitOrderFirst_ThenTouchedInOpOrder_ThenTheRestByTouchedAtDescending()
+    {
+        var previous = new[]
+        {
+            MindThread("wm_a", touchedAgo: TimeSpan.FromMinutes(50)),
+            MindThread("wm_b", touchedAgo: TimeSpan.FromMinutes(20)),
+            MindThread("wm_c", touchedAgo: TimeSpan.FromMinutes(40)),
+            MindThread("wm_d", touchedAgo: TimeSpan.FromMinutes(30)),
+        };
+        var edit = new WorkingMemoryEdit([Update("wm_c", "c2", "msg:5"), Update("wm_a", "a2", "msg:6")], ["wm_d"], 0);
+
+        var result = WorkingMemoryOpApplier.Apply(previous, edit, Input, Now, 12);
+
+        Assert.Equal(["wm_d", "wm_c", "wm_a", "wm_b"], result.Threads.Select(t => t.Id));
+    }
+
+    [Fact]
+    public void Ordering_NoOpsNoOrder_RanksByTouchedAtDescendingAndKeepsContentIdentical()
+    {
+        var older = MindThread("wm_old", state: "older", touchedAgo: TimeSpan.FromMinutes(40));
+        var newer = MindThread("wm_new", state: "newer", touchedAgo: TimeSpan.FromMinutes(5));
+
+        var result = Apply([older, newer]);
+
+        Assert.Equal(["wm_new", "wm_old"], result.Threads.Select(t => t.Id));
+        Assert.Same(older, result.Threads[1]);
+    }
+
+    [Fact]
     public void Order_ReranksKnownIds_AndKeepsTheRestInTheirOrder()
     {
         var edit = new WorkingMemoryEdit([], ["wm_c", "wm_x", "wm_a"], 0);

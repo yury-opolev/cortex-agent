@@ -110,7 +110,9 @@ changes cost no prompt-cache hits.
    below baseline accuracy):
    `{"ops":[{"op":"update","id":"wm_…","state":"…","refs":[…]},{"op":"add","title":"…","state":"…","refs":[…]},
    {"op":"drop","id":"wm_…"},{"op":"retitle","id":"wm_…","title":"…"}]}` — threads not mentioned stay exactly as
-   they are; `order` (optional list of ids) re-ranks relevance.
+   they are; `order` (optional list of ids) re-ranks relevance. Code ranks the result: ids in `order` first, then the
+   threads this update added or changed (op order), then the rest by most recent `touchedAt` — so a new or updated
+   thread is never hidden behind the `MaxThreads` render cut.
 4. **Code validates and applies the ops:** refs must be ids that appear in the input (others dropped); an op whose
    state is a real secret shape is dropped (`WorkingMemorySecretCheck`: known provider key/token formats, JWTs, `password=`/
    "the password is …" pairs, URLs carrying credentials, long base64/hex blobs; URLs, @handles, e-mails, phone numbers,

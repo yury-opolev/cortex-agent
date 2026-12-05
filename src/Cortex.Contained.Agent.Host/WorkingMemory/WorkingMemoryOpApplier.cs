@@ -72,9 +72,10 @@ public static class WorkingMemoryOpApplier
         }
 
         var applied = 0;
+        var touched = new List<string>();
         foreach (var op in edit.Ops)
         {
-            var reason = ApplyOne(threads, op, known, newId ?? WorkingMemoryIds.New);
+            var reason = ApplyOne(threads, op, known, newId ?? WorkingMemoryIds.New, touched);
             if (reason is null)
             {
                 applied++;
@@ -85,10 +86,7 @@ public static class WorkingMemoryOpApplier
             }
         }
 
-        if (edit.Order is { Count: > 0 } order)
-        {
-            threads = Reorder(threads, order);
-        }
+        threads = Rank(threads, edit.Order, touched);
 
         return new WorkingMemoryApplyResult(threads, applied, dropped, previous.Count - faded.Count);
     }
@@ -97,7 +95,8 @@ public static class WorkingMemoryOpApplier
         List<WorkingMemoryThread> threads,
         WorkingMemoryOp op,
         Dictionary<string, WorkingMemoryExchange> known,
-        Func<IReadOnlySet<string>, string> newId)
+        Func<IReadOnlySet<string>, string> newId,
+        List<string> touched)
     {
         if (op.Kind == WorkingMemoryOpKind.Add)
         {
@@ -117,9 +116,10 @@ public static class WorkingMemoryOpApplier
                 return WorkingMemoryDropReasons.NoRefs;
             }
 
+            var id = newId(threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));
             threads.Add(new WorkingMemoryThread
             {
-                Id = newId(threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal)),
+                Id = id,
                 Title = op.Title.Trim(),
                 State = op.State.Trim(),
                 Channels = ChannelsOf(cited),
@@ -127,6 +127,7 @@ public static class WorkingMemoryOpApplier
                 TouchedAt = cited.Max(e => e.At),
                 Refs = [.. cited.Select(e => e.Ref).Take(MaxRefsPerThread)],
             });
+            touched.Add(id);
             return null;
         }
 
@@ -182,6 +183,7 @@ public static class WorkingMemoryOpApplier
                     TouchedAt = newest > current.TouchedAt ? newest : current.TouchedAt,
                     Refs = [.. refs.Select(e => e.Ref).Concat(current.Refs).Distinct(StringComparer.Ordinal).Take(MaxRefsPerThread)],
                 };
+                touched.Add(current.Id);
                 return null;
         }
     }
@@ -192,11 +194,22 @@ public static class WorkingMemoryOpApplier
     private static List<string> ChannelsOf(List<WorkingMemoryExchange> cited) =>
         [.. cited.OrderBy(e => e.At).Select(e => e.ChannelId).Distinct(StringComparer.Ordinal)];
 
-    private static List<WorkingMemoryThread> Reorder(List<WorkingMemoryThread> threads, IReadOnlyList<string> order)
+    // The renderer shows the first MaxThreads, so the order decides what the owner and Emma see: the reflector's explicit
+    // order first, then threads this reflection added or updated (op order), then the rest, most recently touched first.
+    private static List<WorkingMemoryThread> Rank(List<WorkingMemoryThread> threads, IReadOnlyList<string>? order, List<string> touched)
     {
         var byId = threads.ToDictionary(t => t.Id, StringComparer.Ordinal);
-        var ranked = order.Distinct(StringComparer.Ordinal).Where(byId.ContainsKey).Select(id => byId[id]).ToList();
-        ranked.AddRange(threads.Where(t => !ranked.Contains(t)));
+        var ranked = new List<WorkingMemoryThread>(threads.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in (order ?? []).Concat(touched))
+        {
+            if (byId.TryGetValue(id, out var thread) && seen.Add(id))
+            {
+                ranked.Add(thread);
+            }
+        }
+
+        ranked.AddRange(threads.Where(t => !seen.Contains(t.Id)).OrderByDescending(t => t.TouchedAt));
         return ranked;
     }
 }
