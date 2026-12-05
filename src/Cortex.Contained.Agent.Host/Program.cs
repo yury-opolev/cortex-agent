@@ -1460,6 +1460,13 @@ builder.Services.AddSingleton(sp => new WorkingMemoryTail(
     sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
     sp.GetRequiredService<ILogger<WorkingMemoryTail>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
+    sp.GetRequiredService<IWorkingMemoryStore>(),
+    sp.GetRequiredService<IWorkingMemoryRuntime>(),
+    sp.GetRequiredService<ExperimentSettingsStore>(),
+    sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<IStorageState>()));
 
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(
