@@ -131,6 +131,16 @@ public sealed partial class DirectLlmClient : ILlmClient, IDisposable
     public string? ProviderFor(string model) =>
         this.routing.Map.TryGetValue(model, out var provider) ? provider.Credential.Name : null;
 
+    /// <summary>
+    /// Context window and max output of <paramref name="model"/> from the metadata its provider pushed, or null when the
+    /// model is not listed or has no metadata (the replay evaluation sizes each candidate model's request with it).
+    /// </summary>
+    public (int ContextWindow, int MaxOutputTokens)? LimitsFor(string model) =>
+        this.routing.Map.TryGetValue(model, out var provider)
+        && provider.Credential.ModelMetadata?.FirstOrDefault(m => string.Equals(m.Id, model, StringComparison.OrdinalIgnoreCase)) is { } meta
+            ? (meta.ContextWindow, meta.MaxOutputTokens)
+            : null;
+
     /// <summary>Result of <see cref="ConfigureCredentials"/>.</summary>
     public sealed record CredentialConfigResult(
         string? DefaultModel,
