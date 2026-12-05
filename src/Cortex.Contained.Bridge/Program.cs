@@ -1227,6 +1227,7 @@ Cortex.Contained.Bridge.Storage.StorageEndpoints.MapStorageEndpoints(app, cortex
 // --- Evaluation API (jobs run inside the agent process; workspace files; re-authentication for content) ---
 Cortex.Contained.Bridge.Evaluation.EvaluationEndpoints.MapEvaluationEndpoints(app);
 Cortex.Contained.Bridge.Evaluation.EvaluationRunEndpoints.MapEvaluationRunEndpoints(app);
+Cortex.Contained.Bridge.Evaluation.ReplayEvaluationEndpoints.MapReplayEvaluationEndpoints(app);
 
 // --- Connector Plugin System endpoint (loopback-only, no WebUI dependency) ---
 app.MapConnectorEndpoint();
