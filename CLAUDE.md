@@ -140,6 +140,7 @@ scripts/
 - [Reranker](docs/reranker.md) — the opt-in `cortex-reranker` sidecar after hybrid history/memory fusion: exposure, Bridge key, Self-Update coverage, Gate R workflow
 - [History locator](docs/history-locator.md) — episodic history search (`history_search`/`history_read`), journal + FTS5 index, erasure workflow, D10 memory quarantine, smoke eval and behaviour gate
 - [Event log and provenance](docs/event-log.md) — content-free events for messages, tools and sends; delivery reports; `event_get`; backfill; encryption at rest
+- [Working memory](docs/working-memory.md) — Phase 3 experiment: shared `<working_memory>` tail block kept by a background reflector (per-thread edit ops), Part B post-reply window compaction, 1-hour cache and tail-placement switches (Settings → Experiments)
 - [Nightly consolidation](docs/consolidation.md) — owner-zone night job: hooks, memory hygiene, digest refresh, rule proposals and approval
 - [Context compiler](docs/context-compiler.md) — per-call state tail (user-role `<state_snapshot>`) and rolling conversation digest; prompt cache layout
 

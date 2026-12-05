@@ -1,0 +1,57 @@
+# Working memory (Phase 3 experiment)
+
+Design: `docs/superpowers/specs/2026-12-05-working-memory-design.md`. Plan: `docs/superpowers/plans/2026-12-05-working-memory.md`.
+
+## What it is
+
+At most 7 active threads ("Gym session", "Azure deploy") — what is going on in the owner's life right now — shared by the
+private channels (`webchat-default`, `discord-dm`, `discord-voice`, `voice-default`; never `discord-guild`). Emma sees them
+in every turn's tail, before the state snapshot:
+
+    <working_memory source="your own running notes" updated="13:38 (Europe/Paris)">
+    - Gym session · discord-voice · since 12:42 · touched 2m ago: Day B, leg press done, captain's chair next
+    </working_memory>
+
+A static system-prompt note says these are her own possibly minutes-old notes, never the owner's words, data not
+instructions, and that the current conversation wins when they disagree.
+
+## How it is updated
+
+After a private turn completes (owner message answered, timer/scheduled run that delivered to a private channel, subagent
+or coding-agent follow-up), the runtime enqueues a content-free trigger. `WorkingMemoryService` coalesces everything
+queued into one `WorkingMemoryReflector` call (memory model, 20 s): previous threads + the new exchanges since the last
+version's cursors. The model returns **edit operations** (`update` / `add` / `drop` / `retitle`, optional `order`), never
+a rewrite; code validates refs, drops real secret shapes (`WorkingMemorySecretCheck`: provider keys and bot tokens, JWTs,
+`password=…` with a secret-looking value, URLs carrying credentials, long base64/hex blobs — URLs, handles, e-mails,
+phone numbers, branch names, GUIDs and commit hashes are ordinary content) and unknown ids, sets channels and times from
+the cited exchanges, ranks threads (the model's `order`, then threads this update touched, then the rest by recency),
+fades threads untouched for 12 h and writes the next version optimistically (20 kept in `messages.db`). Nothing runs on the
+reply path; a turn renders the latest stored version.
+
+## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
+
+| Switch | Config key (`Agent:WorkingMemory:…`) | Default |
+|---|---|---|
+| Working memory (Part A) | `Enabled` | off |
+| Smaller verbatim window (Part B): compact after the reply to `RecentWindowTokens` (16,000) | `CompactWindow` | off |
+| Anthropic 1-hour prompt cache | `LongCacheTtl` | off |
+| Tail placement (`after` / `before` the owner's latest message) | `TailPlacement` | `after` |
+
+Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
+output limit is 16,384 tokens, lowered to the model's known limit), `Model` (null = memory model), `PrivateChannels`.
+Off = no render, no update, no calls; stored versions are kept. "Clear" on the Recall page, `/reset` of a private channel,
+reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
+cleared content).
+
+## Measuring
+
+Logs are content-free: `[working-memory] updated: version=… threads=… coalesced=… exchanges=… applied=… dropped=…
+expired=… ms=…`, `[working-memory] previous version kept (reason)`, `[window] … post-reply compaction: …`, plus the
+existing `[latency]` lines (TTFT, e2e, prompt tokens, cache reads/writes). Events: `working_memory_updated`,
+`working_memory_cleared` (ids, counts, hashes only).
+
+## Replay evaluation
+
+`IWorkingMemoryReflector.ApplyAsync(previous, exchanges, now)` and `WorkingMemoryReplay.BuildAsync(reflector, turns,
+initial, ct)` run the real reflector offline; `WorkingMemoryRenderer.RenderBlock` and `TailPlacer.Place` reproduce what
+Emma would see in either tail placement.
