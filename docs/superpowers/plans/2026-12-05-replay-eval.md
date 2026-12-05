@@ -2828,29 +2828,42 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 /// The secret filter for replayed working-memory text, semantically identical to the working-memory feature's
 /// <c>WorkingMemorySecretCheck</c> (rules copied verbatim, the redactor's provider-token patterns inlined; parity is
 /// pinned by <c>ReplaySecretCheckTests</c>, ported from that class's tests). Deliberately narrower than the long-term
-/// memory guard (<c>VerifyText.HasSecretShape</c>): URLs, @handles, e-mails, phone numbers, long numbers, branch and
-/// file names, GUIDs, version strings and commit hashes are normal content. Only real secret shapes block: known
-/// provider key/token formats, JWTs, <c>password=…</c> / "the password is …" assignments whose value looks like a
-/// secret (6+ characters with a digit or a symbol; plain words do not count), URLs that carry credentials, and long
-/// base64/hex blobs (git object ids of 40 or 64 hex digits excepted). Replaced by <c>WorkingMemorySecretCheck</c>
-/// once that feature is merged (plan Task 18).
+/// memory guard (<c>VerifyText.HasSecretShape</c>): working memory is the owner's visible, short-lived notes, where
+/// URLs, @handles, e-mails, phone numbers, long numbers, branch and file names, GUIDs, version strings and commit
+/// hashes are normal content. Only real secret shapes block: known provider key/token formats (the redactor's rules),
+/// JWTs, <c>password=…</c> / "the password is …" assignments whose value looks like a secret (6+ characters with a
+/// digit or a symbol; plain words do not count), URLs that carry credentials, and long base64/hex blobs (git object ids
+/// of 40 or 64 hex digits excepted). Replaced by <c>WorkingMemorySecretCheck</c> once that feature is merged (plan Task 18).
 /// </summary>
 internal static partial class ReplaySecretCheck
 {
     // Symbols that make a value look like a password rather than a word (hyphen, underscore and dot do not count).
     private const string Symbols = "!@#$%^&*+=~|\\<>?/";
 
-    /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
+    // Below this share of class changes a slash path reads like words, not like random base64.
+    private const double PathChangeRatio = 0.4;
+
+    /// <summary>
+    /// True when <paramref name="text"/> holds a real secret shape. A regex timeout (pathological input) counts as a secret, so
+    /// only the op being checked is dropped — it never throws into the update.
+    /// </summary>
     public static bool HasSecret(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return HasProviderTokenShape(text)
-            || Jwt().IsMatch(text)
-            || BotAndPaymentTokens().IsMatch(text)
-            || HasSecretAssignment(text)
-            || UrlUserInfo().IsMatch(text)
-            || UrlSecretParameter().IsMatch(text)
-            || HasBlob(text);
+        try
+        {
+            return HasProviderTokenShape(text)
+                || Jwt().IsMatch(text)
+                || BotAndPaymentTokens().IsMatch(text)
+                || HasSecretAssignment(text)
+                || UrlUserInfo().IsMatch(text)
+                || UrlSecretParameter().IsMatch(text)
+                || HasBlob(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
     }
 
     // Inlined from SensitiveDataRedactor.HasProviderTokenShape (the redactor's ApiKeyPrefixPattern and ProviderTokenPattern).
@@ -2878,20 +2891,63 @@ internal static partial class ReplaySecretCheck
         return value.Length >= 6 && value.Any(c => char.IsAsciiDigit(c) || Symbols.Contains(c, StringComparison.Ordinal));
     }
 
-    // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
-    // other tokens are judged whole, so a slash-bearing base64 secret (an AWS secret key) is still caught.
+    // A URL, or a slash path that reads like words (it has "." "-" "_" ":" or few case/digit changes), is judged per "/"
+    // segment: a commit URL or an Azure resource path is not one blob. Everything else is judged whole, so a bare
+    // slash-bearing base64 secret (an AWS secret key, an Azure storage key — "+" or "=" padding, random case/digit mix)
+    // and an "AccountKey=…" connection string are still caught however many "/" they contain.
     private static bool HasBlob(string text)
     {
         foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
-            var pathLike = token.Contains("://", StringComparison.Ordinal) || token.Count(c => c == '/') >= 3;
-            if (pathLike ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
+            if (IsPathLike(token) ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool IsPathLike(string token)
+    {
+        if (token.Contains("://", StringComparison.Ordinal) && !token.Contains(';', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (token.Count(c => c == '/') < 3 || token.Contains('+', StringComparison.Ordinal) || token.Contains('=', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return token.Any(c => c is '.' or '-' or '_' or ':') || CaseDigitChangeRatio(token) < PathChangeRatio;
+    }
+
+    // Random base64 changes class (lower / upper / digit) between ~70% of its characters, words and camelCase names ~10-25%.
+    private static double CaseDigitChangeRatio(string token)
+    {
+        var changes = 0;
+        var length = 0;
+        var previous = -1;
+        foreach (var c in token)
+        {
+            if (c == '/')
+            {
+                previous = -1;
+                continue;
+            }
+
+            var kind = char.IsAsciiDigit(c) ? 0 : char.IsAsciiLetterUpper(c) ? 1 : 2;
+            length++;
+            if (previous >= 0 && previous != kind)
+            {
+                changes++;
+            }
+
+            previous = kind;
+        }
+
+        return length == 0 ? 0 : (double)changes / length;
     }
 
     private static bool HasBlobRun(string text)
@@ -2934,8 +2990,9 @@ internal static partial class ReplaySecretCheck
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex Jwt();
 
-    // A keyword (singular or plural), then "=" / ":" or "is" / "was", then one token.
-    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b\s*[=:]?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    // A keyword (singular or plural), then "=" / ":" or "is" / "was" (optionally followed by "=" / ":"), then one token.
+    // Written without adjacent optional whitespace runs, so long whitespace cannot backtrack quadratically.
+    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b(?:\s*[=:])?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
     private static partial Regex SecretAssignment();
 
     // https://user:pass@host
@@ -2952,7 +3009,7 @@ internal static partial class ReplaySecretCheck
 }
 ```
 
-`ReplaySecretCheckTests` is the parity table ported verbatim from the working-memory feature's `WorkingMemorySecretCheckTests` (a `Theory` of allowed texts — URLs, @handles, e-mails, phone and long numbers, GUIDs, versions, 40/64-hex commit and image ids, branch and file names, Azure resource paths, plain-word assignments like "token: expired" — and a `Theory` of real secret shapes: provider keys and tokens, JWT, PEM header, base64/hex blobs, secret-looking assignments, credentialed URLs, AWS secret, Discord/Telegram/Stripe tokens). Synthetic tokens are built by string concatenation so push protection does not block real-format example keys.
+`ReplaySecretCheckTests` is the parity table ported verbatim from the working-memory feature's `WorkingMemorySecretCheckTests` (a `Theory` of allowed texts — URLs, @handles, e-mails, phone and long numbers, GUIDs, versions, 40/64-hex commit and image ids, branch and file names, Azure resource paths, plain-word assignments like "token: expired" — and a `Theory` of real secret shapes: provider keys and tokens, JWT, PEM header, base64/hex blobs, secret-looking assignments, credentialed URLs, AWS secret, Discord/Telegram/Stripe tokens). The table follows the final `WorkingMemorySecretCheck` (also: multi-slash AWS and Azure storage keys, an `AccountKey=` connection string, a 20,000-space timing test that must finish within 2 s without throwing, and a theory that "the password is = …" stays blocked); `HasSecret` treats a regex timeout as a secret. Synthetic tokens are built by string concatenation so push protection does not block real-format example keys.
 
 - [ ] **Step 3b: Write `ReplayWorkingMemoryEditor.cs`**
 
@@ -4287,6 +4344,13 @@ public sealed partial class ReplayGenerator
             point.AfterPause, request.StateBlock, request.WorkingMemoryBlock, error);
     }
 
+    /// <summary>
+    /// True when a stored error label comes from the data (a request the provider rejects: HTTP 400, 413, 422), so
+    /// repeating it would fail the same way. Everything else — HTTP 429, 5xx, timeouts, credentials, transport — is
+    /// transient and stops the run resumably instead of becoming a permanent <c>generation_failed</c>.
+    /// </summary>
+    internal static bool IsDataCaused(string error) => error is "HTTP 400" or "HTTP 413" or "HTTP 422";
+
     internal static IReadOnlyList<LlmMessage> ColdCache(IReadOnlyList<LlmMessage> messages, string pointId) =>
         messages.Count > 0 && messages[0].Role == "system"
             ? [messages[0] with { Content = "[replay " + pointId + "]\n" + messages[0].Content }, .. messages.Skip(1)]
@@ -5508,7 +5572,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         : system.Contains("check one reply", StringComparison.Ordinal) ? """{"blockConfusion":false,"overuse":false}"""
         : string.Join("\n", DigestMerger.Headings.Select(h => h + "\n(none)"));
 
-    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null)
+    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null, ReplayOptions? options = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -5516,7 +5580,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         models.ContextWindow.Returns(200_000);
         models.MaxOutputTokens.Returns(4096);
         var context = new ReplayRunnerContext(
-            new ReplayOptions { Models = ["claude-opus-5.5"] },
+            options ?? new ReplayOptions { Models = ["claude-opus-5.5"] },
             this.store,
             new ReplayCorpusReader(Store(this.messages)),
             knowledge ?? new ReplayKnowledgeBuilder(null, null),
@@ -5615,6 +5679,50 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         this.store.WriteState(state);
         Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
         Assert.Equal(8, this.llm.Streamed.Count);
+    }
+
+    [Fact]
+    public async Task RunAsync_UnknownCommand_IsRefusedAndLeavesTheStatusAlone()
+    {
+        var state = this.store.ReadState()!;
+        state.Status = ReplayRunStatuses.Completed;
+        this.store.WriteState(state);
+
+        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "simulate", "s1"), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitRefused, exit);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+    }
+
+    [Theory]
+    [InlineData("HTTP 529")]
+    [InlineData("HTTP 429")]
+    [InlineData("transport error")]
+    public async Task RunAsync_TransientGenerationFailure_StopsResumably_NothingPersisted(string label)
+    {
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = label.StartsWith("HTTP", StringComparison.Ordinal) ? label + " overloaded: body" : "connection reset" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        var state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Stopped, 0), (state.Status, state.Generated));
+        Assert.Empty(this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations));
+        Assert.Contains(label, state.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("overloaded", state.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_DataCausedGenerationFailure_IsStoredAsAnErrorAndTheRunContinues()
+    {
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 400 prompt is too long" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var generations = this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations);
+        Assert.Equal(8, generations.Count);
+        Assert.All(generations, g => Assert.Equal("HTTP 400", g.Error));
     }
 
     [Fact]
@@ -5849,7 +5957,7 @@ internal sealed partial class ReplayEvaluationRunner
         {
             state.Status = ReplayRunStatuses.Stopped;
             state.Message = ex.Message;
-            await run.Output.WriteLineAsync("stopped: digest merge failed").ConfigureAwait(false);
+            await run.Output.WriteLineAsync("stopped: digest merge or generation failed").ConfigureAwait(false);
             return ExitProvider;
         }
         catch (LabellingTransportException)
@@ -5939,6 +6047,14 @@ internal sealed partial class ReplayEvaluationRunner
                     }
 
                     var generation = await generator.GenerateAsync(point, configuration, request, ctx.ToolsFor(point.ConversationId), limits.MaxOutputTokens, cancellationToken).ConfigureAwait(false);
+
+                    // A transient failure (429, 5xx, timeout, transport) after every attempt must not become a permanent
+                    // generation_failed: stop, resumable. Only data-caused rejections are stored as an error.
+                    if (generation.Error is { } error && !ReplayGenerator.IsDataCaused(error))
+                    {
+                        throw new ReplayTransientFailureException("Generation failed (" + error + ") after every attempt: the run stopped; resume to retry it.");
+                    }
+
                     ctx.Store.Write(ReplayKinds.Generations, key, generation);
                     state.Generated++;
                     Save(ctx, state, meter);
@@ -6166,7 +6282,7 @@ In the `commands` dictionary, after the `["judge-calibration"] = …,` entry add
 - [ ] **Step 6: Run the tests to verify they pass, then the whole Agent Host suite**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayEvaluationRunnerTests"`
-Expected: PASS (6 tests).
+Expected: PASS (11 tests).
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests`
 Expected: PASS (no regressions; the DI change is additive).
@@ -6426,7 +6542,9 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         }
     }
 
-    private ReplayEvaluationApi Api()
+    private ReplayEvaluationApi Api() => this.ApiWith(this.jobs);
+
+    private ReplayEvaluationApi ApiWith(EvaluationJobService service)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -6435,7 +6553,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         var corpus = new ReplayCorpusReader(Store(this.messages));
         return new ReplayEvaluationApi(
             this.store,
-            this.jobs,
+            service,
             corpus,
             new ReplaySessionFinder(corpus, (_, _, _, _) => Task.FromResult<IReadOnlyList<ReplayTopicHit>>([]), TimeSpan.FromMinutes(60)),
             () => new ReplayOptions { Models = ["claude-opus-5.5"] },
@@ -6514,6 +6632,74 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         Assert.Equal(("S1@claude-opus-5.5", ReplayOutcomes.Challenger), (opened.A!.Label, opened.JudgeChoice));
         Assert.Equal(1, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.Calibration!.Agreed);
         Assert.Throws<InvalidOperationException>(() => api.Choose(new ReplayChoiceDto(0, "B")));
+    }
+
+    [Fact]
+    public async Task Simulate_NotAvailableYet_IsRefusedAndLeavesTheCompletedRunAlone()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+
+        var result = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [this.store.ReadState()!.SessionIds[0]] }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+
+        Assert.False(result.Ok);
+        Assert.Contains("not available yet", result.Error, StringComparison.Ordinal);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+        Assert.Equal(0, this.jobRuns);
+    }
+
+    [Fact]
+    public async Task Start_DoesNotPersistRunning_TheRunnerSetsItWhenItAcceptsTheRun()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+
+        var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start, BudgetUsd = 55 }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+
+        Assert.True(started.Ok, started.Error);
+        var state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Confirmed, 55d), (state.Status, state.BudgetUsd));
+    }
+
+    [Fact]
+    public async Task Start_WhileTheJobRuns_ReportsRunning()
+    {
+        var gate = new TaskCompletionSource();
+        using var blocking = new EvaluationJobService(
+            new Dictionary<string, EvaluationCommand>(StringComparer.Ordinal) { [ReplayEvaluationApi.Tool] = async (_, _) => { await gate.Task; return 0; } },
+            () => EvalProtection.Plaintext,
+            TimeProvider.System,
+            NullLogger<EvaluationJobService>.Instance);
+        var api = ApiWith(blocking);
+        await ConfirmAsync(api);
+
+        await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None);
+
+        Assert.Equal(ReplayRunStatuses.Running, api.Status().Status);
+        gate.SetResult();
+        await blocking.WhenIdleAsync();
+    }
+
+    [Fact]
+    public async Task OpenByKey_AnyComparisonOfACalibrationPoint_IsRefusedUntilSubmitted()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+        const string Other = "S2-vs-S0@claude-opus-5.5";
+        this.store.Write(ReplayKinds.Generations, ReplayKeys.Generation("p0000", "S2@claude-opus-5.5"), new ReplayGeneration("p0000", "S2@claude-opus-5.5", "claude-opus-5.5", "S2", "other challenger", [], 1, 0, 0, 1, 1, 1, 0, false, null, null, null));
+        this.store.Write(ReplayKinds.Judgements, ReplayKeys.Verdict(Other, "p0000"), new ReplayPairVerdict(Other, "p0000", "S2@claude-opus-5.5", "S0@claude-opus-5.5", ReplayOutcomes.Baseline, new Dictionary<string, string>(), "x", null, null));
+
+        var blocked = api.Pair(new ReplayPairRequestDto { ComparisonId = Other, PointId = "p0000" });
+        Assert.False(blocked.Exists);
+        Assert.Null(blocked.A);
+
+        api.Choose(new ReplayChoiceDto(0, "A"));
+        await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, CancellationToken.None);
+        Assert.True(api.Pair(new ReplayPairRequestDto { ComparisonId = Other, PointId = "p0000" }).Exists);
     }
 
     [Fact]
@@ -6649,9 +6835,12 @@ public sealed partial class ReplayEvaluationApi
         var items = this.Calibration();
         var report = this.store.Read<ReplayReport>(ReplayKinds.Report, "report");
         var orphaned = state.Status == ReplayRunStatuses.Running && job?.State != EvaluationJobStates.Running;
+        var status = orphaned ? ReplayRunStatuses.Stopped
+            : job?.State == EvaluationJobStates.Running && state.Status is ReplayRunStatuses.Confirmed or ReplayRunStatuses.Stopped or ReplayRunStatuses.Cancelled ? ReplayRunStatuses.Running
+            : state.Status;
         return new ReplayEvaluationDto
         {
-            Status = orphaned ? ReplayRunStatuses.Stopped : state.Status,
+            Status = status,
             RunId = state.RunId.Length == 0 ? null : state.RunId,
             Phase = state.Phase,
             Message = orphaned ? "The run is not running any more (agent restart?); Resume continues where it stopped." : state.Message,
@@ -6722,13 +6911,8 @@ public sealed partial class ReplayEvaluationApi
 
                 return this.StartJob(state, ["run"]);
             case ReplayActions.Simulate:
-                if (running is not null || state.Status != ReplayRunStatuses.Completed)
-                {
-                    return this.Fail("Simulations run after a completed replay run.");
-                }
-
-                var ids = command.SessionIds.Where(id => state.SessionIds.Contains(id, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).Take(MaxSimulatedSessions).ToList();
-                return ids.Count == 0 ? this.Fail("Choose 1–3 of the confirmed sessions to simulate.") : this.StartJob(state, ["simulate", .. ids]);
+                // Closed-loop simulation lands with the simulator (plan Task 17): the runner has no `simulate` command yet.
+                return this.Fail("Closed-loop simulation is not available yet.");
             case ReplayActions.Cancel:
                 return running is not null && this.jobs.Cancel(running.Id) ? this.Ok() : this.Fail("No replay run is running.");
             case ReplayActions.SubmitCalibration:
@@ -6770,9 +6954,11 @@ public sealed partial class ReplayEvaluationApi
             return new ReplayPairDto { Exists = false };
         }
 
-        if (!state.CalibrationSubmitted && items.Any(i => i.ComparisonId == request.ComparisonId && i.PointId == request.PointId))
+        // Any comparison of a calibration point would reveal what the other pairs of that point looked like: the
+        // whole point stays closed until the calibration is submitted.
+        if (!state.CalibrationSubmitted && items.Any(i => i.PointId == request.PointId))
         {
-            return new ReplayPairDto { Exists = false, Message = "This pair is in your calibration sample: choose it there first." };
+            return new ReplayPairDto { Exists = false, Message = "This point is in your calibration sample: choose it there first." };
         }
 
         var verdict = this.store.Read<ReplayPairVerdict>(ReplayKinds.Judgements, ReplayKeys.Verdict(request.ComparisonId, request.PointId));
@@ -6905,15 +7091,13 @@ public sealed partial class ReplayEvaluationApi
 
     private ReplayCommandResultDto StartJob(ReplayRunState state, IReadOnlyList<string> args)
     {
-        var previous = state.Status;
-        state.Status = ReplayRunStatuses.Running;
+        // The status stays as it is: the runner sets Running itself when it accepts the run, so a job the runner
+        // refuses (or that never starts) cannot leave the run stuck in Running. Status() shows Running while the job runs.
         state.Message = null;
         this.store.WriteState(state);
         var job = this.jobs.Start(new EvaluationStartRequestDto { Tool = Tool, Args = args });
         if (job.State == EvaluationJobStates.Refused)
         {
-            state.Status = previous;
-            this.store.WriteState(state);
             return this.Fail(job.Output);
         }
 
@@ -7067,7 +7251,7 @@ In `AgentHub.cs`: add the field `private readonly Cortex.Contained.Agent.Host.Ev
 - [ ] **Step 8: Run the tests to verify they pass, then the Contracts and Agent Host suites**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayEvaluationApiTests|FullyQualifiedName~Evaluation.Replay.AgentHubReplayEvaluationTests"`
-Expected: PASS (7 tests).
+Expected: PASS (11 tests).
 
 Run: `dotnet build cortex-contained.sln` then `dotnet test tests\Cortex.Contained.Contracts.Tests`
 Expected: Build succeeded (the Bridge compiles: it only calls hub methods by name); tests PASS.
