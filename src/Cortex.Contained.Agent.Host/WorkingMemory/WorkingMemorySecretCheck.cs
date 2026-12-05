@@ -19,17 +19,27 @@ public static partial class WorkingMemorySecretCheck
     // Below this share of class changes a slash path reads like words, not like random base64.
     private const double PathChangeRatio = 0.4;
 
-    /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
+    /// <summary>
+    /// True when <paramref name="text"/> holds a real secret shape. A regex timeout (pathological input) counts as a secret, so
+    /// only the op being checked is dropped — it never throws into the update.
+    /// </summary>
     public static bool HasSecret(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return SensitiveDataRedactor.HasProviderTokenShape(text)
-            || Jwt().IsMatch(text)
-            || BotAndPaymentTokens().IsMatch(text)
-            || HasSecretAssignment(text)
-            || UrlUserInfo().IsMatch(text)
-            || UrlSecretParameter().IsMatch(text)
-            || HasBlob(text);
+        try
+        {
+            return SensitiveDataRedactor.HasProviderTokenShape(text)
+                || Jwt().IsMatch(text)
+                || BotAndPaymentTokens().IsMatch(text)
+                || HasSecretAssignment(text)
+                || UrlUserInfo().IsMatch(text)
+                || UrlSecretParameter().IsMatch(text)
+                || HasBlob(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
     }
 
     // "password=hunter2x", "token: s3cr3t!", "the password is hunter22": a secret keyword, an explicit separator and a
@@ -141,8 +151,9 @@ public static partial class WorkingMemorySecretCheck
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex Jwt();
 
-    // A keyword (singular or plural), then "=" / ":" or "is" / "was", then one token.
-    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b\s*[=:]?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    // A keyword (singular or plural), then "=" / ":" or "is" / "was" (optionally followed by "=" / ":"), then one token.
+    // Written without adjacent optional whitespace runs, so long whitespace cannot backtrack quadratically.
+    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b(?:\s*[=:])?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
     private static partial Regex SecretAssignment();
 
     // https://user:pass@host

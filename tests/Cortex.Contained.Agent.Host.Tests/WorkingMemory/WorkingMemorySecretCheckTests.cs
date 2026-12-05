@@ -72,6 +72,33 @@ public sealed class WorkingMemorySecretCheckTests
 
     public static IEnumerable<object[]> Secrets() => SecretTexts.Select(t => new object[] { t });
 
+    [Fact]
+    public void HasSecret_LongWhitespaceAfterAKeyword_CompletesFastAndNeverThrows()
+    {
+        var spaces = new string(' ', 20_000);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = new[]
+        {
+            WorkingMemorySecretCheck.HasSecret("the password is" + spaces + "ok"),
+            WorkingMemorySecretCheck.HasSecret("token" + spaces + "x"),
+            WorkingMemorySecretCheck.HasSecret("the password is" + spaces),
+            WorkingMemorySecretCheck.HasSecret("secret was" + spaces + "\n" + spaces),
+        };
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"took {started.Elapsed}");
+        Assert.All(results, Assert.False);
+    }
+
+    [Theory]
+    [InlineData("the password is = hunter22")]
+    [InlineData("the password was: hunter22")]
+    [InlineData("password is   =   hunter22")]
+    public void HasSecret_KeywordIsThenSeparator_IsStillBlocked(string text)
+    {
+        Assert.True(WorkingMemorySecretCheck.HasSecret(text));
+    }
+
     [Theory]
     [MemberData(nameof(Allowed))]
     public void HasSecret_OrdinaryText_IsAllowed(string text)
