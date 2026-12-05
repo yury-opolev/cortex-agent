@@ -47,7 +47,7 @@ git commit -m "<message>" -m "Co-authored-by: Copilot <223556219+Copilot@users.n
 
 | Spec point | Resolution |
 |---|---|
-| "large system prompt (memory topic index …)" — the topic index spec (2026-12-03) is not implemented | `ReplayKnowledgeBuilder` builds an index from `IMemoryManagementService` (first tag → titles) **as of the session start** (memories updated before `session.From`), so it is cache-stable within a session and leaks nothing later. S2 adds per-topic memory content up to `S2MemoryDetailTokens`. "Full self-notes" are already complete in today's prompt; "full skills" = every skill's text via `SkillRegistry.ReadSkillContent`. |
+| "large system prompt (memory topic index …)" — the topic index spec (2026-12-03) is not implemented | `ReplayKnowledgeBuilder` builds an index from `IMemoryManagementService` (first tag → titles) **as of the session start** (memories *created* before `session.From`; a memory consolidation changed after that is only counted toward its topic — never its current title or content — and the count is reported as `KnowledgeLaterTouched`), so it is cache-stable within a session and leaks nothing later. S2 adds per-topic memory content up to `S2MemoryDetailTokens`. "Full self-notes" are already complete in today's prompt; "full skills" = every skill's text via `SkillRegistry.ReadSkillContent`. |
 | Which model builds digests | Emma's live model (`IModelProvider.DefaultModel`), for both candidate models: the digest is infrastructure, cached per session and *state key* (S0, S1, S2), so both models see the same reconstructed conversation. The S0 65% rule also uses the live model's context window. |
 | Where the conversation comes from | `messages.db` rows (user/assistant text, proactive deliveries, external inbound), exactly what seeding uses. Tool results are not in `messages.db`; this is the same for every setting. The replay starts with **no digest** `HistoryLookbackDays` (14) before the session: today's stored digest covers up to *now* and would leak the future. |
 | Deliveries in the state snapshot | `AsOfEventLog` filters `ListRecentDeliveriesAsync` to `AttemptedAt < point` and masks the delivery `State` as `attempted` (a later acknowledgement must not leak). Timers, tasks, subagents, plans are not reconstructable and are left out for every setting. |
@@ -829,7 +829,8 @@ public sealed class ReplayRunState
 
     public int DigestMerges { get; set; }
 
-    public double SpentUsd { get; set; }
+    /// <summary>Memories created before the sessions but changed after their start: counted in the topic index, never shown (see <see cref="ReplayKnowledgeBuilder"/>).</summary>
+    public int KnowledgeLaterTouched { get; set; }
 
     public double BudgetUsd { get; set; }
 
@@ -3215,8 +3216,8 @@ public sealed class ReplayPointInTimeTests
     private static RecentDelivery Delivery(string eventId, DateTimeOffset at) =>
         new("op_" + eventId, at, "discord-dm", "send_message", "scheduled_task", "t_1", "label", eventId, 1, "acknowledged");
 
-    private static MemoryItem Memory(string id, string title, string tag, string content, DateTimeOffset updated) =>
-        new() { MemoryId = id, Title = title, Content = content, Tags = [tag], UpdatedAt = updated };
+    private static MemoryItem Memory(string id, string title, string tag, string content, DateTimeOffset created, DateTimeOffset? updated = null) =>
+        new() { MemoryId = id, Title = title, Content = content, Tags = [tag], CreatedAt = created, UpdatedAt = updated ?? created };
 
     private static IMemoryManagementService Memories(params MemoryItem[] items)
     {
@@ -3249,8 +3250,10 @@ public sealed class ReplayPointInTimeTests
     [Fact]
     public async Task BuildAsync_None_IsEmpty()
     {
-        Assert.Equal(string.Empty, await new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null)
-            .BuildAsync(SystemPromptExtras.None, At, 1000, 100_000, CancellationToken.None));
+        var knowledge = await new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null)
+            .BuildAsync(SystemPromptExtras.None, At, 1000, 100_000, CancellationToken.None);
+
+        Assert.Equal((string.Empty, 0), (knowledge.Text, knowledge.LaterTouched));
     }
 
     [Fact]
@@ -3260,12 +3263,35 @@ public sealed class ReplayPointInTimeTests
             Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1)), Memory("m2", "RTX 5090 wish", "hardware", "wants one", At.AddDays(-2)), Memory("m3", "New PR", "gym", "leg press 200", At.AddMinutes(5))),
             null);
 
-        var text = await builder.BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 100_000, CancellationToken.None);
+        var knowledge = await builder.BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 100_000, CancellationToken.None);
 
-        Assert.Contains("## Memory topic index", text, StringComparison.Ordinal);
-        Assert.Contains("- gym (1): Gym plan\n- hardware (1): RTX 5090 wish", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("New PR", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("## Memory detail", text, StringComparison.Ordinal);
+        Assert.Contains("## Memory topic index", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- gym (1): Gym plan\n- hardware (1): RTX 5090 wish", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("New PR", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Memory detail", knowledge.Text, StringComparison.Ordinal);
+        Assert.Equal(0, knowledge.LaterTouched);
+    }
+
+    [Fact]
+    public async Task BuildAsync_MemoryTouchedAfterTheSessionStart_CountsInItsTopicButNeverShowsItsCurrentText()
+    {
+        var builder = new ReplayKnowledgeBuilder(
+            Memories(
+                Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-5), At.AddDays(-1)),
+                Memory("m2", "Later title", "gym", "Later content", At.AddDays(-5), At.AddMinutes(30)),
+                Memory("m3", "Only later", "hardware", "Hardware later content", At.AddDays(-3), At.AddHours(2))),
+            null);
+
+        var knowledge = await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None);
+
+        Assert.Contains("- gym (2): Gym plan\n", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- hardware (1)\n", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Later title", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Later content", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Only later", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hardware later content", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- Gym plan: Day A squats", knowledge.Text, StringComparison.Ordinal);
+        Assert.Equal(2, knowledge.LaterTouched);
     }
 
     [Fact]
@@ -3273,8 +3299,8 @@ public sealed class ReplayPointInTimeTests
     {
         var builder = new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null);
 
-        Assert.Contains("- Gym plan: Day A squats", await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None), StringComparison.Ordinal);
-        Assert.DoesNotContain("- Gym plan: Day A squats", await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1, 100_000, CancellationToken.None), StringComparison.Ordinal);
+        Assert.Contains("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -3380,11 +3406,19 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
+/// <summary>The system-prompt additions and how many memories were only counted because they changed after the session start.</summary>
+public sealed record ReplayKnowledge(string Text, int LaterTouched)
+{
+    public static ReplayKnowledge None { get; } = new(string.Empty, 0);
+}
+
 /// <summary>
 /// The "large system prompt" additions of S1/S2 (a deliberate stress test, spec "Research constraints"): a memory
 /// topic index (first tag → titles), the full text of every skill and, for S2, memory content of the largest topics
-/// up to a budget. Built from memories last updated before the session started, so the bytes are stable within a
-/// session (cache-friendly) and nothing later leaks. Capped at <c>maxTokens</c>, cut at a line end.
+/// up to a budget. Membership is by creation: memories created before the session started. A memory consolidation
+/// changed after the start (<c>UpdatedAt &gt;= asOf</c>) is only counted toward its topic — its current title and
+/// content may hold later facts, so they are never shown (index) or used (detail); their number is reported. The
+/// bytes are stable within a session (cache-friendly). Capped at <c>maxTokens</c>, cut at a line end.
 /// </summary>
 public sealed class ReplayKnowledgeBuilder
 {
@@ -3400,20 +3434,21 @@ public sealed class ReplayKnowledgeBuilder
         this.skills = skills;
     }
 
-    public async Task<string> BuildAsync(SystemPromptExtras level, DateTimeOffset asOf, int detailTokens, int maxTokens, CancellationToken cancellationToken)
+    public async Task<ReplayKnowledge> BuildAsync(SystemPromptExtras level, DateTimeOffset asOf, int detailTokens, int maxTokens, CancellationToken cancellationToken)
     {
         if (level == SystemPromptExtras.None)
         {
-            return string.Empty;
+            return ReplayKnowledge.None;
         }
 
         var items = await this.MemoriesAsync(asOf, cancellationToken).ConfigureAwait(false);
         var skillEntries = this.skills?.GetSkillsSummary() ?? [];
         if (items.Count == 0 && skillEntries.Count == 0)
         {
-            return string.Empty;
+            return ReplayKnowledge.None;
         }
 
+        var laterTouched = items.Count(m => m.UpdatedAt >= asOf);
         var topics = items.GroupBy(Topic, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
         var builder = new StringBuilder();
         if (topics.Count > 0)
@@ -3421,7 +3456,14 @@ public sealed class ReplayKnowledgeBuilder
             builder.Append(CultureInfo.InvariantCulture, $"## Memory topic index\nWhat your long-term memory holds, by topic, as of {asOf:yyyy-MM-dd}. Search memory before stating a detail.\n");
             foreach (var topic in topics)
             {
-                builder.Append(CultureInfo.InvariantCulture, $"- {topic.Key} ({topic.Count()}): ").AppendJoin("; ", topic.Select(Title)).Append('\n');
+                var known = topic.Where(m => m.UpdatedAt < asOf).ToList();
+                builder.Append(CultureInfo.InvariantCulture, $"- {topic.Key} ({topic.Count()})");
+                if (known.Count > 0)
+                {
+                    builder.Append(": ").AppendJoin("; ", known.Select(Title));
+                }
+
+                builder.Append('\n');
             }
         }
 
@@ -3442,7 +3484,7 @@ public sealed class ReplayKnowledgeBuilder
             builder.Append("\n## Memory detail\n");
             var budget = (long)detailTokens * CharsPerToken;
             long used = 0;
-            foreach (var memory in topics.SelectMany(t => t))
+            foreach (var memory in topics.SelectMany(t => t).Where(m => m.UpdatedAt < asOf))
             {
                 var line = "- " + Title(memory) + ": " + memory.Content.ReplaceLineEndings(" ") + "\n";
                 if (used + line.Length > budget)
@@ -3455,7 +3497,7 @@ public sealed class ReplayKnowledgeBuilder
             }
         }
 
-        return Cut(builder.ToString().Trim(), (long)maxTokens * CharsPerToken);
+        return new ReplayKnowledge(Cut(builder.ToString().Trim(), (long)maxTokens * CharsPerToken), laterTouched);
     }
 
     /// <summary><paramref name="text"/> cut to at most <paramref name="maxChars"/>, at the last line end that fits.</summary>
@@ -3488,7 +3530,7 @@ public sealed class ReplayKnowledgeBuilder
         for (var offset = 0; ; offset += PageSize)
         {
             var page = await this.memories.ListAsync(PageSize, offset, cancellationToken).ConfigureAwait(false);
-            items.AddRange(page.Items.Where(m => m.UpdatedAt < asOf));
+            items.AddRange(page.Items.Where(m => m.CreatedAt < asOf));
             if (page.Items.Count == 0 || offset + page.Items.Count >= page.TotalCount)
             {
                 return items;
@@ -3501,7 +3543,7 @@ public sealed class ReplayKnowledgeBuilder
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayPointInTimeTests"`
-Expected: PASS (6 tests).
+Expected: PASS (7 tests).
 
 - [ ] **Step 6: Commit**
 

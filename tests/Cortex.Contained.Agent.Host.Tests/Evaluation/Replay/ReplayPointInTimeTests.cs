@@ -12,8 +12,8 @@ public sealed class ReplayPointInTimeTests
     private static RecentDelivery Delivery(string eventId, DateTimeOffset at) =>
         new("op_" + eventId, at, "discord-dm", "send_message", "scheduled_task", "t_1", "label", eventId, 1, "acknowledged");
 
-    private static MemoryItem Memory(string id, string title, string tag, string content, DateTimeOffset updated) =>
-        new() { MemoryId = id, Title = title, Content = content, Tags = [tag], UpdatedAt = updated };
+    private static MemoryItem Memory(string id, string title, string tag, string content, DateTimeOffset created, DateTimeOffset? updated = null) =>
+        new() { MemoryId = id, Title = title, Content = content, Tags = [tag], CreatedAt = created, UpdatedAt = updated ?? created };
 
     private static IMemoryManagementService Memories(params MemoryItem[] items)
     {
@@ -46,8 +46,10 @@ public sealed class ReplayPointInTimeTests
     [Fact]
     public async Task BuildAsync_None_IsEmpty()
     {
-        Assert.Equal(string.Empty, await new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null)
-            .BuildAsync(SystemPromptExtras.None, At, 1000, 100_000, CancellationToken.None));
+        var knowledge = await new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null)
+            .BuildAsync(SystemPromptExtras.None, At, 1000, 100_000, CancellationToken.None);
+
+        Assert.Equal((string.Empty, 0), (knowledge.Text, knowledge.LaterTouched));
     }
 
     [Fact]
@@ -57,12 +59,35 @@ public sealed class ReplayPointInTimeTests
             Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1)), Memory("m2", "RTX 5090 wish", "hardware", "wants one", At.AddDays(-2)), Memory("m3", "New PR", "gym", "leg press 200", At.AddMinutes(5))),
             null);
 
-        var text = await builder.BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 100_000, CancellationToken.None);
+        var knowledge = await builder.BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 100_000, CancellationToken.None);
 
-        Assert.Contains("## Memory topic index", text, StringComparison.Ordinal);
-        Assert.Contains("- gym (1): Gym plan\n- hardware (1): RTX 5090 wish", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("New PR", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("## Memory detail", text, StringComparison.Ordinal);
+        Assert.Contains("## Memory topic index", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- gym (1): Gym plan\n- hardware (1): RTX 5090 wish", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("New PR", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Memory detail", knowledge.Text, StringComparison.Ordinal);
+        Assert.Equal(0, knowledge.LaterTouched);
+    }
+
+    [Fact]
+    public async Task BuildAsync_MemoryTouchedAfterTheSessionStart_CountsInItsTopicButNeverShowsItsCurrentText()
+    {
+        var builder = new ReplayKnowledgeBuilder(
+            Memories(
+                Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-5), At.AddDays(-1)),
+                Memory("m2", "Later title", "gym", "Later content", At.AddDays(-5), At.AddMinutes(30)),
+                Memory("m3", "Only later", "hardware", "Hardware later content", At.AddDays(-3), At.AddHours(2))),
+            null);
+
+        var knowledge = await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None);
+
+        Assert.Contains("- gym (2): Gym plan\n", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- hardware (1)\n", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Later title", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Later content", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Only later", knowledge.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hardware later content", knowledge.Text, StringComparison.Ordinal);
+        Assert.Contains("- Gym plan: Day A squats", knowledge.Text, StringComparison.Ordinal);
+        Assert.Equal(2, knowledge.LaterTouched);
     }
 
     [Fact]
@@ -70,8 +95,8 @@ public sealed class ReplayPointInTimeTests
     {
         var builder = new ReplayKnowledgeBuilder(Memories(Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1))), null);
 
-        Assert.Contains("- Gym plan: Day A squats", await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None), StringComparison.Ordinal);
-        Assert.DoesNotContain("- Gym plan: Day A squats", await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1, 100_000, CancellationToken.None), StringComparison.Ordinal);
+        Assert.Contains("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
     }
 
     [Fact]

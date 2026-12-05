@@ -82,6 +82,9 @@ public sealed class ReplayRunState
 
     public int DigestMerges { get; set; }
 
+    /// <summary>Memories created before the sessions but changed after their start: counted in the topic index, never shown (see <see cref="ReplayKnowledgeBuilder"/>).</summary>
+    public int KnowledgeLaterTouched { get; set; }
+
     public double SpentUsd { get; set; }
 
     public double BudgetUsd { get; set; }

@@ -6,11 +6,19 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
+/// <summary>The system-prompt additions and how many memories were only counted because they changed after the session start.</summary>
+public sealed record ReplayKnowledge(string Text, int LaterTouched)
+{
+    public static ReplayKnowledge None { get; } = new(string.Empty, 0);
+}
+
 /// <summary>
 /// The "large system prompt" additions of S1/S2 (a deliberate stress test, spec "Research constraints"): a memory
 /// topic index (first tag → titles), the full text of every skill and, for S2, memory content of the largest topics
-/// up to a budget. Built from memories last updated before the session started, so the bytes are stable within a
-/// session (cache-friendly) and nothing later leaks. Capped at <c>maxTokens</c>, cut at a line end.
+/// up to a budget. Membership is by creation: memories created before the session started. A memory consolidation
+/// changed after the start (<c>UpdatedAt &gt;= asOf</c>) is only counted toward its topic — its current title and
+/// content may hold later facts, so they are never shown (index) or used (detail); their number is reported. The
+/// bytes are stable within a session (cache-friendly). Capped at <c>maxTokens</c>, cut at a line end.
 /// </summary>
 public sealed class ReplayKnowledgeBuilder
 {
@@ -26,20 +34,21 @@ public sealed class ReplayKnowledgeBuilder
         this.skills = skills;
     }
 
-    public async Task<string> BuildAsync(SystemPromptExtras level, DateTimeOffset asOf, int detailTokens, int maxTokens, CancellationToken cancellationToken)
+    public async Task<ReplayKnowledge> BuildAsync(SystemPromptExtras level, DateTimeOffset asOf, int detailTokens, int maxTokens, CancellationToken cancellationToken)
     {
         if (level == SystemPromptExtras.None)
         {
-            return string.Empty;
+            return ReplayKnowledge.None;
         }
 
         var items = await this.MemoriesAsync(asOf, cancellationToken).ConfigureAwait(false);
         var skillEntries = this.skills?.GetSkillsSummary() ?? [];
         if (items.Count == 0 && skillEntries.Count == 0)
         {
-            return string.Empty;
+            return ReplayKnowledge.None;
         }
 
+        var laterTouched = items.Count(m => m.UpdatedAt >= asOf);
         var topics = items.GroupBy(Topic, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
         var builder = new StringBuilder();
         if (topics.Count > 0)
@@ -47,7 +56,14 @@ public sealed class ReplayKnowledgeBuilder
             builder.Append(CultureInfo.InvariantCulture, $"## Memory topic index\nWhat your long-term memory holds, by topic, as of {asOf:yyyy-MM-dd}. Search memory before stating a detail.\n");
             foreach (var topic in topics)
             {
-                builder.Append(CultureInfo.InvariantCulture, $"- {topic.Key} ({topic.Count()}): ").AppendJoin("; ", topic.Select(Title)).Append('\n');
+                var known = topic.Where(m => m.UpdatedAt < asOf).ToList();
+                builder.Append(CultureInfo.InvariantCulture, $"- {topic.Key} ({topic.Count()})");
+                if (known.Count > 0)
+                {
+                    builder.Append(": ").AppendJoin("; ", known.Select(Title));
+                }
+
+                builder.Append('\n');
             }
         }
 
@@ -68,7 +84,7 @@ public sealed class ReplayKnowledgeBuilder
             builder.Append("\n## Memory detail\n");
             var budget = (long)detailTokens * CharsPerToken;
             long used = 0;
-            foreach (var memory in topics.SelectMany(t => t))
+            foreach (var memory in topics.SelectMany(t => t).Where(m => m.UpdatedAt < asOf))
             {
                 var line = "- " + Title(memory) + ": " + memory.Content.ReplaceLineEndings(" ") + "\n";
                 if (used + line.Length > budget)
@@ -81,7 +97,7 @@ public sealed class ReplayKnowledgeBuilder
             }
         }
 
-        return Cut(builder.ToString().Trim(), (long)maxTokens * CharsPerToken);
+        return new ReplayKnowledge(Cut(builder.ToString().Trim(), (long)maxTokens * CharsPerToken), laterTouched);
     }
 
     /// <summary><paramref name="text"/> cut to at most <paramref name="maxChars"/>, at the last line end that fits.</summary>
@@ -114,7 +130,7 @@ public sealed class ReplayKnowledgeBuilder
         for (var offset = 0; ; offset += PageSize)
         {
             var page = await this.memories.ListAsync(PageSize, offset, cancellationToken).ConfigureAwait(false);
-            items.AddRange(page.Items.Where(m => m.UpdatedAt < asOf));
+            items.AddRange(page.Items.Where(m => m.CreatedAt < asOf));
             if (page.Items.Count == 0 || offset + page.Items.Count >= page.TotalCount)
             {
                 return items;
