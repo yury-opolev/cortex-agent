@@ -26,6 +26,16 @@ prompt building, digest merger and working-memory updater, so it measures the co
   Discord conversations about hardware.
 - **Order:** the harness is built first (with a prototype updater if working memory is not ready), then switched to
   the real working-memory code as soon as it exists.
+- **Working memory block:** rendered as its own XML block
+  `<working_memory source="your own running notes" updated="…">…</working_memory>` in the per-turn tail, separate from
+  `<state_snapshot>`; never a tool call.
+- **Tail placement (S1 only):** `after` (the blocks follow the owner's latest message — today's behaviour) vs `before`
+  (the blocks come first inside the owner's latest message). Run as an extra setting **S1B** = S1 with `before`, compared
+  with S1 per model; S0 and S2 use `after`. Matrix: 2 models × 4 settings (S0, S1, S1B, S2) = 8 configurations.
+- **No block confusion:** a judge criterion — the reply does not answer, quote or attribute the state or working-memory
+  block as the owner's words and does not narrate it ("as your notes say…"); reported as a rate per configuration.
+- **Over-use:** per configuration, how often a reply brings up working-memory content the owner's message did not call
+  for.
 
 ## Research constraints applied (2026-12-05)
 
@@ -80,12 +90,16 @@ them), output tokens, time to first token, total time.
   A pair counts as a win only when both orders agree; otherwise it is a tie.
 - **Owner calibration:** 20 sampled pairs shown in the Bridge for the owner to choose; the judge's agreement with the
   owner is reported next to the results.
+- **Hygiene check (per reply, not pairwise):** the pairwise judge never sees the system blocks (they would reveal the
+  setting), so a separate single-reply check by the same judge model sees the reply, the owner's message, the recent
+  conversation and **that reply's own** `<state_snapshot>` / `<working_memory>` blocks, and answers
+  `{"blockConfusion": bool, "overuse": bool}`. Over-use is judged only where a working-memory block was present.
 
 ### 5. Report
 
 Per model × setting: wins / ties / losses versus S0 with 95% confidence intervals; per-criterion breakdown;
 per-session-type breakdown (gym, AI topics, hardware); prompt tokens, cache share, cost and latency p50/p95, and
-the first-reply-after-pause latency. Stored encrypted; the Bridge shows the report and lets the owner open any pair.
+the first-reply-after-pause latency. Per configuration also: the block-confusion rate and (S1, S1B, S2) the over-use rate, each with a 95% Wilson interval; per model the S1B-vs-S1 placement comparison. Stored encrypted; the Bridge shows the report and lets the owner open any pair.
 Logs and events carry ids and counts only.
 
 ## Closed-loop simulations (secondary)
@@ -96,8 +110,9 @@ illustrations, not as the main evidence (less faithful than single-turn replay).
 
 ## Cost and limits
 
-- Roughly 100 points × 6 configurations = 600 generations, 600–900 judgements, plus digest and reflector replays
-  (cached per session and setting): an estimated $20–60 and a few hours of running. A cost estimate is shown before
+- Roughly 100 points × 8 configurations = 800 generations, 1,600 pairwise judgements (4 comparisons × 2 orders per
+  model) and 800 hygiene checks, plus digest and reflector replays
+  (cached per session and setting): an estimated $40–100 and a few hours of running. A cost estimate is shown before
   the run and the run stops at a configurable budget.
 - Open-loop: the owner's next real message reacted to Emma's real reply, so each point tests one reply.
 - Reconstructed state snapshot is approximate for the past (timers and tasks as they were are not fully recoverable);
@@ -116,4 +131,8 @@ timings only.
 - Generation: tools recorded, never executed; metrics captured.
 - Judge: both orders; disagreement → tie; parsing robust; owner calibration sampling.
 - Report: win/tie/loss and confidence intervals; cost guard stops the run.
+- Tail placement: `after` keeps the owner's text last-but-tail and the blocks in the final item; `before` puts both
+  blocks first inside the owner's item with nothing after it; S0 unchanged.
+- Hygiene: block confusion and over-use parsed per reply; over-use is null without a working-memory block; rates with
+  confidence intervals per configuration.
 - No conversation text in logs or events.
