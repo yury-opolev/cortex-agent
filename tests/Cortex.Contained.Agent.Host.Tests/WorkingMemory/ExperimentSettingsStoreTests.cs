@@ -106,6 +106,24 @@ public sealed class ExperimentSettingsStoreTests : IDisposable
         Assert.Equal(ExperimentOverrides.None, this.NewStore().Current);
     }
 
+    [Theory]
+    [InlineData("7")]
+    [InlineData("\"7\"")]
+    [InlineData("1")]
+    public void Store_NumericTailPlacementInTheFile_IsTreatedAsUnsetAndLaterSavesSucceed(string value)
+    {
+        Directory.CreateDirectory(this.dir);
+        File.WriteAllText(this.FilePath, "{ \"tailPlacement\": " + value + " }");
+        var store = this.NewStore();
+
+        Assert.Null(store.Current.TailPlacement);
+        var result = store.Apply(new ExperimentOverrides { WorkingMemory = true }, resetToDefaults: false);
+
+        Assert.True(result.Applied);
+        Assert.True(this.NewStore().Current.WorkingMemory);
+        Assert.Null(this.NewStore().Current.TailPlacement);
+    }
+
     [Fact]
     public void Provider_ReadsTheOverridesOnEveryCall()
     {

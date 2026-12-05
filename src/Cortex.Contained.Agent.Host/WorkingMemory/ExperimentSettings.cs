@@ -101,7 +101,7 @@ public sealed partial class ExperimentSettingsStore
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
     };
 
     private readonly string filePath;
@@ -173,7 +173,14 @@ public sealed partial class ExperimentSettingsStore
 
         try
         {
-            return JsonSerializer.Deserialize<ExperimentOverrides>(File.ReadAllText(this.filePath), Json) ?? ExperimentOverrides.None;
+            var loaded = JsonSerializer.Deserialize<ExperimentOverrides>(File.ReadAllText(this.filePath), Json) ?? ExperimentOverrides.None;
+            if (loaded.TailPlacement is { } placement && !Enum.IsDefined(placement))
+            {
+                this.LogInvalidTailPlacement();
+                return loaded with { TailPlacement = null };
+            }
+
+            return loaded;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -198,6 +205,9 @@ public sealed partial class ExperimentSettingsStore
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not read experiments-settings.json ({ErrorType}); using the configured values")]
     private partial void LogLoadFailed(string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "experiments-settings.json holds an undefined tailPlacement; ignoring it")]
+    private partial void LogInvalidTailPlacement();
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not save experiments-settings.json ({ErrorType})")]
     private partial void LogSaveFailed(string errorType);
