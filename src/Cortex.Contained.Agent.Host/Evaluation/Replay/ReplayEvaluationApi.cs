@@ -178,9 +178,11 @@ public sealed partial class ReplayEvaluationApi
             return new ReplayPairDto { Exists = false };
         }
 
-        if (!state.CalibrationSubmitted && items.Any(i => i.ComparisonId == request.ComparisonId && i.PointId == request.PointId))
+        // Any comparison of a calibration point would reveal what the other pairs of that point looked like: the
+        // whole point stays closed until the calibration is submitted.
+        if (!state.CalibrationSubmitted && items.Any(i => i.PointId == request.PointId))
         {
-            return new ReplayPairDto { Exists = false, Message = "This pair is in your calibration sample: choose it there first." };
+            return new ReplayPairDto { Exists = false, Message = "This point is in your calibration sample: choose it there first." };
         }
 
         var verdict = this.store.Read<ReplayPairVerdict>(ReplayKinds.Judgements, ReplayKeys.Verdict(request.ComparisonId, request.PointId));

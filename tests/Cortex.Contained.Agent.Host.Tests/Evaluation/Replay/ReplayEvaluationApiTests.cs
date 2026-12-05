@@ -187,6 +187,25 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenByKey_AnyComparisonOfACalibrationPoint_IsRefusedUntilSubmitted()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+        const string Other = "S2-vs-S0@claude-opus-5.5";
+        this.store.Write(ReplayKinds.Generations, ReplayKeys.Generation("p0000", "S2@claude-opus-5.5"), new ReplayGeneration("p0000", "S2@claude-opus-5.5", "claude-opus-5.5", "S2", "other challenger", [], 1, 0, 0, 1, 1, 1, 0, false, null, null, null));
+        this.store.Write(ReplayKinds.Judgements, ReplayKeys.Verdict(Other, "p0000"), new ReplayPairVerdict(Other, "p0000", "S2@claude-opus-5.5", "S0@claude-opus-5.5", ReplayOutcomes.Baseline, new Dictionary<string, string>(), "x", null, null));
+
+        var blocked = api.Pair(new ReplayPairRequestDto { ComparisonId = Other, PointId = "p0000" });
+        Assert.False(blocked.Exists);
+        Assert.Null(blocked.A);
+
+        api.Choose(new ReplayChoiceDto(0, "A"));
+        await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, CancellationToken.None);
+        Assert.True(api.Pair(new ReplayPairRequestDto { ComparisonId = Other, PointId = "p0000" }).Exists);
+    }
+
+    [Fact]
     public async Task Choose_UnknownChoice_IsRejected()
     {
         var api = this.Api();
