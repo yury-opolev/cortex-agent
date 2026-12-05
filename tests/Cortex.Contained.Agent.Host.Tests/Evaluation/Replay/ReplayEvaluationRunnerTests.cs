@@ -1,0 +1,183 @@
+using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Agent.Context.Digest;
+using Cortex.Contained.Agent.Host.Evaluation;
+using Cortex.Contained.Agent.Host.Evaluation.Replay;
+using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Contracts.Config;
+using Cortex.Contained.Contracts.Hub;
+using Cortex.Contained.Contracts.Llm;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using static Cortex.Contained.Agent.Host.Tests.Evaluation.Replay.ReplayFixtures;
+
+namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
+
+public sealed class ReplayEvaluationRunnerTests : IDisposable
+{
+    private const string Dm = "discord-dm";
+    private const string AllA = """{"winner":"A","criteria":{"thread":"A","correct":"A","action":"A","channel":"A","useful":"A"},"reason":"r"}""";
+    private readonly string dir = Path.Combine(Path.GetTempPath(), "replay-run-" + Guid.NewGuid().ToString("N"));
+    private readonly ScriptedLlm llm = new();
+    private readonly ReplayRunStore store;
+    private readonly ReplayMessage[] messages =
+    [
+        Owner(1, Dm, T0, "hi"),
+        Emma(2, Dm, T0.AddSeconds(5), "hello"),
+        Owner(3, Dm, T0.AddMinutes(10), "zq question"),
+        Emma(4, Dm, T0.AddMinutes(10).AddSeconds(5), "zq answer"),
+    ];
+
+    public ReplayEvaluationRunnerTests()
+    {
+        this.store = new ReplayRunStore(this.dir, () => EvalProtection.Plaintext);
+        this.llm.Complete = request => new LlmCompletionResult
+        {
+            Success = true,
+            Content = Answer(request.Messages[0].Content!),
+            Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 5 },
+        };
+        var session = new ReplaySession("discord-dm:20261130T1000", ReplaySessionTypes.AiTopics, Dm, Dm, T0, T0.AddMinutes(10).AddSeconds(5), 2, 4);
+        var points = ReplayPointBuilder.Number(ReplayPointBuilder.Build(session, this.messages, TimeSpan.FromMinutes(5), TimeZoneInfo.Utc), 120);
+        this.store.Write(ReplayKinds.Sessions, "selected", new List<ReplaySession> { session });
+        this.store.Write(ReplayKinds.Points, "all", points.ToList());
+        this.store.WriteState(new ReplayRunState { RunId = "r1", Status = ReplayRunStatuses.Confirmed, BudgetUsd = 100, Points = points.Count, SessionIds = [session.Id] });
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(this.dir))
+        {
+            Directory.Delete(this.dir, recursive: true);
+        }
+    }
+
+    private static string Answer(string system) =>
+        system.Contains("keep an assistant's working memory", StringComparison.Ordinal) ? """{"ops":[]}"""
+        : system.Contains("compare two candidate replies", StringComparison.Ordinal) ? AllA
+        : system.Contains("check one reply", StringComparison.Ordinal) ? """{"blockConfusion":false,"overuse":false}"""
+        : string.Join("\n", DigestMerger.Headings.Select(h => h + "\n(none)"));
+
+    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null)
+    {
+        var models = Substitute.For<IModelProvider>();
+        models.DefaultModel.Returns("claude-opus-5.5");
+        models.MemoryModel.Returns("fast-model");
+        models.ContextWindow.Returns(200_000);
+        models.MaxOutputTokens.Returns(4096);
+        var context = new ReplayRunnerContext(
+            new ReplayOptions { Models = ["claude-opus-5.5"] },
+            this.store,
+            new ReplayCorpusReader(Store(this.messages)),
+            knowledge ?? new ReplayKnowledgeBuilder(null, null),
+            new ReplayRequestBuilder(ReplayRequestBuilderTests.Environment()),
+            this.llm,
+            models,
+            _ => "anthropic",
+            _ => new ReplayModelLimits(200_000, 4096),
+            _ => [],
+            client => new PrototypeReplayWorkingMemory(client, "fast-model", TimeZoneInfo.Utc),
+            new ConversationCompactionConfig(),
+            0.7,
+            TimeZoneInfo.Utc,
+            new FakeTimeProvider(T0.AddDays(1)));
+        return new ReplayEvaluationRunner(() => context, NullLogger<ReplayEvaluationRunner>.Instance);
+    }
+
+    private static EvaluationRun Run(TextWriter output, params string[] args) => new(args.Length == 0 ? ["run"] : args, output, EvalProtection.Plaintext, null);
+
+    [Fact]
+    public async Task RunAsync_TwoPoints_GeneratesChecksAndJudgesEverything_AndCompletes()
+    {
+        using var output = new StringWriter();
+
+        var exit = await this.Runner().RunAsync(Run(output), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Completed, 8, 8, 8), (state.Status, state.Generated, state.HygieneChecked, state.Judged));
+        Assert.Equal(8, this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations).Count);
+        Assert.NotNull(this.store.Read<ReplayReport>(ReplayKinds.Report, "report"));
+        Assert.Equal(8, this.store.Read<List<ReplayCalibrationItem>>(ReplayKinds.Calibration, "items")!.Count);
+        Assert.DoesNotContain("hello", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("zq", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_FirstPoint_SeesNothingFromLaterTurns_AndWorkingMemoryRespectsTheLag()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        var first = this.llm.Streamed.Where(r => r.RequestId.StartsWith("replay-p0000-", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, first.Count);
+        Assert.All(first, r => Assert.DoesNotContain(r.Messages, m => (m.Content ?? string.Empty).Contains("zq", StringComparison.Ordinal)));
+        var memory = this.llm.Requests.Where(r => r.RequestId.StartsWith("replay-wm-", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, memory.Count);
+        Assert.All(memory, r => Assert.DoesNotContain("zq", r.Messages[1].Content, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_PairJudgeEvidence_HoldsOnlyPrivateMessagesBeforeEachPoint()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        var pair = this.llm.Requests.Where(r => r.Messages[0].Content!.Contains("compare two candidate replies", StringComparison.Ordinal)).ToList();
+        var first = pair.Where(r => r.Messages[1].Content!.Contains("<owner_message time=\"2026-11-30 10:00\">", StringComparison.Ordinal)).ToList();
+        var second = pair.Where(r => r.Messages[1].Content!.Contains("<owner_message time=\"2026-11-30 10:10\">", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(first);
+        Assert.NotEmpty(second);
+        Assert.All(first, r => Assert.Contains("<evidence>\n(none)\n</evidence>", r.Messages[1].Content, StringComparison.Ordinal));
+        Assert.All(second, r => Assert.Contains("[2026-11-30 10:00] discord-dm OWNER: hi", r.Messages[1].Content, StringComparison.Ordinal));
+        Assert.All(second, r => Assert.DoesNotContain("zq answer", Section(r.Messages[1].Content!), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_MemoriesChangedAfterTheSessionStart_AreCountedInTheRunRecord()
+    {
+        var memories = Substitute.For<IMemoryManagementService>();
+        MemoryItem[] items =
+        [
+            new() { MemoryId = "m1", Title = "Gym plan", Content = "Day A", Tags = ["gym"], CreatedAt = T0.AddDays(-3), UpdatedAt = T0.AddDays(-2) },
+            new() { MemoryId = "m2", Title = "Later title", Content = "Later content", Tags = ["gym"], CreatedAt = T0.AddDays(-3), UpdatedAt = T0.AddHours(1) },
+        ];
+        memories.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new MemoryListResult { Items = call.ArgAt<int>(1) == 0 ? items : Array.Empty<MemoryItem>(), TotalCount = items.Length }));
+
+        await this.Runner(new ReplayKnowledgeBuilder(memories, null)).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(1, this.store.ReadState()!.KnowledgeLaterTouched);
+        Assert.Equal(1, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.KnowledgeLaterTouched);
+        Assert.All(this.llm.Streamed, r => Assert.DoesNotContain(r.Messages[0].Content!, "Later title", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_BudgetReached_StopsResumably_AndResumeDoesNotRegenerate()
+    {
+        var state = this.store.ReadState()!;
+        state.BudgetUsd = 0.000001;
+        this.store.WriteState(state);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitBudget, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+        state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Stopped, 1), (state.Status, state.Generated));
+
+        state.BudgetUsd = 100;
+        this.store.WriteState(state);
+        Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+        Assert.Equal(8, this.llm.Streamed.Count);
+    }
+
+    [Fact]
+    public async Task RunAsync_NotConfirmed_IsRefused()
+    {
+        this.store.WriteState(new ReplayRunState { RunId = "r1", Status = ReplayRunStatuses.None });
+
+        Assert.Equal(ReplayEvaluationRunner.ExitRefused, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+    }
+
+    private static string Section(string text)
+    {
+        var start = text.IndexOf("<evidence>", StringComparison.Ordinal);
+        var end = text.IndexOf("</evidence>", StringComparison.Ordinal);
+        return text[start..end];
+    }
+}

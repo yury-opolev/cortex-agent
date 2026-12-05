@@ -5452,7 +5452,9 @@ using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Evaluation;
 using Cortex.Contained.Agent.Host.Evaluation.Replay;
+using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Contracts.Config;
+using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Llm;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -5505,7 +5507,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         : system.Contains("check one reply", StringComparison.Ordinal) ? """{"blockConfusion":false,"overuse":false}"""
         : string.Join("\n", DigestMerger.Headings.Select(h => h + "\n(none)"));
 
-    private ReplayEvaluationRunner Runner()
+    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -5516,7 +5518,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
             new ReplayOptions { Models = ["claude-opus-5.5"] },
             this.store,
             new ReplayCorpusReader(Store(this.messages)),
-            new ReplayKnowledgeBuilder(null, null),
+            knowledge ?? new ReplayKnowledgeBuilder(null, null),
             new ReplayRequestBuilder(ReplayRequestBuilderTests.Environment()),
             this.llm,
             models,
@@ -5564,6 +5566,40 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsync_PairJudgeEvidence_HoldsOnlyPrivateMessagesBeforeEachPoint()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        var pair = this.llm.Requests.Where(r => r.Messages[0].Content!.Contains("compare two candidate replies", StringComparison.Ordinal)).ToList();
+        var first = pair.Where(r => r.Messages[1].Content!.Contains("<owner_message time=\"2026-11-30 10:00\">", StringComparison.Ordinal)).ToList();
+        var second = pair.Where(r => r.Messages[1].Content!.Contains("<owner_message time=\"2026-11-30 10:10\">", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(first);
+        Assert.NotEmpty(second);
+        Assert.All(first, r => Assert.Contains("<evidence>\n(none)\n</evidence>", r.Messages[1].Content, StringComparison.Ordinal));
+        Assert.All(second, r => Assert.Contains("[2026-11-30 10:00] discord-dm OWNER: hi", r.Messages[1].Content, StringComparison.Ordinal));
+        Assert.All(second, r => Assert.DoesNotContain("zq answer", Section(r.Messages[1].Content!), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_MemoriesChangedAfterTheSessionStart_AreCountedInTheRunRecord()
+    {
+        var memories = Substitute.For<IMemoryManagementService>();
+        MemoryItem[] items =
+        [
+            new() { MemoryId = "m1", Title = "Gym plan", Content = "Day A", Tags = ["gym"], CreatedAt = T0.AddDays(-3), UpdatedAt = T0.AddDays(-2) },
+            new() { MemoryId = "m2", Title = "Later title", Content = "Later content", Tags = ["gym"], CreatedAt = T0.AddDays(-3), UpdatedAt = T0.AddHours(1) },
+        ];
+        memories.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new MemoryListResult { Items = call.ArgAt<int>(1) == 0 ? items : Array.Empty<MemoryItem>(), TotalCount = items.Length }));
+
+        await this.Runner(new ReplayKnowledgeBuilder(memories, null)).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(1, this.store.ReadState()!.KnowledgeLaterTouched);
+        Assert.Equal(1, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.KnowledgeLaterTouched);
+        Assert.All(this.llm.Streamed, r => Assert.DoesNotContain(r.Messages[0].Content!, "Later title", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task RunAsync_BudgetReached_StopsResumably_AndResumeDoesNotRegenerate()
     {
         var state = this.store.ReadState()!;
@@ -5586,6 +5622,13 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         this.store.WriteState(new ReplayRunState { RunId = "r1", Status = ReplayRunStatuses.None });
 
         Assert.Equal(ReplayEvaluationRunner.ExitRefused, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+    }
+
+    private static string Section(string text)
+    {
+        var start = text.IndexOf("<evidence>", StringComparison.Ordinal);
+        var end = text.IndexOf("</evidence>", StringComparison.Ordinal);
+        return text[start..end];
     }
 }
 ```
@@ -5684,8 +5727,8 @@ internal sealed class ReplayReconstructor
         var options = this.context.Options;
         var conversation = await this.context.Corpus.ReadAsync(session.ConversationId, session.From - TimeSpan.FromDays(options.HistoryLookbackDays), session.To.AddSeconds(1), cancellationToken).ConfigureAwait(false);
         var exchanges = ReplayExchangeBuilder.Build(
-            await this.context.Corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours),             session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false),
-                        options.EffectivePrivateChannels);
+            await this.context.Corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false),
+            options.EffectivePrivateChannels);
         foreach (var stateSetting in ReplayMatrix.Settings(options).GroupBy(s => s.StateKey, StringComparer.Ordinal).Select(g => g.First()))
         {
             var policy = ReplayWindowPolicies.For(stateSetting, LiveWindow(this.context), this.context.Compaction, options.TrimRatio);
@@ -5801,6 +5844,13 @@ internal sealed partial class ReplayEvaluationRunner
             await run.Output.WriteLineAsync("stopped: budget reached").ConfigureAwait(false);
             return ExitBudget;
         }
+        catch (ReplayTransientFailureException ex)
+        {
+            state.Status = ReplayRunStatuses.Stopped;
+            state.Message = ex.Message;
+            await run.Output.WriteLineAsync("stopped: digest merge failed").ConfigureAwait(false);
+            return ExitProvider;
+        }
         catch (LabellingTransportException)
         {
             state.Status = ReplayRunStatuses.Stopped;
@@ -5863,6 +5913,7 @@ internal sealed partial class ReplayEvaluationRunner
         var generator = new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature);
         var reconstructor = new ReplayReconstructor(ctx, llm, meter);
         var extras = new Dictionary<string, string>(StringComparer.Ordinal);
+        var laterTouched = 0;
         foreach (var session in sessions)
         {
             var sessionPoints = points.Where(p => p.SessionId == session.Id).OrderBy(p => p.At).ToList();
@@ -5876,8 +5927,9 @@ internal sealed partial class ReplayEvaluationRunner
                 foreach (var configuration in configurations.Where(c => c.Setting.StateKey == built.StateSetting.StateKey))
                 {
                     var limits = Limits(ctx, configuration.Model);
-                    var extra = await Extras(ctx, extras, session, configuration, limits, cancellationToken).ConfigureAwait(false);
-                    var request = await ctx.Requests.BuildAsync(new ReplayRequestInput(point, configuration, built.Window, built.Digest, built.WorkingMemoryBlock, extra, limits), cancellationToken).ConfigureAwait(false);
+                    var knowledge = await Knowledge(ctx, extras, session, configuration, limits, cancellationToken).ConfigureAwait(false);
+                    laterTouched = Math.Max(laterTouched, knowledge.LaterTouched);
+                    var request = await ctx.Requests.BuildAsync(new ReplayRequestInput(point, configuration, built.Window, built.Digest, built.WorkingMemoryBlock, knowledge.Text, limits), cancellationToken).ConfigureAwait(false);
                     built.MeasuredFixedTokens ??= Math.Max(0, TokenEstimator.EstimateTokens(request.Messages) - TokenEstimator.EstimateTokens(built.Window));
                     var key = ReplayKeys.Generation(point.Id, configuration.Id);
                     if (ctx.Store.Exists(ReplayKinds.Generations, key))
@@ -5896,25 +5948,30 @@ internal sealed partial class ReplayEvaluationRunner
 
             state.DigestMerges = reconstructor.DigestMerges;
             state.WorkingMemoryUpdates = reconstructor.WorkingMemoryUpdates;
+            state.KnowledgeLaterTouched = Math.Max(state.KnowledgeLaterTouched, laterTouched);
             Save(ctx, state, meter);
             this.LogSession(state.RunId, session.Id, state.Generated, meter.Spent);
             await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"replay: session {session.Id} reconstructed; {state.Generated} replies so far; spent {meter.Spent:0.00} USD")).ConfigureAwait(false);
         }
     }
 
-    private static async Task<string> Extras(ReplayRunnerContext ctx, Dictionary<string, string> cache, ReplaySession session, ReplayConfiguration configuration, ReplayModelLimits limits, CancellationToken cancellationToken)
+    private static async Task<(string Text, int LaterTouched)> Knowledge(ReplayRunnerContext ctx, Dictionary<string, string> cache, ReplaySession session, ReplayConfiguration configuration, ReplayModelLimits limits, CancellationToken cancellationToken)
     {
         var setting = configuration.Setting;
         var key = string.Join('|', session.Id, setting.Extras, configuration.Model);
-        if (!cache.TryGetValue(key, out var text))
+        var countKey = key + "|count";
+        if (!cache.TryGetValue(key, out var text) || !cache.TryGetValue(countKey, out var count))
         {
             var window = setting.WindowTokens ?? (int)(limits.ContextWindow * CompactionOrchestrator.CompactionThreshold);
             var budget = Math.Max(0, limits.ContextWindow - window - limits.MaxOutputTokens - ExtrasMarginTokens);
-            text = await ctx.Knowledge.BuildAsync(setting.Extras, session.From, ctx.Options.S2MemoryDetailTokens, budget, cancellationToken).ConfigureAwait(false);
+            var knowledge = await ctx.Knowledge.BuildAsync(setting.Extras, session.From, ctx.Options.S2MemoryDetailTokens, budget, cancellationToken).ConfigureAwait(false);
+            text = knowledge.Text;
+            count = knowledge.LaterTouched.ToString(CultureInfo.InvariantCulture);
             cache[key] = text;
+            cache[countKey] = count;
         }
 
-        return text;
+        return (text, int.Parse(count, CultureInfo.InvariantCulture));
     }
 
     private static async Task HygieneAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
@@ -5941,6 +5998,8 @@ internal sealed partial class ReplayEvaluationRunner
         state.Phase = ReplayPhases.Judge;
         var judge = new ReplayPairJudge(Labelling(ctx, llm), ctx.Options.JudgeModel, ctx.Zone);
         var points = (ctx.Store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? []).OrderBy(p => p.At).ToList();
+        var sessions = (ctx.Store.Read<List<ReplaySession>>(ReplayKinds.Sessions, "selected") ?? []).ToDictionary(s => s.Id, StringComparer.Ordinal);
+        var privateMessages = new Dictionary<string, IReadOnlyList<ReplayMessage>>(StringComparer.Ordinal);
         var generations = ctx.Store.ReadAll<ReplayGeneration>(ReplayKinds.Generations)
             .ToDictionary(g => ReplayKeys.Generation(g.PointId, g.ConfigurationId), StringComparer.Ordinal);
         foreach (var comparison in ReplayMatrix.Comparisons(ctx.Options))
@@ -5955,7 +6014,9 @@ internal sealed partial class ReplayEvaluationRunner
                     continue;
                 }
 
-                ctx.Store.Write(ReplayKinds.Judgements, key, await judge.JudgeAsync(comparison, point, challenger, baseline, cancellationToken).ConfigureAwait(false));
+                // The same evidence for both candidates and both orders: the private messages before the point.
+                var evidence = await EvidenceAsync(ctx, sessions, privateMessages, point, cancellationToken).ConfigureAwait(false);
+                ctx.Store.Write(ReplayKinds.Judgements, key, await judge.JudgeAsync(comparison, point, challenger, baseline, evidence, cancellationToken).ConfigureAwait(false));
                 state.Judged++;
                 Save(ctx, state, meter);
             }
@@ -5966,6 +6027,23 @@ internal sealed partial class ReplayEvaluationRunner
             var sample = ReplayCalibration.Sample(ctx.Store.ReadAll<ReplayPairVerdict>(ReplayKinds.Judgements), ctx.Options.CalibrationPairs, ctx.Options.CalibrationSeed);
             ctx.Store.Write(ReplayKinds.Calibration, "items", sample.ToList());
         }
+    }
+
+    private static async Task<string> EvidenceAsync(ReplayRunnerContext ctx, Dictionary<string, ReplaySession> sessions, Dictionary<string, IReadOnlyList<ReplayMessage>> cache, DecisionPoint point, CancellationToken cancellationToken)
+    {
+        if (!sessions.TryGetValue(point.SessionId, out var session))
+        {
+            return string.Empty;
+        }
+
+        if (!cache.TryGetValue(session.Id, out var messages))
+        {
+            messages = await ctx.Corpus.ReadPrivateAsync(
+                session.From - TimeSpan.FromHours(ctx.Options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), ctx.Options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false);
+            cache[session.Id] = messages;
+        }
+
+        return ReplayEvidence.Build(messages, point.At, ctx.Zone);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Replay run {RunId} started: {Command}, {Points} points")]
@@ -6087,7 +6165,7 @@ In the `commands` dictionary, after the `["judge-calibration"] = …,` entry add
 - [ ] **Step 6: Run the tests to verify they pass, then the whole Agent Host suite**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayEvaluationRunnerTests"`
-Expected: PASS (4 tests).
+Expected: PASS (6 tests).
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests`
 Expected: PASS (no regressions; the DI change is additive).

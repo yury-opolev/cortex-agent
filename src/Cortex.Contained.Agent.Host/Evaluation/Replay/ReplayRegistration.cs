@@ -1,0 +1,86 @@
+using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.Events.Grounding;
+using Cortex.Contained.Agent.Host.History;
+using Cortex.Contained.Agent.Host.Llm;
+using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.Outbound;
+using Cortex.Contained.Agent.Host.Outbound.Governance;
+using Cortex.Contained.Agent.Host.Storage;
+using Cortex.Contained.Agent.Host.Tools;
+using Cortex.Contained.Contracts.Config;
+using Cortex.Contained.Contracts.Llm;
+using Microsoft.Extensions.Options;
+
+namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
+
+/// <summary>DI wiring of the replay evaluation (called from <see cref="EvaluationRegistration.AddEvaluation"/>).</summary>
+internal static class ReplayRegistration
+{
+    public static void AddReplay(IServiceCollection services, StorageEncryptionContext encryption, IConfiguration configuration)
+    {
+        // The list options (Models, PrivateChannels) start empty and fall back to their defaults through
+        // ReplayOptions.Effective*: binding appends to a pre-filled list, so a configured list could never replace the
+        // defaults (or narrow the private channels). A bad configuration is rejected when the options are first read.
+        services.AddOptions<ReplayOptions>()
+            .Bind(configuration.GetSection(ReplayOptions.SectionName))
+            .Validate(o => o.Validate() is null, "Evaluation:Replay is invalid (see ReplayOptions.Validate).");
+        services.AddSingleton(sp => new ReplayRunStore(
+            Path.Combine(encryption.Layout.EvaluationDirectory, "replay"),
+            EvaluationJobService.ProtectionFor(encryption, sp.GetRequiredService<StorageKeyRing>())));
+        services.AddSingleton(sp => new ReplayCorpusReader(sp.GetRequiredService<MessageStore>()));
+        services.AddSingleton(sp => Runner(sp));
+    }
+
+    /// <summary>The prompt environment: today's stores and switches, read when a request is built.</summary>
+    public static ReplayPromptEnvironment Environment(IServiceProvider sp)
+    {
+        var clock = sp.GetRequiredService<OwnerClock>();
+        return new ReplayPromptEnvironment(
+            sp.GetRequiredService<IAgentRuntime>().GetPersonalityAsync,
+            sp.GetService<SelfNotesStore>(),
+            sp.GetService<SkillRegistry>(),
+            sp.GetService<SystemPromptStore>(),
+            sp.GetService<HistoryToolsSwitch>(),
+            sp.GetRequiredService<IOptionsMonitor<ImageAgingConfig>>(),
+            sp.GetRequiredService<IOptionsMonitor<StateSnapshotConfig>>(),
+            sp.GetRequiredService<IEventLog>(),
+            clock.Zone,
+            clock.StampEnabled,
+            NotifyNote: () => sp.GetRequiredService<NotifySettingsProvider>().Current.Enabled
+                && sp.GetRequiredService<IOptionsMonitor<OutboxOptions>>().CurrentValue.Enabled,
+            GroundingNote: () => sp.GetRequiredService<EvidenceCapture>().Enabled,
+            MemoryNote: () => sp.GetRequiredService<MemorySettingsStore>().IsMemoryEnabled);
+    }
+
+    private static ReplayEvaluationRunner Runner(IServiceProvider sp)
+    {
+        var options = sp.GetRequiredService<IOptionsMonitor<ReplayOptions>>();
+        var direct = sp.GetRequiredService<DirectLlmClient>();
+        var models = sp.GetRequiredService<IModelProvider>();
+        var tools = sp.GetRequiredService<ToolRegistry>();
+        var zone = sp.GetRequiredService<OwnerClock>().Zone;
+        return new ReplayEvaluationRunner(
+            () => new ReplayRunnerContext(
+                options.CurrentValue,
+                sp.GetRequiredService<ReplayRunStore>(),
+                sp.GetRequiredService<ReplayCorpusReader>(),
+                new ReplayKnowledgeBuilder(sp.GetService<IMemoryManagementService>(), sp.GetService<SkillRegistry>()),
+                new ReplayRequestBuilder(Environment(sp)),
+                sp.GetRequiredService<ILlmClient>(),
+                models,
+                direct.ProviderFor,
+                model => direct.LimitsFor(model) is { } limits ? new ReplayModelLimits(limits.ContextWindow, limits.MaxOutputTokens) : null,
+                conversationId => tools.GetDefinitionsForConversation(conversationId),
+                WorkingMemory(options.CurrentValue, models, zone),
+                sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>().CurrentValue,
+                sp.GetRequiredService<IOptions<AgentConfig>>().Value.Temperature,
+                zone,
+                sp.GetRequiredService<TimeProvider>()),
+            sp.GetRequiredService<ILogger<ReplayEvaluationRunner>>());
+    }
+
+    /// <summary>The working-memory seam implementation (the one line Task 18 changes).</summary>
+    private static Func<ILlmClient, IReplayWorkingMemory> WorkingMemory(ReplayOptions options, IModelProvider models, TimeZoneInfo zone) =>
+        llm => new PrototypeReplayWorkingMemory(llm, options.WorkingMemoryModel ?? models.MemoryModel, zone);
+}
