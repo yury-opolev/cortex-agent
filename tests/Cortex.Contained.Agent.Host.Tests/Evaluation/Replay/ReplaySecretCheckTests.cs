@@ -2,59 +2,87 @@ using Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
 
+/// <summary>
+/// Parity table of <c>ReplaySecretCheck</c> with the working-memory feature's <c>WorkingMemorySecretCheck</c> (ported
+/// verbatim from its test class). Synthetic tokens are built by concatenation: no contiguous real-format key literal.
+/// </summary>
 public sealed class ReplaySecretCheckTests
 {
-    // Synthetic tokens are built by concatenation so no real-format example key sits in the source.
-    private static readonly string Hex64 = string.Concat(Enumerable.Repeat("0123456789abcdef", 4));
-    private static readonly string Base64Blob = "Qk9HVVNiYXNlNjRCbG9i" + "MTIzNDU2Nzg5MEFCQ0RFRkdISUpLTE1O" + "T1BRUlNUVVZXWFla";
+    private static readonly string[] AllowedTexts =
+    [
+        "Reviewing PR https://github.com/yury-opolev/cortex-agent/pull/12",
+        "Waiting for @alice to reply",
+        "Working on feat/working-memory branch, plan 2026-12-05-working-memory.md",
+        "Parcel tracking 123456789 arriving Tuesday",
+        "Parcel tracking 1234567890123 arriving Tuesday",
+        "email from bob@example.org",
+        "dentist at +33 6 12 34 56 78",
+        "call +33612345678 back",
+        "run id 3f2504e0-4f89-11d3-9a0c-0305e82c3301 failed",
+        "Azure deploy v0.2.367 healthy, commit 9fceb02d0ae598e95dc970b74767f19372d61af7",
+        "image digest sha256:" + new string('a', 64),
+        "Debugging the very-long-feature-branch-name-for-the-working-memory-reflector-tests",
+        "The token expires tomorrow; password reset email is pending",
+        "https://example.org/docs?page=2&sort=asc",
+        "https://github.com/yury-opolev/cortex-agent/commit/9fceb02d0ae598e95dc970b74767f19372d61af7",
+        "https://github.com/yury-opolev/cortex-agent/blob/9fceb02d0ae598e95dc970b74767f19372d61af7/src/Program.cs",
+        "https://github.com/yury-opolev/cortex-agent/compare/" + new string('a', 40) + "..." + new string('b', 40),
+        "resourceGroups/rg2cortexprod/providers/Microsoft",
+        "/subscriptions/3f2504e0-4f89-11d3-9a0c-0305e82c3301/resourceGroups/rg2cortexprod/providers/Microsoft.Web/sites/cortex2prod",
+        "src/Cortex2/WorkingMemory2/Agent2/Context2/Digest2/StateSnapshotBuilder2/Renderer2",
+        "token: expired",
+        "refresh-token: bug in auth flow",
+        "apiKey: rotated yesterday",
+        "password: reset pending",
+        "secret = sharing is caring",
+        "meeting at 12:30 with room 4",
+        "ratio 1234567890:3 done",
+        "user 12345678 asked: how are you",
+    ];
 
-    public static TheoryData<string> Secrets() => new()
-    {
-        "sk-" + new string('A', 12) + new string('b', 12),
-        "sk-ant-" + "api03-" + new string('x', 24),
-        "ghp_" + new string('a', 10) + new string('B', 10),
-        "github_pat_" + new string('1', 12) + "_" + new string('z', 20),
-        "xoxb-" + "1234567890-" + "abcdefghij",
-        "AKIA" + "ABCDEFGHIJKLMNOP",
-        "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcdefghijk123456",
-        "-----BEGIN RSA PRIVATE" + " KEY-----",
-        Hex64,
-        Base64Blob,
-        "api_key=" + "abcd1234",
-        "password: " + "hunter22",
-        "the config has \"token\": \"" + "abc12345\"",
-        "https://" + "user:pw0rd" + "@example.com/repo",
-        "https://example.com/x?token=" + "abcd1234",
-        "https://example.com/x?a=1&sig=" + "abcd1234",
-    };
+    private static readonly string[] SecretTexts =
+    [
+        "key is sk-" + "test" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+        "token gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4",
+        "slack xo" + "xb-" + "123456789012-abcdefghij",
+        "aws AK" + "IA" + "ABCDEFGHIJKLMNOP",
+        "jwt " + "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0In0" + "." + "abcDEF123_-xyz",
+        "-----BEGIN " + "RSA PRIVATE KEY-----",
+        "blob " + string.Concat(Enumerable.Repeat("A1", 30)),
+        "hex " + new string('c', 47) + "9",
+        "password=hunter2x",
+        "api_key: abc123",
+        "the password is hunter22",
+        "https://u:p@host/x",
+        "https://h/x?token=abc123def",
+        "https://h/x?a=1&api_key=abc123def",
+        "https://h/x?signature=abc123def",
+        "aws secret Zk9mQ2xT7vLpB4nC8dRf" + "/" + "H3jW6sYe1uGa5oIt0Kb2",
+        "token: s3cr3t!",
+        "secret=Tr0ub4dor3",
+        "refresh-token: xk39dj2q",
+        "password=\"hunter2x\"",
+        "bot " + "M" + new string('A', 12) + new string('7', 11) + "." + "Xy12Zq" + "." + new string('b', 14) + new string('9', 13),
+        "telegram " + new string('1', 9) + ":" + "AAH" + new string('x', 16) + new string('7', 16),
+        "stripe " + "sk_" + "live_" + "A1b2C3d4E5f6G7h8I9j0K1",
+        "stripe " + "rk_" + "test_" + "A1b2C3d4E5f6G7h8I9j0K1",
+    ];
 
-    public static TheoryData<string> Harmless() => new()
+    public static IEnumerable<object[]> Allowed() => AllowedTexts.Select(t => new object[] { t });
+
+    public static IEnumerable<object[]> Secrets() => SecretTexts.Select(t => new object[] { t });
+
+    [Theory]
+    [MemberData(nameof(Allowed))]
+    public void HasSecret_OrdinaryText_IsAllowed(string text)
     {
-        "see https://example.com/docs/page?id=7#top",
-        "mail anna@example.com about it",
-        "ping @yurio on discord",
-        "call +49 170 1234567 or 4915112345678",
-        "order 12345678901234567890",
-        "request id 3f2504e0-4f89-11d3-9a0c-0305e82c3301",
-        "deployed v0.2.367 build 4821",
-        "commit 9c976910bf71b6b4c0eededecff086e45a23677d is live",
-        "branch feat/replay-eval-working-memory-notes",
-        "file src/Cortex.Contained.Agent.Host/Evaluation/Replay/ReplayWindow.cs changed",
-        "the pin is 4821 on the locker",
-        "the token expired yesterday",
-    };
+        Assert.False(ReplaySecretCheck.HasSecret(text));
+    }
 
     [Theory]
     [MemberData(nameof(Secrets))]
     public void HasSecret_RealSecretShapes_AreBlocked(string text)
     {
-        Assert.True(ReplaySecretCheck.HasSecret("note: " + text + " end"));
-    }
-
-    [Theory]
-    [MemberData(nameof(Harmless))]
-    public void HasSecret_UrlsEmailsHandlesNumbersAndIdentifiers_AreKept(string text)
-    {
-        Assert.False(ReplaySecretCheck.HasSecret(text));
+        Assert.True(ReplaySecretCheck.HasSecret(text));
     }
 }

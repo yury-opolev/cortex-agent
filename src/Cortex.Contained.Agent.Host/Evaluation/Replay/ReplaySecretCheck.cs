@@ -3,60 +3,128 @@ using System.Text.RegularExpressions;
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 /// <summary>
-/// The "narrow" secret rule for working-memory text (owner decision): block only real secret shapes — provider
-/// key/token formats (sk-…, ghp_…, github_pat_…, xox…, AKIA…, glpat-…, JWTs, PEM private keys), long hex (more than a
-/// 40-character commit hash) and base64 blobs, <c>password/token/api_key/secret = value</c> pairs, and credentialed
-/// URLs (<c>user:pass@host</c> or token/key/secret/sig query parameters). Plain URLs, @handles, emails, phone and long
-/// numbers, branch and file names, GUIDs, versions and commit hashes stay. Same semantics as the working-memory
-/// feature's <c>WorkingMemorySecretCheck</c>, which replaces this class once that feature is merged (Task 18). Unlike
-/// <c>VerifyText.HasSecretShape</c> (long-term memory, strict), it does not touch the long-term memory rules.
+/// The secret filter for replayed working-memory text, semantically identical to the working-memory feature's
+/// <c>WorkingMemorySecretCheck</c> (rules copied verbatim, the redactor's provider-token patterns inlined; parity is
+/// pinned by <c>ReplaySecretCheckTests</c>, ported from that class's tests). Deliberately narrower than the long-term
+/// memory guard (<c>VerifyText.HasSecretShape</c>): URLs, @handles, e-mails, phone numbers, long numbers, branch and
+/// file names, GUIDs, version strings and commit hashes are normal content. Only real secret shapes block: known
+/// provider key/token formats, JWTs, <c>password=…</c> / "the password is …" assignments whose value looks like a
+/// secret (6+ characters with a digit or a symbol; plain words do not count), URLs that carry credentials, and long
+/// base64/hex blobs (git object ids of 40 or 64 hex digits excepted). Replaced by <c>WorkingMemorySecretCheck</c>
+/// once that feature is merged (plan Task 18).
 /// </summary>
 internal static partial class ReplaySecretCheck
 {
+    // Symbols that make a value look like a password rather than a word (hyphen, underscore and dot do not count).
+    private const string Symbols = "!@#$%^&*+=~|\\<>?/";
+
+    /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
     public static bool HasSecret(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return ProviderToken().IsMatch(text)
+        return HasProviderTokenShape(text)
             || Jwt().IsMatch(text)
-            || LongHex().IsMatch(text)
-            || LongBase64().IsMatch(text)
-            || KeyValueSecret().IsMatch(text)
-            || CredentialedUrl().IsMatch(text)
-            || SecretQueryParameter().IsMatch(text);
+            || BotAndPaymentTokens().IsMatch(text)
+            || HasSecretAssignment(text)
+            || UrlUserInfo().IsMatch(text)
+            || UrlSecretParameter().IsMatch(text)
+            || HasBlob(text);
     }
 
+    // Inlined from SensitiveDataRedactor.HasProviderTokenShape (the redactor's ApiKeyPrefixPattern and ProviderTokenPattern).
+    private static bool HasProviderTokenShape(string text) =>
+        !string.IsNullOrEmpty(text) && (ApiKeyPrefix().IsMatch(text) || ProviderToken().IsMatch(text));
+
+    // "password=hunter2x", "token: s3cr3t!", "the password is hunter22": a secret keyword, an explicit separator and a
+    // secret-looking value. Plain words ("token: expired", "apiKey: rotated yesterday") are notes, not secrets.
+    private static bool HasSecretAssignment(string text)
+    {
+        foreach (Match match in SecretAssignment().Matches(text))
+        {
+            if (LooksLikeSecretValue(match.Groups["value"].Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool LooksLikeSecretValue(string raw)
+    {
+        var value = raw.Trim('"', '\'', '`', '(', ')', '[', ']').TrimEnd('.', ',', ';', ':');
+        return value.Length >= 6 && value.Any(c => char.IsAsciiDigit(c) || Symbols.Contains(c, StringComparison.Ordinal));
+    }
+
+    // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
+    // other tokens are judged whole, so a slash-bearing base64 secret (an AWS secret key) is still caught.
+    private static bool HasBlob(string text)
+    {
+        foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pathLike = token.Contains("://", StringComparison.Ordinal) || token.Count(c => c == '/') >= 3;
+            if (pathLike ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasBlobRun(string text)
+    {
+        foreach (Match match in Blob().Matches(text))
+        {
+            var value = match.Value.TrimEnd('=');
+            if (!value.Any(char.IsAsciiDigit) || !value.Any(char.IsAsciiLetter))
+            {
+                continue;
+            }
+
+            if (value.Length is 40 or 64 && value.All(char.IsAsciiHexDigit))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    // Common API key prefixes: sk-..., sk-ant-..., key-... (at least 20 chars total)
+    [GeneratedRegex(@"\b(?:sk-[a-zA-Z0-9_\-]{20,}|sk-ant-[a-zA-Z0-9_\-]{20,}|key-[a-zA-Z0-9_\-]{20,})\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex ApiKeyPrefix();
+
+    // Provider token shapes: GitHub, Slack, GitLab, Google, AWS, PEM private-key header.
     [GeneratedRegex(
-        @"(?:\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{30,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|-----BEGIN[A-Z ]*PRIVATE KEY-----)",
+        @"(?:gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{30,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|-----BEGIN[A-Z ]*PRIVATE KEY-----)",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 100)]
     private static partial Regex ProviderToken();
 
-    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    // Discord bot tokens (id.timestamp.hmac), Telegram bot tokens (id:35 chars) and Stripe secret/restricted keys.
+    [GeneratedRegex(@"[MN][A-Za-z\d_\-]{23,27}\.[\w\-]{6}\.[\w\-]{27,38}|\b\d{8,10}:[A-Za-z0-9_\-]{35}\b|\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex BotAndPaymentTokens();
+
+    // Three base64url segments, the first two starting like a JSON object ("eyJ").
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex Jwt();
 
-    // More than a full commit hash (40 hex characters): sha256 digests and long hex keys.
-    [GeneratedRegex(@"(?<![A-Za-z0-9])[0-9a-fA-F]{41,}(?![A-Za-z0-9])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex LongHex();
+    // A keyword (singular or plural), then "=" / ":" or "is" / "was", then one token.
+    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b\s*[=:]?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex SecretAssignment();
 
-    // 40+ base64 characters with upper, lower and a digit: a path or a branch name has separators or no such mix.
-    [GeneratedRegex(
-        @"(?<![A-Za-z0-9+/_.\-])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{40,}={0,3}(?![A-Za-z0-9+/])",
-        RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 100)]
-    private static partial Regex LongBase64();
+    // https://user:pass@host
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://[^\s/@:?#]+:[^\s/@?#]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex UrlUserInfo();
 
-    [GeneratedRegex(
-        @"\b(?:password|passwd|passphrase|token|api[_\-]?key|apikey|secret|client[_\-]?secret|access[_\-]?key|credential)s?[""']?\s*[=:]\s*[""']?[^\s""',;]{4,}",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: 100)]
-    private static partial Regex KeyValueSecret();
+    // …?token=abc, …&api_key=abc, …&signature=abc
+    [GeneratedRegex(@"[?&](?:access[_\-]?token|auth[_\-]?token|token|api[_\-]?key|apikey|key|secret|client[_\-]?secret|password|passwd|pwd|signature|sig|x-amz-signature)=[^&\s]{3,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex UrlSecretParameter();
 
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://[^\s/@:]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
-    private static partial Regex CredentialedUrl();
-
-    [GeneratedRegex(
-        @"://\S*[?&;](?:token|access_token|auth|key|api_key|apikey|secret|sig|signature|password|pwd)=[^&\s#]{3,}",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: 100)]
-    private static partial Regex SecretQueryParameter();
+    // Long base64/hex runs (40+).
+    [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,3}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex Blob();
 }
