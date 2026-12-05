@@ -64,6 +64,22 @@ public sealed class MemorySourceBackfillServiceTests : IDisposable
         throw new TimeoutException($"State {state} not reached.");
     }
 
+    // The final state is published just before the final log line is written.
+    private async Task WaitForLogAsync(string fragment)
+    {
+        for (var i = 0; i < 1000; i++)
+        {
+            if (this.log.Messages.Any(m => m.Contains(fragment, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        throw new TimeoutException($"Log containing '{fragment}' not written.");
+    }
+
     [Fact]
     public void GetStatus_NeverStarted_IsIdle()
     {
@@ -165,7 +181,7 @@ public sealed class MemorySourceBackfillServiceTests : IDisposable
 
         var status = await this.WaitForAsync(MemorySourceBackfillState.Failed);
         Assert.Equal(nameof(InvalidOperationException), status.Error);
-        Assert.NotEmpty(this.log.Messages);
+        await this.WaitForLogAsync("Memory source backfill failed");
         Assert.All(this.log.Messages, m => Assert.DoesNotContain("Invented", m, StringComparison.Ordinal));
     }
 
@@ -177,6 +193,7 @@ public sealed class MemorySourceBackfillServiceTests : IDisposable
 
         this.sut.Start();
         await this.WaitForAsync(MemorySourceBackfillState.Completed);
+        await this.WaitForLogAsync("scanned 1 memories");
 
         Assert.Contains(this.log.Messages, m => m.Contains("scanned 1 memories", StringComparison.Ordinal) && m.Contains("inferred 1", StringComparison.Ordinal));
         Assert.All(this.log.Messages, m => Assert.DoesNotContain("Invented", m, StringComparison.Ordinal));
