@@ -1947,8 +1947,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
     /// <summary>
     /// Part B: when <see cref="WorkingMemory.WorkingMemoryOptions.CompactWindow"/> is on and the conversation's history is
-    /// over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (the last
-    /// <c>PreserveRecentTurns</c> user turns stay verbatim; one step well below the budget keeps the history prefix cached).
+    /// over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (one step: the newest whole turns up to about half of the budget stay verbatim, at least the newest turn; nothing runs unless
+    /// the evictable part is at least half the budget, so the cached history prefix stays stable between cuts).
     /// With Part A on it first waits for a pending working-memory update, so nothing evicted exists only in a
     /// not-yet-updated working memory. Returns null when nothing ran; an arriving message cancels it.
     /// </summary>
@@ -1981,7 +1981,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 return null;
             }
 
-            var outcome = await this.compaction.CompactForMaintenanceAsync(session, RecentWindowPolicy.MinSegmentMessages, cts.Token).ConfigureAwait(false);
+            var outcome = await this.compaction.CompactForRecentWindowAsync(session, options.RecentWindowTokens, cts.Token).ConfigureAwait(false);
             this.LogRecentWindowCompacted(session.ConversationId, outcome, session.MessageCount);
             return outcome;
         }

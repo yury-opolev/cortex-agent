@@ -153,6 +153,33 @@ internal sealed partial class CompactionOrchestrator
         return this.CompactCoreAsync(session, emergency: false, Math.Max(MinSegmentMessages, minSegmentMessages), cancellationToken);
     }
 
+    /// <summary>
+    /// Part B compaction (spec "smaller verbatim window"): evicts into the digest so that the verbatim window ends up at about
+    /// half of <paramref name="recentWindowTokens"/> — the newest whole turns up to that budget, always at least the newest
+    /// turn — in one step well below the soft budget, so the cached history prefix stays stable until the budget is reached
+    /// again. Hysteresis: nothing is merged (and the extraction buffer is not flushed) unless the evictable part is at least
+    /// half of <paramref name="recentWindowTokens"/> and at least the maintenance minimum of messages.
+    /// </summary>
+    public Task<MaintenanceCompactionOutcome> CompactForRecentWindowAsync(AgentSession session, int recentWindowTokens, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var keepBudget = recentWindowTokens / 2;
+        var conversation = session.GetHistory().SkipWhile(m => m.Role == "system").ToList();
+        var config = this.compactionOptions?.CurrentValue ?? new ConversationCompactionConfig();
+        var (segment, _) = EvictionSplitter.Split(conversation, config.PreserveRecentTurns, keepBudget);
+        if (segment.Count < MinSegmentMessages || TokenEstimator.EstimateTokens(segment) < keepBudget)
+        {
+            return Task.FromResult(MaintenanceCompactionOutcome.TooShort);
+        }
+
+        if (this.memoryExtraction is not null)
+        {
+            this.FlushExtractionBuffer(session, session.ConversationId);
+        }
+
+        return this.CompactCoreAsync(session, emergency: false, MinSegmentMessages, cancellationToken, keepBudget);
+    }
+
     /// <summary>How many messages a compaction would evict now (beyond the recent window).</summary>
     public int CountEvictable(AgentSession session)
     {
@@ -204,7 +231,7 @@ internal sealed partial class CompactionOrchestrator
         this.LogEmergencyCompactionCompleted(session.ConversationId, session.MessageCount);
     }
 
-    private async Task<MaintenanceCompactionOutcome> CompactCoreAsync(AgentSession session, bool emergency, int minSegmentMessages, CancellationToken cancellationToken)
+    private async Task<MaintenanceCompactionOutcome> CompactCoreAsync(AgentSession session, bool emergency, int minSegmentMessages, CancellationToken cancellationToken, int? windowBudgetTokens = null)
     {
         var (history, epoch) = session.GetHistoryWithEpoch();
         if (!emergency && history.Count < 6)
@@ -220,7 +247,7 @@ internal sealed partial class CompactionOrchestrator
         var (segment, window) = EvictionSplitter.Split(
             conversation,
             config.PreserveRecentTurns,
-            (int)(contextWindow * config.PreserveBudgetRatio));
+            windowBudgetTokens ?? (int)(contextWindow * config.PreserveBudgetRatio));
         if (segment.Count < minSegmentMessages)
         {
             return MaintenanceCompactionOutcome.TooShort;

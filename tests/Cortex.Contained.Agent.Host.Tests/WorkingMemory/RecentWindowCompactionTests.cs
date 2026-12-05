@@ -52,8 +52,61 @@ public sealed class RecentWindowCompactionTests
         var outcome = await runtime.CompactRecentWindowAsync(session, CancellationToken.None);
 
         Assert.Equal(MaintenanceCompactionOutcome.Merged, outcome);
-        Assert.Equal(4, session.GetHistory().Count(m => m.Role == "user"));
+        var kept = session.GetHistory().Count(m => m.Role == "user");
+        Assert.InRange(kept, 1, 4);
+        Assert.True(TokenEstimator.EstimateTokens(session.GetHistory()) <= this.options.RecentWindowTokens, "the cut must land at or below the soft budget");
         Assert.NotNull(await this.digests.GetDigestAsync("webchat-default", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task FourLargeRecentTurns_CompactOnceWellBelowTheBudget_AndTheNextTurnDoesNotMergeAgain()
+    {
+        var runtime = this.Runtime();
+        var session = runtime.GetOrCreateSessionForTest("webchat-default");
+        FillLarge(session, pairs: 4);
+
+        var first = await runtime.CompactRecentWindowAsync(session, CancellationToken.None);
+
+        Assert.Equal(MaintenanceCompactionOutcome.Merged, first);
+        Assert.Equal(1, session.GetHistory().Count(m => m.Role == "user"));
+        await this.llm.Received(1).CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>());
+
+        FillLarge(session, pairs: 1);
+        var second = await runtime.CompactRecentWindowAsync(session, CancellationToken.None);
+
+        Assert.NotEqual(MaintenanceCompactionOutcome.Merged, second);
+        await this.llm.Received(1).CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SmallEvictablePart_BelowHalfTheBudget_DoesNotTriggerAMerge()
+    {
+        var runtime = this.Runtime();
+        var session = runtime.GetOrCreateSessionForTest("webchat-default");
+        // Four turns of ~330 tokens: 1,300 in total (under the 2,000 budget) plus a big newest turn pushes it over.
+        for (var i = 0; i < 2; i++)
+        {
+            session.AddMessage(new LlmMessage { Role = "user", Content = "q" + i + new string('q', 600), Timestamp = DateTimeOffset.UtcNow });
+            session.AddMessage(new LlmMessage { Role = "assistant", Content = "a" + i + new string('a', 600), Timestamp = DateTimeOffset.UtcNow });
+        }
+
+        session.AddMessage(new LlmMessage { Role = "user", Content = "big " + new string('b', 6_000), Timestamp = DateTimeOffset.UtcNow });
+        session.AddMessage(new LlmMessage { Role = "assistant", Content = "ok", Timestamp = DateTimeOffset.UtcNow });
+
+        var outcome = await runtime.CompactRecentWindowAsync(session, CancellationToken.None);
+
+        Assert.NotEqual(MaintenanceCompactionOutcome.Merged, outcome);
+        await this.llm.DidNotReceiveWithAnyArgs().CompleteAsync(default!, default);
+    }
+
+    private static void FillLarge(AgentSession session, int pairs)
+    {
+        for (var i = 0; i < pairs; i++)
+        {
+            var at = DateTimeOffset.UtcNow;
+            session.AddMessage(new LlmMessage { Role = "user", Content = "question " + i + " " + new string('q', 3_000), Timestamp = at });
+            session.AddMessage(new LlmMessage { Role = "assistant", Content = "answer " + i + " " + new string('a', 3_000), Timestamp = at });
+        }
     }
 
     [Fact]

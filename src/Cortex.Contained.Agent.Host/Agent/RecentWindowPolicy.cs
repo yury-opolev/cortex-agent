@@ -3,9 +3,6 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// <summary>Part B (spec "smaller verbatim window"): is a conversation over the soft budget?</summary>
 internal static class RecentWindowPolicy
 {
-    /// <summary>Smallest evicted segment worth a merge (the maintenance minimum).</summary>
-    internal const int MinSegmentMessages = 4;
-
     /// <summary>How long the lane waits for a pending working-memory update before compacting (else: next turn).</summary>
     internal static readonly TimeSpan WorkingMemoryLagWait = TimeSpan.FromSeconds(30);
 
