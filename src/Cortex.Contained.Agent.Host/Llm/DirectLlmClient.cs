@@ -305,6 +305,22 @@ public sealed partial class DirectLlmClient : ILlmClient, IDisposable
 
     private Task<LlmCompletionResult> CompleteOnceAsync(
         ProviderState provider, LlmCompletionRequest request, CancellationToken cancellationToken)
+        => CompleteClampedAsync(provider, ClampMaxTokens(provider, request), cancellationToken);
+
+    /// <summary>
+    /// For a request that opted in (<see cref="LlmCompletionRequest.ClampMaxTokensToModel"/>): lowers
+    /// <c>MaxTokens</c> to the model's known output limit (the pushed model metadata of the attempt's provider and model,
+    /// so a failover attempt gets its own limit). Unknown models and lower requests are unchanged.
+    /// </summary>
+    internal static LlmCompletionRequest ClampMaxTokens(ProviderState provider, LlmCompletionRequest request)
+        => request.ClampMaxTokensToModel
+            && provider.FindModelMetadata(request.Model) is { MaxOutputTokens: > 0 } metadata
+            && request.MaxTokens > metadata.MaxOutputTokens
+                ? request with { MaxTokens = metadata.MaxOutputTokens }
+                : request;
+
+    private Task<LlmCompletionResult> CompleteClampedAsync(
+        ProviderState provider, LlmCompletionRequest request, CancellationToken cancellationToken)
         => provider.Credential.Api switch
         {
             "github-copilot-api" =>

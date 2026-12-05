@@ -70,6 +70,7 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
             ],
             Temperature = 0.0,
             MaxTokens = MaxOutputTokens,
+            ClampMaxTokensToModel = true,
             RequestId = $"working-memory-{Guid.NewGuid():N}",
             ConversationId = "working-memory",
         };

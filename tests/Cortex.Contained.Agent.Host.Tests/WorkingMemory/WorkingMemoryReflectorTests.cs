@@ -174,7 +174,9 @@ public sealed class WorkingMemoryReflectorTests
 
         await this.Reflector().ApplyAsync([], [Owner(5, "hi")], Now, CancellationToken.None);
 
-        Assert.True(Assert.Single(this.requests).MaxTokens * 3 >= new WorkingMemoryOptions().RunawayChars);
+        var request = Assert.Single(this.requests);
+        Assert.True(request.MaxTokens * 3 >= new WorkingMemoryOptions().RunawayChars);
+        Assert.True(request.ClampMaxTokensToModel);
     }
 
     [Fact]

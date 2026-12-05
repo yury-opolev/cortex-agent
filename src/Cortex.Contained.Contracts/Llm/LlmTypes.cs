@@ -71,6 +71,12 @@ public sealed record LlmCompletionRequest
     /// provider default (5 minutes). Providers without explicit breakpoints ignore it.
     /// </summary>
     public string? PromptCacheTtl { get; init; }
+
+    /// <summary>
+    /// When true, <see cref="MaxTokens"/> is lowered to the target model's known output limit before the call (a request
+    /// that asks for more than the model allows would be rejected). Unknown limits leave it unchanged.
+    /// </summary>
+    public bool ClampMaxTokensToModel { get; init; }
 }
 
 /// <summary>
