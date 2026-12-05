@@ -55,6 +55,24 @@ public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
     }
 
     [Fact]
+    public void Build_ProactiveAfterAnOwnerTurn_IsItsOwnExchangeAndDoesNotMoveTheTurnsCompletion()
+    {
+        var exchanges = ReplayExchangeBuilder.Build(
+            [
+                Owner(1, "discord-dm", T0, "hi"),
+                Emma(2, "discord-dm", T0.AddSeconds(3), "hello"),
+                Emma(3, "discord-dm", T0.AddHours(3), "reminder", category: MessageCategory.Proactive),
+            ],
+            Private);
+
+        Assert.Equal(2, exchanges.Count);
+        Assert.Equal(T0.AddSeconds(3), exchanges[0].CompletedAt);
+        Assert.Equal(["msg:1", "msg:2"], exchanges[0].Refs);
+        Assert.Null(exchanges[1].Owner);
+        Assert.Equal(T0.AddHours(3), exchanges[1].CompletedAt);
+    }
+
+    [Fact]
     public async Task StateAtAsync_TurnCompletedLessThanTheLagBefore_IsNotYetVisible()
     {
         var exchanges = ReplayExchangeBuilder.Build([Owner(1, "discord-dm", T0.AddSeconds(-3), "a"), Emma(2, "discord-dm", T0, "b")], Private);

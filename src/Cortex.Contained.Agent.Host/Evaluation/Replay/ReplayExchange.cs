@@ -1,3 +1,5 @@
+using Cortex.Contained.Contracts.Hub;
+
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 /// <summary>One completed turn in a private channel: the owner's message (null for a proactive delivery) and Emma's replies.</summary>
@@ -26,6 +28,13 @@ public static class ReplayExchangeBuilder
                 {
                     Flush();
                     owner = message;
+                }
+                else if (message.Category == MessageCategory.Proactive)
+                {
+                    // A proactive delivery is not part of the preceding turn: its own owner-less exchange.
+                    Flush();
+                    replies.Add(message);
+                    Flush();
                 }
                 else
                 {
