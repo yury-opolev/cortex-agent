@@ -31,8 +31,20 @@ public sealed class ReplayOptions
     /// <summary>Configuration section.</summary>
     public const string SectionName = "Evaluation:Replay";
 
-    /// <summary>Candidate models, each with its default thinking.</summary>
-    public List<string> Models { get; set; } = ["claude-opus-5.5", "claude-sonnet-5.5"];
+    private static readonly string[] DefaultModels = ["claude-opus-5.5", "claude-sonnet-5.5"];
+    private static readonly string[] DefaultPrivateChannels = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
+
+    /// <summary>
+    /// Candidate models, each with its default thinking. Empty = <see cref="DefaultModels"/>; a configured list
+    /// replaces the defaults (configuration binding appends to a pre-filled list, so the lists start empty).
+    /// </summary>
+    public List<string> Models { get; set; } = [];
+
+    /// <summary>The models the run uses: the configured ones, else the defaults.</summary>
+    public IReadOnlyList<string> EffectiveModels => this.Models.Count > 0 ? this.Models : DefaultModels;
+
+    /// <summary>The channels that feed working memory: the configured ones, else the defaults.</summary>
+    public IReadOnlyList<string> EffectivePrivateChannels => this.PrivateChannels.Count > 0 ? this.PrivateChannels : DefaultPrivateChannels;
 
     /// <summary>Pairwise judge and hygiene check.</summary>
     public string JudgeModel { get; set; } = "claude-opus-5.5";
@@ -95,8 +107,8 @@ public sealed class ReplayOptions
     /// <summary>Attempts per generation or judgement (failures back off exponentially).</summary>
     public int MaxAttempts { get; set; } = 3;
 
-    /// <summary>Channels whose turns feed working memory (never <c>discord-guild</c>).</summary>
-    public List<string> PrivateChannels { get; set; } = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
+    /// <summary>Channels whose turns feed working memory (never <c>discord-guild</c>); empty = the defaults, a configured list replaces them.</summary>
+    public List<string> PrivateChannels { get; set; } = [];
 
     public Dictionary<string, ModelPrice> Prices { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -110,9 +122,21 @@ public sealed class ReplayOptions
     /// <summary>Null when usable, else what to fix.</summary>
     public string? Validate()
     {
-        if (this.Models.Count == 0 || this.Models.Any(string.IsNullOrWhiteSpace))
+        var models = this.EffectiveModels;
+        if (models.Any(string.IsNullOrWhiteSpace))
         {
-            return "Evaluation:Replay:Models must list at least one model.";
+            return "Evaluation:Replay:Models must not contain blank entries.";
+        }
+
+        if (models.Distinct(StringComparer.OrdinalIgnoreCase).Count() != models.Count)
+        {
+            return "Evaluation:Replay:Models must not list a model twice.";
+        }
+
+        var channels = this.EffectivePrivateChannels;
+        if (channels.Any(string.IsNullOrWhiteSpace) || channels.Distinct(StringComparer.Ordinal).Count() != channels.Count)
+        {
+            return "Evaluation:Replay:PrivateChannels must not contain blank or duplicate entries.";
         }
 
         if (this.TrimRatio is <= 0 or >= 1)

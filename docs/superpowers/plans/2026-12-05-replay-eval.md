@@ -279,8 +279,20 @@ public sealed class ReplayOptions
     /// <summary>Configuration section.</summary>
     public const string SectionName = "Evaluation:Replay";
 
-    /// <summary>Candidate models, each with its default thinking.</summary>
-    public List<string> Models { get; set; } = ["claude-opus-5.5", "claude-sonnet-5.5"];
+    private static readonly string[] DefaultModels = ["claude-opus-5.5", "claude-sonnet-5.5"];
+    private static readonly string[] DefaultPrivateChannels = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
+
+    /// <summary>
+    /// Candidate models, each with its default thinking. Empty = <see cref="DefaultModels"/>; a configured list
+    /// replaces the defaults (configuration binding appends to a pre-filled list, so the lists start empty).
+    /// </summary>
+    public List<string> Models { get; set; } = [];
+
+    /// <summary>The models the run uses: the configured ones, else the defaults.</summary>
+    public IReadOnlyList<string> EffectiveModels => this.Models.Count > 0 ? this.Models : DefaultModels;
+
+    /// <summary>The channels that feed working memory: the configured ones, else the defaults.</summary>
+    public IReadOnlyList<string> EffectivePrivateChannels => this.PrivateChannels.Count > 0 ? this.PrivateChannels : DefaultPrivateChannels;
 
     /// <summary>Pairwise judge and hygiene check.</summary>
     public string JudgeModel { get; set; } = "claude-opus-5.5";
@@ -343,8 +355,8 @@ public sealed class ReplayOptions
     /// <summary>Attempts per generation or judgement (failures back off exponentially).</summary>
     public int MaxAttempts { get; set; } = 3;
 
-    /// <summary>Channels whose turns feed working memory (never <c>discord-guild</c>).</summary>
-    public List<string> PrivateChannels { get; set; } = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
+    /// <summary>Channels whose turns feed working memory (never <c>discord-guild</c>); empty = the defaults, a configured list replaces them.</summary>
+    public List<string> PrivateChannels { get; set; } = [];
 
     public Dictionary<string, ModelPrice> Prices { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -358,9 +370,21 @@ public sealed class ReplayOptions
     /// <summary>Null when usable, else what to fix.</summary>
     public string? Validate()
     {
-        if (this.Models.Count == 0 || this.Models.Any(string.IsNullOrWhiteSpace))
+        var models = this.EffectiveModels;
+        if (models.Any(string.IsNullOrWhiteSpace))
         {
-            return "Evaluation:Replay:Models must list at least one model.";
+            return "Evaluation:Replay:Models must not contain blank entries.";
+        }
+
+        if (models.Distinct(StringComparer.OrdinalIgnoreCase).Count() != models.Count)
+        {
+            return "Evaluation:Replay:Models must not list a model twice.";
+        }
+
+        var channels = this.EffectivePrivateChannels;
+        if (channels.Any(string.IsNullOrWhiteSpace) || channels.Distinct(StringComparer.Ordinal).Count() != channels.Count)
+        {
+            return "Evaluation:Replay:PrivateChannels must not contain blank or duplicate entries.";
         }
 
         if (this.TrimRatio is <= 0 or >= 1)
@@ -463,7 +487,7 @@ public static class ReplayMatrix
     {
         ArgumentNullException.ThrowIfNull(options);
         var settings = Settings(options);
-        return [.. options.Models.SelectMany(model => settings.Select(setting => new ReplayConfiguration(model, setting)))];
+        return [.. options.EffectiveModels.SelectMany(model => settings.Select(setting => new ReplayConfiguration(model, setting)))];
     }
 
     public static IReadOnlyList<ReplayComparison> Comparisons(ReplayOptions options)
@@ -471,7 +495,7 @@ public static class ReplayMatrix
         ArgumentNullException.ThrowIfNull(options);
         return
         [
-            .. options.Models.SelectMany(model => new[]
+            .. options.EffectiveModels.SelectMany(model => new[]
             {
                 new ReplayComparison(model, S1, S0),
                 new ReplayComparison(model, S2, S0),
@@ -491,6 +515,8 @@ public static class ReplayMatrix
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayMatrixTests"`
 Expected: PASS (6 tests).
+
+Also add `ReplayOptionsTests.cs` (binds `ReplayOptions` from an in-memory `IConfiguration` through `services.Configure<ReplayOptions>`): a configured `Models`/`PrivateChannels` list replaces the defaults instead of appending (the lists start empty; `EffectiveModels`/`EffectivePrivateChannels` fall back to the defaults), nothing configured gives the 8 default configurations, and `Validate()` rejects duplicate (case-insensitive) models and duplicate or blank private channels.
 
 - [ ] **Step 6: Commit**
 
@@ -2077,7 +2103,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
 
 public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
 {
-    private static readonly IReadOnlyList<string> Private = new ReplayOptions().PrivateChannels;
+    private static readonly IReadOnlyList<string> Private = new ReplayOptions().EffectivePrivateChannels;
     private static readonly ReplayWorkingMemoryProfile Profile = new(7, false, 12, 20_000);
     private readonly string dir = Path.Combine(Path.GetTempPath(), "replay-wm-" + Guid.NewGuid().ToString("N"));
     private readonly IReplayWorkingMemory memory = Substitute.For<IReplayWorkingMemory>();
@@ -5108,8 +5134,8 @@ internal sealed class ReplayReconstructor
         var options = this.context.Options;
         var conversation = await this.context.Corpus.ReadAsync(session.ConversationId, session.From - TimeSpan.FromDays(options.HistoryLookbackDays), session.To.AddSeconds(1), cancellationToken).ConfigureAwait(false);
         var exchanges = ReplayExchangeBuilder.Build(
-            await this.context.Corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), options.PrivateChannels, cancellationToken).ConfigureAwait(false),
-            options.PrivateChannels);
+            await this.context.Corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours),             session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false),
+                        options.EffectivePrivateChannels);
         foreach (var stateSetting in ReplayMatrix.Settings(options).GroupBy(s => s.StateKey, StringComparer.Ordinal).Select(g => g.First()))
         {
             var policy = ReplayWindowPolicies.For(stateSetting, LiveWindow(this.context), this.context.Compaction, options.TrimRatio);
@@ -5427,7 +5453,12 @@ internal static class ReplayRegistration
 {
     public static void AddReplay(IServiceCollection services, StorageEncryptionContext encryption, IConfiguration configuration)
     {
-        services.Configure<ReplayOptions>(configuration.GetSection(ReplayOptions.SectionName));
+        // The list options (Models, PrivateChannels) start empty and fall back to their defaults through
+        // ReplayOptions.Effective*: binding appends to a pre-filled list, so a configured list could never replace the
+        // defaults (or narrow the private channels). A bad configuration is rejected when the options are first read.
+        services.AddOptions<ReplayOptions>()
+            .Bind(configuration.GetSection(ReplayOptions.SectionName))
+            .Validate(o => o.Validate() is null, "Evaluation:Replay is invalid (see ReplayOptions.Validate).");
         services.AddSingleton(sp => new ReplayRunStore(
             Path.Combine(encryption.Layout.EvaluationDirectory, "replay"),
             EvaluationJobService.ProtectionFor(encryption, sp.GetRequiredService<StorageKeyRing>())));
@@ -5990,7 +6021,7 @@ public sealed partial class ReplayEvaluationApi
             Generated = state.Generated,
             HygieneChecked = state.HygieneChecked,
             Judged = state.Judged,
-            Models = options.Models,
+            Models = [.. options.EffectiveModels],
             JudgeModel = options.JudgeModel,
             Configurations = [.. ReplayMatrix.Configurations(options).Select(c => c.Id)],
             Comparisons = [.. ReplayMatrix.Comparisons(options).Select(c => c.Id)],
@@ -6187,8 +6218,8 @@ public sealed partial class ReplayEvaluationApi
             var sessionPoints = ReplayPointBuilder.Build(session, conversation, pause, this.zone);
             points.AddRange(sessionPoints);
             baseline.AddRange(sessionPoints.Select(p => Math.Min(cap, TokenEstimator.EstimateTokens(conversation.Where(m => m.Timestamp < p.At).Select(m => m.ToLlm()).ToList()))));
-            var privateMessages = await this.corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), options.PrivateChannels, cancellationToken).ConfigureAwait(false);
-            updates += ReplayExchangeBuilder.Build(privateMessages, options.PrivateChannels).Count;
+            var privateMessages = await this.corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours),             session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false);
+                        updates += ReplayExchangeBuilder.Build(privateMessages, options.EffectivePrivateChannels).Count;
         }
 
         var numbered = ReplayPointBuilder.Number(points, options.MaxPoints);

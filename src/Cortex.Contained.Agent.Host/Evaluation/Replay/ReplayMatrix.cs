@@ -75,7 +75,7 @@ public static class ReplayMatrix
     {
         ArgumentNullException.ThrowIfNull(options);
         var settings = Settings(options);
-        return [.. options.Models.SelectMany(model => settings.Select(setting => new ReplayConfiguration(model, setting)))];
+        return [.. options.EffectiveModels.SelectMany(model => settings.Select(setting => new ReplayConfiguration(model, setting)))];
     }
 
     public static IReadOnlyList<ReplayComparison> Comparisons(ReplayOptions options)
@@ -83,7 +83,7 @@ public static class ReplayMatrix
         ArgumentNullException.ThrowIfNull(options);
         return
         [
-            .. options.Models.SelectMany(model => new[]
+            .. options.EffectiveModels.SelectMany(model => new[]
             {
                 new ReplayComparison(model, S1, S0),
                 new ReplayComparison(model, S2, S0),
