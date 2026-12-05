@@ -1679,7 +1679,7 @@ public static class ReplayPointBuilder
 - [ ] **Step 7: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayCorpusTests"`
-Expected: PASS (7 tests).
+Expected: PASS (8 tests).
 
 - [ ] **Step 8: Commit**
 
