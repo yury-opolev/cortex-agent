@@ -6279,6 +6279,9 @@ public sealed record ReplayEvaluationDto
 
     public int Judged { get; init; }
 
+    /// <summary>Memories changed after a session started that were only counted in the topic index (never shown to the models).</summary>
+    public int KnowledgeLaterTouched { get; init; }
+
     public IReadOnlyList<string> Models { get; init; } = [];
 
     public string? JudgeModel { get; init; }
@@ -6441,7 +6444,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
             NullLogger<ReplayEvaluationApi>.Instance);
     }
 
-    private async Task<ReplayEvaluationDto> ConfirmAsync(ReplayEvaluationApi api)
+    private static async Task<ReplayEvaluationDto> ConfirmAsync(ReplayEvaluationApi api)
     {
         var found = await api.FindAsync(new ReplayFindRequestDto { Queries = [new ReplaySessionQueryDto("ai-topics", Dm, T0.AddHours(-1), T0.AddHours(1), null)] }, CancellationToken.None);
         var result = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Confirm, SessionIds = [found.Candidates.Single().Id], BudgetUsd = 40 }, CancellationToken.None);
@@ -6464,12 +6467,12 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     [Fact]
     public async Task FindThenConfirm_BuildsPointsAndAnEstimate_WithoutText()
     {
-        var run = await this.ConfirmAsync(this.Api());
+        var run = await ConfirmAsync(this.Api());
 
         Assert.Equal((ReplayRunStatuses.Confirmed, 2, 40d), (run.Status, run.Points, run.BudgetUsd));
         Assert.Equal(8, run.Estimate!.Generations);
         Assert.True(run.Estimate.Usd > 0);
-        Assert.Equal(new[] { "p0000", "p0001" }, run.PointIds);
+        Assert.Equal(["p0000", "p0001"], run.PointIds);
         var json = JsonSerializer.Serialize(run);
         Assert.DoesNotContain("hello", json, StringComparison.Ordinal);
         Assert.DoesNotContain("zq", json, StringComparison.Ordinal);
@@ -6481,7 +6484,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         var api = this.Api();
         Assert.False((await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None)).Ok);
 
-        await this.ConfirmAsync(api);
+        await ConfirmAsync(api);
         var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None);
         await this.jobs.WhenIdleAsync();
 
@@ -6493,7 +6496,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     public async Task CalibrationPair_IsBlindUntilSubmitted_ThenShowsTheJudge()
     {
         var api = this.Api();
-        await this.ConfirmAsync(api);
+        await ConfirmAsync(api);
         this.Judged();
 
         var pair = api.Pair(new ReplayPairRequestDto { Index = 0 });
@@ -6516,10 +6519,22 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     public async Task Choose_UnknownChoice_IsRejected()
     {
         var api = this.Api();
-        await this.ConfirmAsync(api);
+        await ConfirmAsync(api);
         this.Judged();
 
         Assert.Throws<ArgumentOutOfRangeException>(() => api.Choose(new ReplayChoiceDto(0, "C")));
+    }
+
+    [Fact]
+    public async Task Status_CarriesTheMemoriesOnlyCountedAndNothingElseFromTheData()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        var state = this.store.ReadState()!;
+        state.KnowledgeLaterTouched = 3;
+        this.store.WriteState(state);
+
+        Assert.Equal(3, api.Status().KnowledgeLaterTouched);
     }
 }
 ```
@@ -6649,6 +6664,7 @@ public sealed partial class ReplayEvaluationApi
             Generated = state.Generated,
             HygieneChecked = state.HygieneChecked,
             Judged = state.Judged,
+            KnowledgeLaterTouched = state.KnowledgeLaterTouched,
             Models = [.. options.EffectiveModels],
             JudgeModel = options.JudgeModel,
             Configurations = [.. ReplayMatrix.Configurations(options).Select(c => c.Id)],
@@ -6846,8 +6862,8 @@ public sealed partial class ReplayEvaluationApi
             var sessionPoints = ReplayPointBuilder.Build(session, conversation, pause, this.zone);
             points.AddRange(sessionPoints);
             baseline.AddRange(sessionPoints.Select(p => Math.Min(cap, TokenEstimator.EstimateTokens(conversation.Where(m => m.Timestamp < p.At).Select(m => m.ToLlm()).ToList()))));
-            var privateMessages = await this.corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours),             session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false);
-                        updates += ReplayExchangeBuilder.Build(privateMessages, options.EffectivePrivateChannels).Count;
+            var privateMessages = await this.corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false);
+            updates += ReplayExchangeBuilder.Build(privateMessages, options.EffectivePrivateChannels).Count;
         }
 
         var numbered = ReplayPointBuilder.Number(points, options.MaxPoints);
@@ -7050,7 +7066,7 @@ In `AgentHub.cs`: add the field `private readonly Cortex.Contained.Agent.Host.Ev
 - [ ] **Step 8: Run the tests to verify they pass, then the Contracts and Agent Host suites**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayEvaluationApiTests|FullyQualifiedName~Evaluation.Replay.AgentHubReplayEvaluationTests"`
-Expected: PASS (6 tests).
+Expected: PASS (7 tests).
 
 Run: `dotnet build cortex-contained.sln` then `dotnet test tests\Cortex.Contained.Contracts.Tests`
 Expected: Build succeeded (the Bridge compiles: it only calls hub methods by name); tests PASS.

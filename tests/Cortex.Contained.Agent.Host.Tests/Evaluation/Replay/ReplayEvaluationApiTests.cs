@@ -1,0 +1,159 @@
+using System.Text.Json;
+using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Evaluation;
+using Cortex.Contained.Agent.Host.Evaluation.Replay;
+using Cortex.Contained.Contracts.Hub;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using static Cortex.Contained.Agent.Host.Tests.Evaluation.Replay.ReplayFixtures;
+
+namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
+
+public sealed class ReplayEvaluationApiTests : IDisposable
+{
+    private const string Dm = "discord-dm";
+    private const string Comparison = "S1-vs-S0@claude-opus-5.5";
+    private readonly string dir = Path.Combine(Path.GetTempPath(), "replay-api-" + Guid.NewGuid().ToString("N"));
+    private readonly ReplayRunStore store;
+    private readonly EvaluationJobService jobs;
+    private readonly ReplayMessage[] messages = [Owner(1, Dm, T0, "hi"), Emma(2, Dm, T0.AddSeconds(5), "hello"), Owner(3, Dm, T0.AddMinutes(10), "zq question"), Emma(4, Dm, T0.AddMinutes(10).AddSeconds(5), "zq answer")];
+    private int jobRuns;
+
+    public ReplayEvaluationApiTests()
+    {
+        this.store = new ReplayRunStore(this.dir, () => EvalProtection.Plaintext);
+        this.jobs = new EvaluationJobService(
+            new Dictionary<string, EvaluationCommand>(StringComparer.Ordinal)
+            {
+                [ReplayEvaluationApi.Tool] = (_, _) =>
+                {
+                    Interlocked.Increment(ref this.jobRuns);
+                    return Task.FromResult(0);
+                },
+            },
+            () => EvalProtection.Plaintext,
+            TimeProvider.System,
+            NullLogger<EvaluationJobService>.Instance);
+    }
+
+    public void Dispose()
+    {
+        this.jobs.Dispose();
+        if (Directory.Exists(this.dir))
+        {
+            Directory.Delete(this.dir, recursive: true);
+        }
+    }
+
+    private ReplayEvaluationApi Api()
+    {
+        var models = Substitute.For<IModelProvider>();
+        models.DefaultModel.Returns("claude-opus-5.5");
+        models.MemoryModel.Returns("fast-model");
+        models.ContextWindow.Returns(200_000);
+        var corpus = new ReplayCorpusReader(Store(this.messages));
+        return new ReplayEvaluationApi(
+            this.store,
+            this.jobs,
+            corpus,
+            new ReplaySessionFinder(corpus, (_, _, _, _) => Task.FromResult<IReadOnlyList<ReplayTopicHit>>([]), TimeSpan.FromMinutes(60)),
+            () => new ReplayOptions { Models = ["claude-opus-5.5"] },
+            models,
+            TimeZoneInfo.Utc,
+            new FakeTimeProvider(T0.AddDays(1)),
+            NullLogger<ReplayEvaluationApi>.Instance);
+    }
+
+    private static async Task<ReplayEvaluationDto> ConfirmAsync(ReplayEvaluationApi api)
+    {
+        var found = await api.FindAsync(new ReplayFindRequestDto { Queries = [new ReplaySessionQueryDto("ai-topics", Dm, T0.AddHours(-1), T0.AddHours(1), null)] }, CancellationToken.None);
+        var result = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Confirm, SessionIds = [found.Candidates.Single().Id], BudgetUsd = 40 }, CancellationToken.None);
+        Assert.True(result.Ok, result.Error);
+        return result.Run;
+    }
+
+    private void Judged()
+    {
+        ReplayGeneration Generation(string configuration, string text) => new("p0000", configuration, "claude-opus-5.5", configuration.Split('@')[0], text, [], 1, 0, 0, 1, 1, 1, 0, false, null, null, null);
+        this.store.Write(ReplayKinds.Generations, ReplayKeys.Generation("p0000", "S1@claude-opus-5.5"), Generation("S1@claude-opus-5.5", "challenger text"));
+        this.store.Write(ReplayKinds.Generations, ReplayKeys.Generation("p0000", "S0@claude-opus-5.5"), Generation("S0@claude-opus-5.5", "baseline text"));
+        this.store.Write(ReplayKinds.Judgements, ReplayKeys.Verdict(Comparison, "p0000"), new ReplayPairVerdict(Comparison, "p0000", "S1@claude-opus-5.5", "S0@claude-opus-5.5", ReplayOutcomes.Challenger, new Dictionary<string, string>(), "because", null, null));
+        this.store.Write(ReplayKinds.Calibration, "items", new List<ReplayCalibrationItem> { new(0, Comparison, "p0000", true, ReplayOutcomes.Challenger, null) });
+        var state = this.store.ReadState()!;
+        state.Status = ReplayRunStatuses.Completed;
+        this.store.WriteState(state);
+    }
+
+    [Fact]
+    public async Task FindThenConfirm_BuildsPointsAndAnEstimate_WithoutText()
+    {
+        var run = await ConfirmAsync(this.Api());
+
+        Assert.Equal((ReplayRunStatuses.Confirmed, 2, 40d), (run.Status, run.Points, run.BudgetUsd));
+        Assert.Equal(8, run.Estimate!.Generations);
+        Assert.True(run.Estimate.Usd > 0);
+        Assert.Equal(["p0000", "p0001"], run.PointIds);
+        var json = JsonSerializer.Serialize(run);
+        Assert.DoesNotContain("hello", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("zq", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Start_BeforeConfirm_IsRefused_AfterConfirm_StartsTheJob()
+    {
+        var api = this.Api();
+        Assert.False((await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None)).Ok);
+
+        await ConfirmAsync(api);
+        var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Start }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+
+        Assert.True(started.Ok, started.Error);
+        Assert.Equal(1, this.jobRuns);
+    }
+
+    [Fact]
+    public async Task CalibrationPair_IsBlindUntilSubmitted_ThenShowsTheJudge()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+
+        var pair = api.Pair(new ReplayPairRequestDto { Index = 0 });
+        Assert.Equal(("challenger text", "baseline text"), (pair.A!.Text, pair.B!.Text));
+        Assert.Null(pair.A.Label);
+        Assert.Null(pair.JudgeChoice);
+        Assert.False(api.Pair(new ReplayPairRequestDto { ComparisonId = Comparison, PointId = "p0000" }).Exists);
+
+        Assert.Equal(1, api.Choose(new ReplayChoiceDto(0, "A")).Calibration.Chosen);
+        Assert.True((await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, CancellationToken.None)).Ok);
+
+        Assert.Equal(("A", "A"), (api.Pair(new ReplayPairRequestDto { Index = 0 }).OwnerChoice, api.Pair(new ReplayPairRequestDto { Index = 0 }).JudgeChoice));
+        var opened = api.Pair(new ReplayPairRequestDto { ComparisonId = Comparison, PointId = "p0000" });
+        Assert.Equal(("S1@claude-opus-5.5", ReplayOutcomes.Challenger), (opened.A!.Label, opened.JudgeChoice));
+        Assert.Equal(1, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.Calibration!.Agreed);
+        Assert.Throws<InvalidOperationException>(() => api.Choose(new ReplayChoiceDto(0, "B")));
+    }
+
+    [Fact]
+    public async Task Choose_UnknownChoice_IsRejected()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        this.Judged();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => api.Choose(new ReplayChoiceDto(0, "C")));
+    }
+
+    [Fact]
+    public async Task Status_CarriesTheMemoriesOnlyCountedAndNothingElseFromTheData()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        var state = this.store.ReadState()!;
+        state.KnowledgeLaterTouched = 3;
+        this.store.WriteState(state);
+
+        Assert.Equal(3, api.Status().KnowledgeLaterTouched);
+    }
+}

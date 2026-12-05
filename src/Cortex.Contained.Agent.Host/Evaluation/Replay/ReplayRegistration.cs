@@ -30,7 +30,30 @@ internal static class ReplayRegistration
             EvaluationJobService.ProtectionFor(encryption, sp.GetRequiredService<StorageKeyRing>())));
         services.AddSingleton(sp => new ReplayCorpusReader(sp.GetRequiredService<MessageStore>()));
         services.AddSingleton(sp => Runner(sp));
+        services.AddSingleton(sp =>
+        {
+            var options = sp.GetRequiredService<IOptionsMonitor<ReplayOptions>>();
+            var corpus = sp.GetRequiredService<ReplayCorpusReader>();
+            return new ReplayEvaluationApi(
+                sp.GetRequiredService<ReplayRunStore>(),
+                sp.GetRequiredService<EvaluationJobService>(),
+                corpus,
+                new ReplaySessionFinder(corpus, TopicSearch(sp), TimeSpan.FromMinutes(options.CurrentValue.SessionGapMinutes)),
+                () => options.CurrentValue,
+                sp.GetRequiredService<IModelProvider>(),
+                sp.GetRequiredService<OwnerClock>().Zone,
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<ReplayEvaluationApi>>());
+        });
     }
+
+    /// <summary>History search (hybrid when configured) reduced to where and when each hit is.</summary>
+    private static ReplayTopicSearch TopicSearch(IServiceProvider sp) => async (topic, since, until, cancellationToken) =>
+    {
+        var result = await sp.GetRequiredService<HistoryRecallService>()
+            .SearchAsync(new HistorySearchRequest { Query = topic, Since = since, Until = until, Limit = 20 }, cancellationToken).ConfigureAwait(false);
+        return [.. result.Hits.Select(h => new ReplayTopicHit(h.ChannelId, h.From, h.To))];
+    };
 
     /// <summary>The prompt environment: today's stores and switches, read when a request is built.</summary>
     public static ReplayPromptEnvironment Environment(IServiceProvider sp)
