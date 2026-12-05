@@ -22,6 +22,7 @@ public static partial class WorkingMemorySecretCheck
         ArgumentNullException.ThrowIfNull(text);
         return SensitiveDataRedactor.HasProviderTokenShape(text)
             || Jwt().IsMatch(text)
+            || BotAndPaymentTokens().IsMatch(text)
             || HasSecretAssignment(text)
             || UrlUserInfo().IsMatch(text)
             || UrlSecretParameter().IsMatch(text)
@@ -85,6 +86,10 @@ public static partial class WorkingMemorySecretCheck
 
         return false;
     }
+
+    // Discord bot tokens (id.timestamp.hmac), Telegram bot tokens (id:35 chars) and Stripe secret/restricted keys.
+    [GeneratedRegex(@"[MN][A-Za-z\d_\-]{23,27}\.[\w\-]{6}\.[\w\-]{27,38}|\b\d{8,10}:[A-Za-z0-9_\-]{35}\b|\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex BotAndPaymentTokens();
 
     // Three base64url segments, the first two starting like a JSON object ("eyJ").
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]

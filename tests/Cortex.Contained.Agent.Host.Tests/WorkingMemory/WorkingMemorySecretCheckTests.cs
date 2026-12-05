@@ -31,6 +31,9 @@ public sealed class WorkingMemorySecretCheckTests
         "apiKey: rotated yesterday",
         "password: reset pending",
         "secret = sharing is caring",
+        "meeting at 12:30 with room 4",
+        "ratio 1234567890:3 done",
+        "user 12345678 asked: how are you",
     ];
 
     private static readonly string[] SecretTexts =
@@ -55,6 +58,10 @@ public sealed class WorkingMemorySecretCheckTests
         "secret=Tr0ub4dor3",
         "refresh-token: xk39dj2q",
         "password=\"hunter2x\"",
+        "bot " + "M" + new string('A', 12) + new string('7', 11) + "." + "Xy12Zq" + "." + new string('b', 14) + new string('9', 13),
+        "telegram " + new string('1', 9) + ":" + "AAH" + new string('x', 16) + new string('7', 16),
+        "stripe " + "sk_" + "live_" + "A1b2C3d4E5f6G7h8I9j0K1",
+        "stripe " + "rk_" + "test_" + "A1b2C3d4E5f6G7h8I9j0K1",
     ];
 
     public static IEnumerable<object[]> Allowed() => AllowedTexts.Select(t => new object[] { t });
