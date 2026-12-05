@@ -1585,6 +1585,9 @@ if (app.Services.GetRequiredService<IOptions<Cortex.Contained.Agent.Host.Reranki
     throw new InvalidOperationException("Invalid reranker configuration: " + string.Join(" ", rerankerErrors));
 }
 
+// Working memory: fail fast on a bad configuration (the owner's runtime switches cannot violate these bounds).
+app.Services.GetRequiredService<IOptions<WorkingMemoryOptions>>().Value.EnsureValid();
+
 // Queued/recovered subagent tasks are now dispatched by SubagentExecutionCoordinator (a hosted
 // service) once Bridge + credentials + MCP-catalog readiness are all signaled — no startup call here.
 

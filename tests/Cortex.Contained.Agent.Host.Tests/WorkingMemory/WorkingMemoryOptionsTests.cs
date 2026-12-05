@@ -67,6 +67,24 @@ public sealed class WorkingMemoryOptionsTests
     }
 
     [Fact]
+    public void EnsureValid_BadConfiguration_ThrowsWithEveryError()
+    {
+        var options = new WorkingMemoryOptions { MaxThreads = 99, ThreadTtlHours = 0 };
+
+        var ex = Assert.Throws<InvalidOperationException>(options.EnsureValid);
+
+        Assert.Contains("Invalid working memory configuration", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("maxThreads", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("threadTtlHours", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EnsureValid_DefaultConfiguration_DoesNotThrow()
+    {
+        new WorkingMemoryOptions().EnsureValid();
+    }
+
+    [Fact]
     public void Validate_UndefinedTailPlacement_ReturnsAnError()
     {
         Assert.NotEmpty(new WorkingMemoryOptions { TailPlacement = (TailPlacement)7 }.Validate());

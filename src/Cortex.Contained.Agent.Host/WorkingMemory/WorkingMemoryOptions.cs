@@ -61,7 +61,16 @@ public sealed class WorkingMemoryOptions
     /// <summary>A shallow copy.</summary>
     public WorkingMemoryOptions Copy() => (WorkingMemoryOptions)this.MemberwiseClone();
 
-    /// <summary>Validation errors (empty = valid).</summary>
+    /// <summary>Throws <see cref="InvalidOperationException"/> listing every <see cref="Validate"/> error (startup check).</summary>
+    public void EnsureValid()
+    {
+        if (this.Validate() is { Count: > 0 } errors)
+        {
+            throw new InvalidOperationException("Invalid working memory configuration: " + string.Join(" ", errors));
+        }
+    }
+
+    /// <summary>Validation errors (empty when valid).</summary>
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();

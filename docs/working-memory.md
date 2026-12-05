@@ -48,7 +48,7 @@ scheduled tasks created in the guild never trigger an update.
 | Anthropic 1-hour prompt cache | `LongCacheTtl` | off |
 | Tail placement (`after` / `before` the owner's latest message) | `TailPlacement` | `after` |
 
-Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
+The configuration is validated at startup (an out-of-range value stops the agent with a message naming it). Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
 output limit is 16,384 tokens, lowered to the model's known limit), `Model` (null = memory model), `PrivateChannels`.
 Off = no render, no update, no calls; stored versions are kept. "Clear" on the Recall page, `/reset` of a private channel,
 reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
