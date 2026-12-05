@@ -4938,6 +4938,9 @@ public sealed class ReplayReportTests
     private const string T = ReplayOutcomes.Tie;
     private static readonly DateTimeOffset At = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
     private static readonly ReplayOptions Options = new() { Models = ["m"] };
+    private static readonly string[] ComparisonIds = ["S1-vs-S0@m", "S2-vs-S0@m", "S2-vs-S1@m"];
+    private static readonly string[] PointIds = ["p0", "p1", "p2"];
+    private static readonly string[] AllOutcomes = [C, B, T];
 
     private static DecisionPoint Point(string id, string type) => new(id, "s", type, "discord-dm", "discord-dm", 1, At, false, "x", null, null, string.Empty);
 
@@ -4948,7 +4951,7 @@ public sealed class ReplayReportTests
         new(pointId, configuration, "m", configuration.Split('@')[0], "t", [], prompt, cacheRead, 0, 10, ttft, ttft * 2, 0.01, pause, "s", null, error);
 
     private static ReplayReport Build(IReadOnlyList<DecisionPoint> points, IReadOnlyList<ReplayGeneration> generations, IReadOnlyList<ReplayHygieneVerdict> hygiene, IReadOnlyList<ReplayPairVerdict> verdicts, IReadOnlyList<ReplayCalibrationItem>? calibration = null) =>
-        ReplayReportBuilder.Build("r1", At, [], points, generations, hygiene, verdicts, calibration, ReplayMatrix.Comparisons(Options), ReplayMatrix.Configurations(Options), 1.5);
+        ReplayReportBuilder.Build("r1", At, [], points, generations, hygiene, verdicts, calibration, ReplayMatrix.Comparisons(Options), ReplayMatrix.Configurations(Options), 1.5, knowledgeLaterTouched: 2);
 
     [Fact]
     public void Build_WinsTiesAndLosses_WithWilsonIntervalsAndBreakdowns()
@@ -5000,15 +5003,25 @@ public sealed class ReplayReportTests
     }
 
     [Fact]
+    public void Build_StatesTheKnownLimitationsAndTheMemoriesOnlyCounted()
+    {
+        var report = Build([], [], [], []);
+
+        Assert.Equal(2, report.KnowledgeLaterTouched);
+        Assert.Contains(report.Limitations, l => l.Contains("personality", StringComparison.OrdinalIgnoreCase) && l.Contains("as of today", StringComparison.OrdinalIgnoreCase) && l.Contains("every configuration", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(ReplayReportBuilder.Limitations, report.Limitations);
+    }
+
+    [Fact]
     public void Sample_RoundRobinAcrossComparisons_Deterministic()
     {
-        var verdicts = new[] { "S1-vs-S0@m", "S2-vs-S0@m", "S2-vs-S1@m" }.SelectMany(c => new[] { "p0", "p1", "p2" }.Select(p => Verdict(p, C, c))).ToList();
+        var verdicts = ComparisonIds.SelectMany(c => PointIds.Select(p => Verdict(p, C, c))).ToList();
 
         var first = ReplayCalibration.Sample(verdicts, 4, 7);
         var again = ReplayCalibration.Sample(verdicts, 4, 7);
 
         Assert.Equal(first, again);
-        Assert.Equal(new[] { 0, 1, 2, 3 }, first.Select(i => i.Index));
+        Assert.Equal([0, 1, 2, 3], first.Select(i => i.Index));
         Assert.Equal(3, first.Take(3).Select(i => i.ComparisonId).Distinct().Count());
         Assert.All(first, i => Assert.Equal(C, i.JudgeOutcome));
     }
@@ -5018,7 +5031,7 @@ public sealed class ReplayReportTests
     [InlineData(false)]
     public void DisplayChoice_RoundTripsThroughOutcome(bool challengerFirst)
     {
-        foreach (var outcome in new[] { C, B, T })
+        foreach (var outcome in AllOutcomes)
         {
             Assert.Equal(outcome, ReplayCalibration.OutcomeFromDisplay(ReplayCalibration.DisplayChoice(outcome, challengerFirst)!, challengerFirst));
         }
@@ -5199,6 +5212,8 @@ public sealed record ReplayConfigurationMetrics(
     ReplayRate? Overuse);
 
 /// <summary>The report (ids and numbers only; stored sealed, shown in the Bridge).</summary>
+/// <param name="KnowledgeLaterTouched">Memories created before the sessions but changed after their start: counted in the topic index, their current text never shown.</param>
+/// <param name="Limitations">Known limits of the reconstruction, stated next to the results.</param>
 public sealed record ReplayReport(
     string RunId,
     DateTimeOffset BuiltAt,
@@ -5207,15 +5222,27 @@ public sealed record ReplayReport(
     double SpentUsd,
     IReadOnlyList<ReplayComparisonResult> Comparisons,
     IReadOnlyList<ReplayConfigurationMetrics> Configurations,
-    ReplayCalibrationResult? Calibration);
+    ReplayCalibrationResult? Calibration,
+    int KnowledgeLaterTouched,
+    IReadOnlyList<string> Limitations);
 
 /// <summary>
 /// Builds the report (spec §5): per comparison wins/ties/losses with 95% Wilson intervals and a sign test, per
 /// criterion and per session type; per configuration prompt tokens, cache share, cost, latency p50/p95 (all points and
-/// first replies after a pause), tool calls, block-confusion and over-use rates; the owner calibration once submitted.
+/// first replies after a pause), tool calls, block-confusion and over-use rates; the owner calibration once submitted;
+/// and the known limitations of the reconstruction.
 /// </summary>
 public static class ReplayReportBuilder
 {
+    /// <summary>Known limits of the reconstruction (the same for every configuration, so comparisons stay fair).</summary>
+    public static readonly IReadOnlyList<string> Limitations =
+    [
+        "The personality, self-notes, skills and system prompt are read as of today, not as of each decision point; this is the same for every configuration.",
+        "Timers, scheduled tasks, subagents and plans as they were are not reconstructable and are left out of the state snapshot for every configuration.",
+        "Tool results are not stored in the message history, so the replayed conversations show tool calls without their results for every configuration.",
+        "Memories changed by consolidation after a session started are counted in the topic index but their current text is never shown.",
+    ];
+
     public static ReplayReport Build(
         string runId,
         DateTimeOffset builtAt,
@@ -5227,7 +5254,8 @@ public static class ReplayReportBuilder
         IReadOnlyList<ReplayCalibrationItem>? calibration,
         IReadOnlyList<ReplayComparison> comparisons,
         IReadOnlyList<ReplayConfiguration> configurations,
-        double spentUsd)
+        double spentUsd,
+        int knowledgeLaterTouched = 0)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(points);
@@ -5245,7 +5273,9 @@ public static class ReplayReportBuilder
             spentUsd,
             [.. comparisons.Select(c => Compare(c, verdicts, types))],
             [.. configurations.Select(c => Metrics(c.Id, generations, hygiene))],
-            calibration is null ? null : ReplayCalibration.Agreement(calibration));
+            calibration is null ? null : ReplayCalibration.Agreement(calibration),
+            knowledgeLaterTouched,
+            Limitations);
     }
 
     /// <summary>Builds the report from everything the run stored and stores it.</summary>
@@ -5265,12 +5295,13 @@ public static class ReplayReportBuilder
             state.CalibrationSubmitted ? store.Read<List<ReplayCalibrationItem>>(ReplayKinds.Calibration, "items") : null,
             ReplayMatrix.Comparisons(options),
             ReplayMatrix.Configurations(options),
-            state.SpentUsd);
+            state.SpentUsd,
+            state.KnowledgeLaterTouched);
         store.Write(ReplayKinds.Report, "report", report);
         return report;
     }
 
-    private static ReplayComparisonResult Compare(ReplayComparison comparison, IReadOnlyList<ReplayPairVerdict> verdicts, IReadOnlyDictionary<string, string> types)
+    private static ReplayComparisonResult Compare(ReplayComparison comparison, IReadOnlyList<ReplayPairVerdict> verdicts, Dictionary<string, string> types)
     {
         var all = verdicts.Where(v => string.Equals(v.ComparisonId, comparison.Id, StringComparison.Ordinal)).ToList();
         var valid = all.Where(v => v.Error is null).ToList();
@@ -5328,7 +5359,7 @@ public static class ReplayReportBuilder
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayReportTests"`
-Expected: PASS (6 tests).
+Expected: PASS (7 tests).
 
 - [ ] **Step 6: Commit**
 
