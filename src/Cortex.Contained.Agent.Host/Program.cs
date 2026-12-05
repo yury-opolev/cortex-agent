@@ -10,6 +10,7 @@ using Cortex.Contained.Agent.Host.Scheduler;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.Tools.BuiltIn;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Config.Yaml;
 using Cortex.Contained.Contracts.Hub;
@@ -1423,6 +1424,43 @@ builder.Services.AddSingleton(sp => new StateSnapshotBuilder(
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<StateSnapshotBuilder>>()));
 
+// --- Working memory (Phase 3, docs/working-memory.md): shared threads + Part B + cache/tail switches, all runtime-switchable ---
+builder.Services.Configure<WorkingMemoryOptions>(builder.Configuration.GetSection(WorkingMemoryOptions.SectionName));
+builder.Services.AddSingleton(sp => new ExperimentSettingsStore(
+    Path.Combine(stateRoot, "experiments-settings.json"),
+    sp.GetRequiredService<ILogger<ExperimentSettingsStore>>()));
+builder.Services.AddSingleton(sp =>
+{
+    var baseline = sp.GetRequiredService<IOptionsMonitor<WorkingMemoryOptions>>();
+    var overrides = sp.GetRequiredService<ExperimentSettingsStore>();
+    return new ExperimentSettingsProvider(() => baseline.CurrentValue, () => overrides.Current);
+});
+builder.Services.AddSingleton<Func<WorkingMemoryOptions>>(sp =>
+{
+    var provider = sp.GetRequiredService<ExperimentSettingsProvider>();
+    return () => provider.Current;
+});
+builder.Services.AddSingleton<IWorkingMemoryStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<IWorkingMemoryReflector>(sp => new WorkingMemoryReflector(
+    sp.GetRequiredService<ILlmClient>(),
+    sp.GetRequiredService<IModelProvider>(),
+    sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+    sp.GetRequiredService<ILogger<WorkingMemoryReflector>>()));
+builder.Services.AddSingleton(sp => new WorkingMemoryService(
+    sp.GetRequiredService<IWorkingMemoryStore>(),
+    sp.GetRequiredService<IWorkingMemoryReflector>(),
+    sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<WorkingMemoryService>>()));
+builder.Services.AddSingleton<IWorkingMemoryRuntime>(sp => sp.GetRequiredService<WorkingMemoryService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WorkingMemoryService>());
+builder.Services.AddSingleton(sp => new WorkingMemoryTail(
+    sp.GetRequiredService<IWorkingMemoryStore>(),
+    sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
+    sp.GetRequiredService<ILogger<WorkingMemoryTail>>(),
+    sp.GetRequiredService<IStorageState>()));
+
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(
         sp.GetRequiredService<AgentSessionStore>(),
@@ -1470,7 +1508,9 @@ builder.Services.AddSingleton(sp =>
             sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifySettingsProvider>().Current.Enabled
             && sp.GetRequiredService<IOptionsMonitor<Cortex.Contained.Agent.Host.Outbound.OutboxOptions>>().CurrentValue.Enabled,
         evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>(),
-        subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>()));
+        subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>(),
+        workingMemory: sp.GetRequiredService<IWorkingMemoryRuntime>(),
+        workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
