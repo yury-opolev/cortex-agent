@@ -1945,6 +1945,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         return await this.compaction.CompactForMaintenanceAsync(session, minSegmentMessages, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Test seam: runs right after a Part B compaction registered itself for cancellation, before the pending-message re-check.</summary>
+    internal Action<AgentSession>? AfterWindowCompactionRegistered { get; set; }
+
     /// <summary>
     /// Part B: when <see cref="WorkingMemory.WorkingMemoryOptions.CompactWindow"/> is on and the conversation's history is
     /// over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (one step: the newest whole turns up to about half of the budget stay verbatim, at least the newest turn; nothing runs unless
@@ -1961,10 +1964,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         }
 
         var options = memory.Options;
-        if (!options.CompactWindow
-            || session.IsGenerating
-            || session.PendingMessageCount > 0
-            || !RecentWindowPolicy.IsOverBudget(session, options.RecentWindowTokens))
+        if (!options.CompactWindow || !RecentWindowPolicy.IsOverBudget(session, options.RecentWindowTokens))
         {
             return null;
         }
@@ -1973,6 +1973,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         this.windowCompactions[session.ConversationId] = cts;
         try
         {
+            this.AfterWindowCompactionRegistered?.Invoke(session);
+
+            // Registered first, checked second: the consumer enqueues a message before it looks for a registration, so
+            // either this check sees the message or the consumer sees the registration and cancels — never neither.
+            if (session.IsGenerating || session.PendingMessageCount > 0)
+            {
+                return null;
+            }
+
             if (options.Enabled
                 && memory.HasPendingUpdates
                 && !await memory.WaitForIdleAsync(RecentWindowPolicy.WorkingMemoryLagWait, cts.Token).ConfigureAwait(false))

@@ -171,6 +171,18 @@ public sealed class RecentWindowCompactionTests
     }
 
     [Fact]
+    public async Task MessageArrivingRightAfterTheLaneRegisters_IsSeenAndNothingRuns()
+    {
+        var runtime = this.Runtime();
+        var session = runtime.GetOrCreateSessionForTest("webchat-default");
+        Fill(session);
+        runtime.AfterWindowCompactionRegistered = s => s.EnqueuePending(ContextRuntimeHarness.UserMessage("webchat-default", "arrived in the window"));
+
+        Assert.Null(await runtime.CompactRecentWindowAsync(session, CancellationToken.None));
+        await this.llm.DidNotReceiveWithAnyArgs().CompleteAsync(default!, default);
+    }
+
+    [Fact]
     public async Task AfterAReply_TheLaneCompactsTheConversation()
     {
         var channel = new AgentMessageChannel();
