@@ -26,6 +26,11 @@ public sealed class WorkingMemorySecretCheckTests
         "resourceGroups/rg2cortexprod/providers/Microsoft",
         "/subscriptions/3f2504e0-4f89-11d3-9a0c-0305e82c3301/resourceGroups/rg2cortexprod/providers/Microsoft.Web/sites/cortex2prod",
         "src/Cortex2/WorkingMemory2/Agent2/Context2/Digest2/StateSnapshotBuilder2/Renderer2",
+        "token: expired",
+        "refresh-token: bug in auth flow",
+        "apiKey: rotated yesterday",
+        "password: reset pending",
+        "secret = sharing is caring",
     ];
 
     private static readonly string[] SecretTexts =
@@ -46,6 +51,10 @@ public sealed class WorkingMemorySecretCheckTests
         "https://h/x?a=1&api_key=abc123def",
         "https://h/x?signature=abc123def",
         "aws secret Zk9mQ2xT7vLpB4nC8dRf" + "/" + "H3jW6sYe1uGa5oIt0Kb2",
+        "token: s3cr3t!",
+        "secret=Tr0ub4dor3",
+        "refresh-token: xk39dj2q",
+        "password=\"hunter2x\"",
     ];
 
     public static IEnumerable<object[]> Allowed() => AllowedTexts.Select(t => new object[] { t });

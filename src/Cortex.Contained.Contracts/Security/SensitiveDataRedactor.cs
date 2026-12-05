@@ -71,10 +71,6 @@ public static partial class SensitiveDataRedactor
     public static bool HasProviderTokenShape(string? input) =>
         !string.IsNullOrEmpty(input) && (ApiKeyPrefixPattern().IsMatch(input) || ProviderTokenPattern().IsMatch(input));
 
-    /// <summary>True when <paramref name="input"/> holds a <c>password=…</c>/<c>token: …</c>-style pair (the <see cref="Redact"/> key-value rule).</summary>
-    public static bool HasKeyValueSecret(string? input) =>
-        !string.IsNullOrEmpty(input) && KeyValueSecretPattern().IsMatch(input);
-
     // Key-value patterns: api_key=value, token: value, secret=value, ****** credential=value
     [GeneratedRegex(
         @"(?i)(api[_\-]?key|token|secret|password|credential)(\s*[=:]\s*)\S+",

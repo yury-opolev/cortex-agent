@@ -7,22 +7,46 @@ namespace Cortex.Contained.Agent.Host.WorkingMemory;
 /// The working-memory secret filter. Deliberately narrower than the long-term memory guard (<c>VerifyText.HasSecretShape</c>):
 /// working memory is the owner's visible, short-lived notes, where URLs, @handles, e-mails, phone numbers, long numbers,
 /// branch and file names, GUIDs, version strings and commit hashes are normal content. Only real secret shapes block:
-/// known provider key/token formats (the redactor's rules), JWTs, <c>password=…</c> pairs and "the password is …" with a
-/// digit-bearing value, URLs that carry credentials, and long base64/hex blobs (git object ids of 40 or 64 hex digits excepted).
+/// known provider key/token formats (the redactor's rules), JWTs, <c>password=…</c> / "the password is …" assignments whose
+/// value looks like a secret (6+ characters with a digit or a symbol; plain words do not count), URLs that carry
+/// credentials, and long base64/hex blobs (git object ids of 40 or 64 hex digits excepted).
 /// </summary>
 public static partial class WorkingMemorySecretCheck
 {
+    // Symbols that make a value look like a password rather than a word (hyphen, underscore and dot do not count).
+    private const string Symbols = "!@#$%^&*+=~|\\<>?/";
+
     /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
     public static bool HasSecret(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         return SensitiveDataRedactor.HasProviderTokenShape(text)
-            || SensitiveDataRedactor.HasKeyValueSecret(text)
             || Jwt().IsMatch(text)
-            || ProseSecret().IsMatch(text)
+            || HasSecretAssignment(text)
             || UrlUserInfo().IsMatch(text)
             || UrlSecretParameter().IsMatch(text)
             || HasBlob(text);
+    }
+
+    // "password=hunter2x", "token: s3cr3t!", "the password is hunter22": a secret keyword, an explicit separator and a
+    // secret-looking value. Plain words ("token: expired", "apiKey: rotated yesterday") are notes, not secrets.
+    private static bool HasSecretAssignment(string text)
+    {
+        foreach (Match match in SecretAssignment().Matches(text))
+        {
+            if (LooksLikeSecretValue(match.Groups["value"].Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool LooksLikeSecretValue(string raw)
+    {
+        var value = raw.Trim('"', '\'', '`', '(', ')', '[', ']').TrimEnd('.', ',', ';', ':');
+        return value.Length >= 6 && value.Any(c => char.IsAsciiDigit(c) || Symbols.Contains(c, StringComparison.Ordinal));
     }
 
     // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
@@ -66,9 +90,9 @@ public static partial class WorkingMemorySecretCheck
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex Jwt();
 
-    // "the password is hunter22", "secret: x9" — an explicit separator and a value with a digit.
-    [GeneratedRegex(@"\b(?:password|passphrase|passcode|secret|token|api[_\-\s]?key)\s+(?:is|was|=|:)\s*\S*\d\S*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
-    private static partial Regex ProseSecret();
+    // A keyword (singular or plural), then "=" / ":" or "is" / "was", then one token.
+    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b\s*[=:]?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex SecretAssignment();
 
     // https://user:pass@host
     [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://[^\s/@:?#]+:[^\s/@?#]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
