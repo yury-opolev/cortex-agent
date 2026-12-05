@@ -13,7 +13,7 @@ prompt building, digest merger and working-memory updater, so it measures the co
 
 - **Models:** `claude-opus-5.5` (Emma's live model) and `claude-sonnet-5.5`, both with their **default thinking**
   settings.
-- **Settings (3):**
+- **Settings (3 + S1B):**
   - **S0 — baseline:** today's behaviour (verbatim history up to the 65% compaction rule, rolling digest for anything
     older, today's system prompt and state snapshot, no working memory).
   - **S1 — ambient 16k:** verbatim window of 16k tokens, cut by whole messages / tool groups keeping the newest; older
@@ -21,7 +21,7 @@ prompt building, digest merger and working-memory updater, so it measures the co
     full self-notes and skills; up to the model's context limit).
   - **S2 — ambient 64k:** verbatim window of 64k tokens; richer working memory (more threads, more detail per thread)
     and the larger system prompt (index plus more topics and detail).
-  Matrix: 2 models × 3 settings = 6 configurations.
+  Matrix: 2 models × 4 settings (S0, S1, S1B, S2) = 8 configurations.
 - **Sessions:** gym sessions in voice (e.g. 2026-11-30 and 2026-12-02), Discord conversations about AI topics, and
   Discord conversations about hardware.
 - **Order:** the harness is built first (with a prototype updater if working memory is not ready), then switched to
@@ -78,7 +78,7 @@ them), output tokens, time to first token, total time.
 
 ### 4. Judge
 
-- **Pairwise, blind, both orders:** S1 vs S0 and S2 vs S0 (and S2 vs S1), per model. The judge (`claude-opus-5.5`)
+- **Pairwise, blind, both orders:** S1 vs S0 and S2 vs S0 (and S2 vs S1 and S1B vs S1), per model. The judge (`claude-opus-5.5`)
   sees the context the owner actually had, **the owner's real next message and Emma's real reply** (as reference for
   what was needed and what happened), and the two candidate replies labelled A/B; it returns a winner (A, B or tie)
   and per-criterion marks:
