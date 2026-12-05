@@ -39,9 +39,17 @@ public sealed class ReplayWorkingMemoryTests
     [Fact]
     public void Apply_SecretShapedState_IsDropped()
     {
-        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Locker", "the pin is 4821", ["msg:2"]));
+        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Locker", "api_key=" + "abcd1234", ["msg:2"]));
 
         Assert.DoesNotContain(next.Threads, t => t.Title == "Locker");
+    }
+
+    [Fact]
+    public void Apply_UrlAndEmailInAState_AreKept()
+    {
+        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Hardware", "RTX offer at https://shop.example.com/rtx?id=7, mail anna@example.com", ["msg:2"]));
+
+        Assert.Contains(next.Threads, t => t.Title == "Hardware");
     }
 
     [Fact]

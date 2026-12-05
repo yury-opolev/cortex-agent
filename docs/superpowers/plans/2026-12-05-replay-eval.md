@@ -2594,6 +2594,8 @@ git commit -m "feat(replay-eval): IReplayWorkingMemory seam, private exchanges a
 
 **Files:**
 - Create: `src\Cortex.Contained.Agent.Host\Evaluation\Replay\ReplayWorkingMemoryEditor.cs`
+- Create: `src\Cortex.Contained.Agent.Host\Evaluation\Replay\ReplaySecretCheck.cs` (the owner's "narrow" secret rule)
+- Test: `tests\Cortex.Contained.Agent.Host.Tests\Evaluation\Replay\ReplaySecretCheckTests.cs` (both directions; synthetic tokens built by string concatenation so push protection does not block real-format example keys)
 - Create: `src\Cortex.Contained.Agent.Host\Evaluation\Replay\PrototypeReplayWorkingMemory.cs`
 - Create: `src\Cortex.Contained.Agent.Host\Evaluation\Replay\ReplayWorkingMemoryRenderer.cs`
 - Modify: `src\Cortex.Contained.Agent.Host\Evaluation\Replay\IReplayWorkingMemory.cs` (restore the two crefs)
@@ -2643,9 +2645,17 @@ public sealed class ReplayWorkingMemoryTests
     [Fact]
     public void Apply_SecretShapedState_IsDropped()
     {
-        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Locker", "the pin is 4821", ["msg:2"]));
+        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Locker", "api_key=" + "abcd1234", ["msg:2"]));
 
         Assert.DoesNotContain(next.Threads, t => t.Title == "Locker");
+    }
+
+    [Fact]
+    public void Apply_UrlAndEmailInAState_AreKept()
+    {
+        var next = Apply(new ReplayWorkingMemoryOp("add", null, "Hardware", "RTX offer at https://shop.example.com/rtx?id=7, mail anna@example.com", ["msg:2"]));
+
+        Assert.Contains(next.Threads, t => t.Title == "Hardware");
     }
 
     [Fact]
@@ -2759,11 +2769,78 @@ public sealed class ReplayWorkingMemoryTests
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayWorkingMemoryTests"`
 Expected: build FAILS — `ReplayWorkingMemoryEditor`, `PrototypeReplayWorkingMemory`, `ReplayWorkingMemoryRenderer` not found.
 
-- [ ] **Step 3: Write `ReplayWorkingMemoryEditor.cs`**
+- [ ] **Step 3: Write `ReplaySecretCheck.cs`** (and `ReplaySecretCheckTests.cs`, tests first: run them red with the file missing, then green)
 
 ```csharp
-using Cortex.Contained.Agent.Host.Consolidation;
+using System.Text.RegularExpressions;
 
+namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
+
+/// <summary>
+/// The "narrow" secret rule for working-memory text (owner decision): block only real secret shapes — provider
+/// key/token formats (sk-…, ghp_…, github_pat_…, xox…, AKIA…, glpat-…, JWTs, PEM private keys), long hex (more than a
+/// 40-character commit hash) and base64 blobs, <c>password/token/api_key/secret = value</c> pairs, and credentialed
+/// URLs (<c>user:pass@host</c> or token/key/secret/sig query parameters). Plain URLs, @handles, emails, phone and long
+/// numbers, branch and file names, GUIDs, versions and commit hashes stay. Same semantics as the working-memory
+/// feature's <c>WorkingMemorySecretCheck</c>, which replaces this class once that feature is merged (Task 18). Unlike
+/// <c>VerifyText.HasSecretShape</c> (long-term memory, strict), it does not touch the long-term memory rules.
+/// </summary>
+internal static partial class ReplaySecretCheck
+{
+    public static bool HasSecret(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return ProviderToken().IsMatch(text)
+            || Jwt().IsMatch(text)
+            || LongHex().IsMatch(text)
+            || LongBase64().IsMatch(text)
+            || KeyValueSecret().IsMatch(text)
+            || CredentialedUrl().IsMatch(text)
+            || SecretQueryParameter().IsMatch(text);
+    }
+
+    [GeneratedRegex(
+        @"(?:\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{30,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|-----BEGIN[A-Z ]*PRIVATE KEY-----)",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 100)]
+    private static partial Regex ProviderToken();
+
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex Jwt();
+
+    // More than a full commit hash (40 hex characters): sha256 digests and long hex keys.
+    [GeneratedRegex(@"(?<![A-Za-z0-9])[0-9a-fA-F]{41,}(?![A-Za-z0-9])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex LongHex();
+
+    // 40+ base64 characters with upper, lower and a digit: a path or a branch name has separators or no such mix.
+    [GeneratedRegex(
+        @"(?<![A-Za-z0-9+/_.\-])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{40,}={0,3}(?![A-Za-z0-9+/])",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 100)]
+    private static partial Regex LongBase64();
+
+    [GeneratedRegex(
+        @"\b(?:password|passwd|passphrase|token|api[_\-]?key|apikey|secret|client[_\-]?secret|access[_\-]?key|credential)s?[""']?\s*[=:]\s*[""']?[^\s""',;]{4,}",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        matchTimeoutMilliseconds: 100)]
+    private static partial Regex KeyValueSecret();
+
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://[^\s/@:]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    private static partial Regex CredentialedUrl();
+
+    [GeneratedRegex(
+        @"://\S*[?&;](?:token|access_token|auth|key|api_key|apikey|secret|sig|signature|password|pwd)=[^&\s#]{3,}",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        matchTimeoutMilliseconds: 100)]
+    private static partial Regex SecretQueryParameter();
+}
+```
+
+`ReplaySecretCheckTests` (synthetic tokens built by concatenation; a `Theory` of real shapes that must be blocked — `sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `xoxb-`, `AKIA…`, a three-part `eyJ…` JWT, a PEM private-key header, 64 hex characters, a 60-character base64 blob, `api_key=…`, `password: …`, `"token": "…"`, `https://user:pw0rd@host/…`, `?token=…`, `&sig=…` — and a `Theory` of harmless text that must stay: a URL with query and fragment, an email, an @handle, phone and long numbers, a GUID, a version, a 40-hex commit hash, a branch name, a file path, "the pin is 4821", "the token expired yesterday").
+
+- [ ] **Step 3b: Write `ReplayWorkingMemoryEditor.cs`**
+
+```csharp
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 /// <summary>One edit operation as the reflector returns it (<c>update</c>, <c>add</c>, <c>drop</c>, <c>retitle</c>).</summary>
@@ -2774,7 +2851,7 @@ public sealed record ReplayWorkingMemoryOps(IReadOnlyList<ReplayWorkingMemoryOp>
 
 /// <summary>
 /// Validates and applies edit operations exactly as the working-memory spec (A3.4) prescribes: refs only from the
-/// input (at most 3), secret-shaped text dropped (<see cref="VerifyText.HasSecretShape"/>), ops on unknown ids dropped,
+/// input (at most 3), secret-shaped text dropped (<see cref="ReplaySecretCheck"/>, the narrow rule), ops on unknown ids dropped,
 /// no truncation, threads not mentioned kept byte-identical; channels and times set by code from the refs' messages;
 /// threads past the TTL removed; output over the runaway guard keeps the previous version.
 /// </summary>
@@ -2836,7 +2913,7 @@ public static class ReplayWorkingMemoryEditor
 
     internal static int Size(ReplayWorkingMemoryState state) => state.Threads.Sum(t => t.Title.Length + t.State.Length);
 
-    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !VerifyText.HasSecretShape(text);
+    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !ReplaySecretCheck.HasSecret(text);
 
     private static ReplayWorkingMemoryThread Touch(ReplayWorkingMemoryThread thread, List<string> refs, Dictionary<string, ReplayMessage> messages, DateTimeOffset now) =>
         refs.Count == 0
@@ -6664,6 +6741,9 @@ bite-sized TDD steps with real code, following the conventions above) is:
   `ILlmClient`. Change only `ReplayRegistration.WorkingMemory` to return the adapter. Tests: adapter mapping round-trip and
   one `ApplyAsync` per update; rerun the timeline/runner tests unchanged. Keep `PrototypeReplayWorkingMemory` for A/B until
   the owner decides.
+- Replace `ReplaySecretCheck` (Task 7) with `WorkingMemorySecretCheck` from the merged feature in
+  `ReplayWorkingMemoryEditor` and delete `ReplaySecretCheck` and its tests (same narrow semantics: real secret shapes
+  only; URLs, emails, handles, numbers, identifiers kept).
 
 ### Remaining checks (DRAFT)
 - Self-review of the whole plan against the spec (coverage, placeholders, type consistency) was done for Tasks 0–14 only.

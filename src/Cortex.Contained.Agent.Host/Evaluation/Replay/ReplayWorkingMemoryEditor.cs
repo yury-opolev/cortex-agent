@@ -1,5 +1,3 @@
-using Cortex.Contained.Agent.Host.Consolidation;
-
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 /// <summary>One edit operation as the reflector returns it (<c>update</c>, <c>add</c>, <c>drop</c>, <c>retitle</c>).</summary>
@@ -10,7 +8,7 @@ public sealed record ReplayWorkingMemoryOps(IReadOnlyList<ReplayWorkingMemoryOp>
 
 /// <summary>
 /// Validates and applies edit operations exactly as the working-memory spec (A3.4) prescribes: refs only from the
-/// input (at most 3), secret-shaped text dropped (<see cref="VerifyText.HasSecretShape"/>), ops on unknown ids dropped,
+/// input (at most 3), secret-shaped text dropped (<see cref="ReplaySecretCheck"/>, the narrow rule), ops on unknown ids dropped,
 /// no truncation, threads not mentioned kept byte-identical; channels and times set by code from the refs' messages;
 /// threads past the TTL removed; output over the runaway guard keeps the previous version.
 /// </summary>
@@ -72,7 +70,7 @@ public static class ReplayWorkingMemoryEditor
 
     internal static int Size(ReplayWorkingMemoryState state) => state.Threads.Sum(t => t.Title.Length + t.State.Length);
 
-    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !VerifyText.HasSecretShape(text);
+    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !ReplaySecretCheck.HasSecret(text);
 
     private static ReplayWorkingMemoryThread Touch(ReplayWorkingMemoryThread thread, List<string> refs, Dictionary<string, ReplayMessage> messages, DateTimeOffset now) =>
         refs.Count == 0
