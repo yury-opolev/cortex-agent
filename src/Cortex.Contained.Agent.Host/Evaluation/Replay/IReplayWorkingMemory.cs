@@ -23,8 +23,8 @@ public sealed record ReplayWorkingMemoryProfile(int MaxThreads, bool Rich, int T
 /// <summary>
 /// The seam between the replay harness and working memory: one coalesced update of the previous version from the
 /// exchanges (time-ordered, private channels only) that completed since it. The harness owns the lag rule, coalescing,
-/// caching and rendering (<see cref="ReplayWorkingMemoryTimeline"/>, <c>ReplayWorkingMemoryRenderer</c>);
-/// implementations own only the update — today <c>PrototypeReplayWorkingMemory</c>, after the working-memory
+/// caching and rendering (<see cref="ReplayWorkingMemoryTimeline"/>, <see cref="ReplayWorkingMemoryRenderer"/>);
+/// implementations own only the update — today <see cref="PrototypeReplayWorkingMemory"/>, after the working-memory
 /// feature lands an adapter over the real <c>IWorkingMemoryReflector.ApplyAsync(previous, exchanges, now)</c>.
 /// Implementations never throw for provider failures: they return the previous version with <c>LastFailure</c>.
 /// </summary>

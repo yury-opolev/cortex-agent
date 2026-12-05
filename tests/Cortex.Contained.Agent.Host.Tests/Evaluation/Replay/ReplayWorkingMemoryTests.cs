@@ -75,7 +75,7 @@ public sealed class ReplayWorkingMemoryTests
     [Fact]
     public void Apply_OverTheRunawayGuard_KeepsThePreviousVersion()
     {
-        var next = ReplayWorkingMemoryEditor.Apply(Previous, new ReplayWorkingMemoryOps([new("update", "wm_gym", null, new string('a', 30_000), ["msg:2"])], null), Exchanges, Now, Profile, () => "wm_new");
+        var next = ReplayWorkingMemoryEditor.Apply(Previous, new ReplayWorkingMemoryOps([new("update", "wm_gym", null, string.Join(' ', Enumerable.Repeat("words", 6000)), ["msg:2"])], null), Exchanges, Now, Profile, () => "wm_new");
 
         Assert.Equal(3, next.Version);
         Assert.Equal("runaway", next.LastFailure);
