@@ -9,7 +9,7 @@ using Cortex.Contained.Contracts.Hub;
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
 
 /// <summary>
-/// Builds the reflector's input: owner messages whole, Emma's replies whole unless over <see cref="MaxAssistantChars"/>,
+/// Builds the reflector's input: owner messages whole, Emma's replies and coding-agent (external) messages whole unless over <see cref="MaxAssistantChars"/>,
 /// tool results and deliveries as content-free one-line digests with their <c>ev_</c> id; one line each, time order.
 /// </summary>
 public static class WorkingMemoryExchanges
@@ -81,11 +81,12 @@ public static class WorkingMemoryExchanges
             ? WorkingMemoryExchangeKind.Assistant
             : message.Category == MessageCategory.External ? WorkingMemoryExchangeKind.External : WorkingMemoryExchangeKind.Owner;
         var text = OneLine(message.Content);
-        if (kind == WorkingMemoryExchangeKind.Assistant && text.Length > MaxAssistantChars)
+        if (kind is WorkingMemoryExchangeKind.Assistant or WorkingMemoryExchangeKind.External && text.Length > MaxAssistantChars)
         {
+            var label = kind == WorkingMemoryExchangeKind.Assistant ? "reply" : "message";
             text = string.Concat(
                 text.AsSpan(0, MaxAssistantChars),
-                string.Create(CultureInfo.InvariantCulture, $" … [reply shortened: {text.Length - MaxAssistantChars} more characters]"));
+                string.Create(CultureInfo.InvariantCulture, $" … [{label} shortened: {text.Length - MaxAssistantChars} more characters]"));
         }
 
         return new WorkingMemoryExchange(MemorySources.Message(message.Id), kind, message.ChannelId, message.Timestamp, text);

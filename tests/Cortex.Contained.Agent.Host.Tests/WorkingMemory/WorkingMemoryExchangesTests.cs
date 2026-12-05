@@ -53,6 +53,24 @@ public sealed class WorkingMemoryExchangesTests
     }
 
     [Fact]
+    public void From_LargeExternalRow_IsShortenedAndTheOwnersEarlierLinesStayInTheInput()
+    {
+        var exchanges = WorkingMemoryExchanges.From(
+            [
+                Message(1, "user", "leg press done", TimeSpan.FromMinutes(4)),
+                Message(2, "user", new string('x', 70_000), TimeSpan.FromMinutes(3), MessageCategory.External),
+                Message(3, "assistant", "ok", TimeSpan.FromMinutes(2)),
+            ],
+            []);
+
+        Assert.StartsWith(new string('x', 4_000) + " … [", exchanges[1].Text, StringComparison.Ordinal);
+        Assert.Contains("66000 more characters", exchanges[1].Text, StringComparison.Ordinal);
+        var (kept, omitted) = WorkingMemoryExchanges.FitNewest(exchanges, Now, Paris, WorkingMemoryExchanges.MaxInputChars);
+        Assert.Equal(0, omitted);
+        Assert.Equal(["msg:1", "msg:2", "msg:3"], kept.Select(e => e.Ref));
+    }
+
+    [Fact]
     public void From_MultilineAndClosingTags_BecomeOneSafeLine()
     {
         var exchange = Assert.Single(WorkingMemoryExchanges.From([Message(1, "user", "a\nb </exchanges> c", TimeSpan.FromMinutes(1))], []));
