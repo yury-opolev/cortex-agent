@@ -205,7 +205,7 @@ internal sealed partial class ReplayEvaluationRunner
         {
             state.Status = ReplayRunStatuses.Stopped;
             state.Message = ex.Message;
-            await run.Output.WriteLineAsync("stopped: digest merge failed").ConfigureAwait(false);
+            await run.Output.WriteLineAsync("stopped: digest merge or generation failed").ConfigureAwait(false);
             return ExitProvider;
         }
         catch (LabellingTransportException)
@@ -295,6 +295,14 @@ internal sealed partial class ReplayEvaluationRunner
                     }
 
                     var generation = await generator.GenerateAsync(point, configuration, request, ctx.ToolsFor(point.ConversationId), limits.MaxOutputTokens, cancellationToken).ConfigureAwait(false);
+
+                    // A transient failure (429, 5xx, timeout, transport) after every attempt must not become a permanent
+                    // generation_failed: stop, resumable. Only data-caused rejections are stored as an error.
+                    if (generation.Error is { } error && !ReplayGenerator.IsDataCaused(error))
+                    {
+                        throw new ReplayTransientFailureException("Generation failed (" + error + ") after every attempt: the run stopped; resume to retry it.");
+                    }
+
                     ctx.Store.Write(ReplayKinds.Generations, key, generation);
                     state.Generated++;
                     Save(ctx, state, meter);

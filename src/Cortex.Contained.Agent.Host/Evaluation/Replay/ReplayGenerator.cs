@@ -91,6 +91,13 @@ public sealed partial class ReplayGenerator
             point.AfterPause, request.StateBlock, request.WorkingMemoryBlock, error);
     }
 
+    /// <summary>
+    /// True when a stored error label comes from the data (a request the provider rejects: HTTP 400, 413, 422), so
+    /// repeating it would fail the same way. Everything else — HTTP 429, 5xx, timeouts, credentials, transport — is
+    /// transient and stops the run resumably instead of becoming a permanent <c>generation_failed</c>.
+    /// </summary>
+    internal static bool IsDataCaused(string error) => error is "HTTP 400" or "HTTP 413" or "HTTP 422";
+
     internal static IReadOnlyList<LlmMessage> ColdCache(IReadOnlyList<LlmMessage> messages, string pointId) =>
         messages.Count > 0 && messages[0].Role == "system"
             ? [messages[0] with { Content = "[replay " + pointId + "]\n" + messages[0].Content }, .. messages.Skip(1)]

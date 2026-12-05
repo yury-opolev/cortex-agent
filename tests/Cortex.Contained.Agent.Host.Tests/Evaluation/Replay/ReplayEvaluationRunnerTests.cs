@@ -57,7 +57,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         : system.Contains("check one reply", StringComparison.Ordinal) ? """{"blockConfusion":false,"overuse":false}"""
         : string.Join("\n", DigestMerger.Headings.Select(h => h + "\n(none)"));
 
-    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null)
+    private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null, ReplayOptions? options = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -65,7 +65,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         models.ContextWindow.Returns(200_000);
         models.MaxOutputTokens.Returns(4096);
         var context = new ReplayRunnerContext(
-            new ReplayOptions { Models = ["claude-opus-5.5"] },
+            options ?? new ReplayOptions { Models = ["claude-opus-5.5"] },
             this.store,
             new ReplayCorpusReader(Store(this.messages)),
             knowledge ?? new ReplayKnowledgeBuilder(null, null),
@@ -164,6 +164,50 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         this.store.WriteState(state);
         Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
         Assert.Equal(8, this.llm.Streamed.Count);
+    }
+
+    [Fact]
+    public async Task RunAsync_UnknownCommand_IsRefusedAndLeavesTheStatusAlone()
+    {
+        var state = this.store.ReadState()!;
+        state.Status = ReplayRunStatuses.Completed;
+        this.store.WriteState(state);
+
+        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "simulate", "s1"), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitRefused, exit);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+    }
+
+    [Theory]
+    [InlineData("HTTP 529")]
+    [InlineData("HTTP 429")]
+    [InlineData("transport error")]
+    public async Task RunAsync_TransientGenerationFailure_StopsResumably_NothingPersisted(string label)
+    {
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = label.StartsWith("HTTP", StringComparison.Ordinal) ? label + " overloaded: body" : "connection reset" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        var state = this.store.ReadState()!;
+        Assert.Equal((ReplayRunStatuses.Stopped, 0), (state.Status, state.Generated));
+        Assert.Empty(this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations));
+        Assert.Contains(label, state.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("overloaded", state.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_DataCausedGenerationFailure_IsStoredAsAnErrorAndTheRunContinues()
+    {
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 400 prompt is too long" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var generations = this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations);
+        Assert.Equal(8, generations.Count);
+        Assert.All(generations, g => Assert.Equal("HTTP 400", g.Error));
     }
 
     [Fact]
