@@ -27,4 +27,12 @@ public sealed class WorkingMemoryTriggerPolicyTests
         Assert.Null(WorkingMemoryTriggerPolicy.ChannelFor(source, "discord-dm", ["discord-guild"], IsPrivate));
         Assert.Equal("discord-voice", WorkingMemoryTriggerPolicy.ChannelFor(source, "discord-dm", ["discord-guild", "discord-voice"], IsPrivate));
     }
+
+    [Theory]
+    [InlineData(AgentMessageSource.ScheduledTask)]
+    [InlineData(AgentMessageSource.SessionTimer)]
+    public void ChannelFor_BackgroundRunCreatedInTheGuild_NeverTriggers(AgentMessageSource source)
+    {
+        Assert.Null(WorkingMemoryTriggerPolicy.ChannelFor(source, "discord-guild", ["discord-dm"], IsPrivate));
+    }
 }

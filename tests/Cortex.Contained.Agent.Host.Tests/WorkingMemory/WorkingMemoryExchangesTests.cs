@@ -24,6 +24,17 @@ public sealed class WorkingMemoryExchangesTests
         new(seq, "ev_" + seq.ToString("D32", System.Globalization.CultureInfo.InvariantCulture), Now - ago, type, authorKind, authorId, "discord-dm", "run_1", null, null, null, payload);
 
     [Fact]
+    public void From_UnverifiedProactiveRows_AreLabelledExternalNotAssistant()
+    {
+        var exchanges = WorkingMemoryExchanges.From(
+            [Message(1, "assistant", "stored without an origin", TimeSpan.FromMinutes(2)), Message(2, "assistant", "ordinary", TimeSpan.FromMinutes(1))],
+            [],
+            unverifiedMessageIds: new HashSet<long> { 1 });
+
+        Assert.Equal([WorkingMemoryExchangeKind.External, WorkingMemoryExchangeKind.Assistant], exchanges.Select(e => e.Kind));
+    }
+
+    [Fact]
     public void From_Messages_MapsKindsRefsAndChannels()
     {
         var exchanges = WorkingMemoryExchanges.From(

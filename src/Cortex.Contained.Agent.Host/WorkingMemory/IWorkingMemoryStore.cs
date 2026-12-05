@@ -16,7 +16,17 @@ public sealed record WorkingMemoryInputQuery(long AfterMessageId, long AfterEven
 /// <param name="Events">First <c>delivery_attempted</c> and <c>tool_result</c> events, oldest first.</param>
 /// <param name="MessageCursor">Highest <c>Messages.Id</c> at read time.</param>
 /// <param name="EventCursor">Highest <c>Events.Seq</c> at read time.</param>
-public sealed record WorkingMemoryInputRows(IReadOnlyList<MessageRecord> Messages, IReadOnlyList<EventRecord> Events, long MessageCursor, long EventCursor);
+/// <param name="UnverifiedMessageIds">Proactive rows with no recorded origin run (older rows, or stored outside a run): read as external text.</param>
+public sealed record WorkingMemoryInputRows(
+    IReadOnlyList<MessageRecord> Messages,
+    IReadOnlyList<EventRecord> Events,
+    long MessageCursor,
+    long EventCursor,
+    IReadOnlySet<long>? UnverifiedMessageIds = null)
+{
+    /// <summary>The unverified row ids (never null).</summary>
+    public IReadOnlySet<long> UnverifiedMessageIds { get; } = UnverifiedMessageIds ?? new HashSet<long>();
+}
 
 /// <summary>Working-memory versions in <c>messages.db</c> (implemented by <c>MessageStore</c>).</summary>
 public interface IWorkingMemoryStore

@@ -33,6 +33,13 @@ public static class MessageEvents
             _ => run?.AuthorKind ?? AuthorKinds.Main,
         };
 
+        var payload = Describe(row.Role, row.Category, row.Content);
+        if (type == EventTypes.MessageSent && run?.ChannelId is { } origin)
+        {
+            // Where the run that produced this text came from (a proactive send is stored under its target channel).
+            payload["origin"] = origin;
+        }
+
         return new EventDraft(type, authorKind)
         {
             AuthorId = run is not null && authorKind == run.AuthorKind ? run.AuthorId : null,
@@ -40,7 +47,7 @@ public static class MessageEvents
             RunId = run?.RunId,
             MessageRowId = row.Id,
             Ts = row.Timestamp,
-            Payload = Describe(row.Role, row.Category, row.Content),
+            Payload = payload,
         };
     }
 

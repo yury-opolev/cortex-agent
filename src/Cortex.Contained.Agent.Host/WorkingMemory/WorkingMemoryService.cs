@@ -142,7 +142,7 @@ public sealed partial class WorkingMemoryService : BackgroundService, IWorkingMe
                     current.PrivateChannelIds,
                     MaxInputRows),
                 cancellationToken).ConfigureAwait(false);
-            var exchanges = WorkingMemoryExchanges.From(rows.Messages, rows.Events);
+            var exchanges = WorkingMemoryExchanges.From(rows.Messages, rows.Events, rows.UnverifiedMessageIds);
             if (exchanges.Count == 0)
             {
                 this.LogSkipped("no_exchanges", batch.Count);

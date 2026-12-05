@@ -79,6 +79,11 @@ changes cost no prompt-cache hits.
   `voice-default` (a set in config, `PrivateChannels`).
 - **Never rendered and never updated from `discord-guild`** (a server channel other people read). Unknown or new
   channels are treated as non-private until added to the set.
+- **The guild boundary holds for deliveries too.** A `send_message` from a guild turn is stored as a proactive row under its
+  *target* channel (say `discord-dm`) but its text may derive from the server. Each such row's insert event records the
+  origin channel of the run that sent it (`origin` in the content-free payload): rows from a run outside the private
+  channels are **excluded** from the reflector input; rows with no recorded origin (older rows, outside any run) are
+  kept but labelled **external**, not as Emma's own words. Timers and scheduled tasks created in the guild never trigger an update.
 - Background runs in private channels (timers, scheduled tasks, subagent follow-ups) **see** working memory; their
   deliveries **update** it. Subagents do not see it (they get task context).
 - Stored in the encrypted `messages.db`; sent only to the LLM provider already used; shown only to the signed-in

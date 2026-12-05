@@ -28,6 +28,11 @@ the cited exchanges, ranks threads (the model's `order`, then threads this updat
 fades threads untouched for 12 h and writes the next version optimistically (20 kept in `messages.db`). Nothing runs on the
 reply path; a turn renders the latest stored version.
 
+**Guild boundary.** A `send_message` from a guild turn to a private channel is stored under the target channel, so each
+message-sent event records the origin channel of its run. Such rows from a non-private origin are excluded from the
+reflector input; rows with no recorded origin (older rows) are labelled external, not as Emma's own words. Timers and
+scheduled tasks created in the guild never trigger an update.
+
 ## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
 
 | Switch | Config key (`Agent:WorkingMemory:…`) | Default |

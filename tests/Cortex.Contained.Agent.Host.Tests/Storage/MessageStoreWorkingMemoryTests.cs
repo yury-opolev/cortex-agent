@@ -215,6 +215,46 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ReadInput_ProactiveRows_FollowTheOriginOfTheRunThatSentThem()
+    {
+        long fromPrivate;
+        long fromGuild;
+        long legacy;
+        using (RunScope.Begin(new RunProvenance("run_private", AuthorKinds.Main, null, "discord-dm", null)))
+        {
+            fromPrivate = await this.SaveAsync("webchat-default", "assistant", "from a private turn", TimeSpan.FromMinutes(5), MessageCategory.Proactive);
+        }
+
+        using (RunScope.Begin(new RunProvenance("run_guild", AuthorKinds.Main, null, "discord-guild", null)))
+        {
+            fromGuild = await this.SaveAsync("discord-dm", "assistant", "text derived from server chatter", TimeSpan.FromMinutes(4), MessageCategory.Proactive);
+        }
+
+        legacy = await this.SaveAsync("discord-dm", "assistant", "stored outside any run", TimeSpan.FromMinutes(3), MessageCategory.Proactive);
+
+        var rows = await this.ReadAsync();
+
+        Assert.Equal([fromPrivate, legacy], rows.Messages.Select(m => m.Id));
+        Assert.DoesNotContain(fromGuild, rows.Messages.Select(m => m.Id));
+        Assert.Equal([legacy], rows.UnverifiedMessageIds.OrderBy(i => i));
+    }
+
+    [Fact]
+    public async Task ReadInput_OrdinaryReplies_AreNeverUnverified()
+    {
+        long reply;
+        using (RunScope.Begin(new RunProvenance("run_dm", AuthorKinds.Main, null, "discord-dm", null)))
+        {
+            reply = await this.SaveAsync("discord-dm", "assistant", "an ordinary reply", TimeSpan.FromMinutes(2));
+        }
+
+        var rows = await this.ReadAsync();
+
+        Assert.Equal([reply], rows.Messages.Select(m => m.Id));
+        Assert.Empty(rows.UnverifiedMessageIds);
+    }
+
+    [Fact]
     public async Task ReadInput_StartsAfterTheCursors_AndSkipsRowsOlderThanNotBefore()
     {
         var first = await this.SaveAsync("discord-dm", "user", "old", TimeSpan.FromMinutes(5));

@@ -99,15 +99,29 @@ public sealed partial class MessageStore : IWorkingMemoryStore
         var channels = JsonSerializer.Serialize(query.Channels);
         var notBefore = SqliteDateTimeText.Format(query.NotBefore);
 
+        // A proactive (send_message) row is stored under its TARGET channel, but the text may derive from the run's own
+        // channel. Its insert event records that origin: a row from a run outside the private channels (a guild turn that
+        // sent to a private channel) is left out; a row with no recorded origin (stored before the marker existed, or
+        // outside any run) is kept but reported as unverified, so it is read as external text, not as Emma's own words.
         var messages = new List<MessageRecord>();
+        var unverified = new HashSet<long>();
         await using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls
-                FROM Messages
-                WHERE Id > @after AND Id <= @max AND Timestamp >= @notBefore
-                  AND Role IN ('user', 'assistant') AND Category IN (0, 3, 7)
-                  AND ChannelId IN (SELECT value FROM json_each(@channels))
+                SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls,
+                       CASE WHEN Category = 3 AND Origin IS NULL THEN 1 ELSE 0 END AS Unverified
+                FROM (
+                    SELECT m.Id, m.UserId, m.ChannelId, m.Role, m.Content, m.Timestamp, m.MessageId, m.Category, m.ToolCalls,
+                           CASE WHEN m.Category = 3
+                                THEN (SELECT json_extract(e.Payload, '$.origin') FROM Events e
+                                      WHERE e.MessageRowId = m.Id AND e.Type = 'message_sent' ORDER BY e.Seq LIMIT 1)
+                           END AS Origin
+                    FROM Messages m
+                    WHERE m.Id > @after AND m.Id <= @max AND m.Timestamp >= @notBefore
+                      AND m.Role IN ('user', 'assistant') AND m.Category IN (0, 3, 7)
+                      AND m.ChannelId IN (SELECT value FROM json_each(@channels))
+                )
+                WHERE Origin IS NULL OR Origin IN (SELECT value FROM json_each(@channels))
                 ORDER BY Id DESC
                 LIMIT @limit;
                 """;
@@ -119,7 +133,12 @@ public sealed partial class MessageStore : IWorkingMemoryStore
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                messages.Add(ReadRecord(reader));
+                var record = ReadRecord(reader);
+                messages.Add(record);
+                if (reader.GetInt32(9) == 1)
+                {
+                    unverified.Add(record.Id);
+                }
             }
         }
 
@@ -153,7 +172,8 @@ public sealed partial class MessageStore : IWorkingMemoryStore
             messages,
             events,
             Math.Max(maxMessageId, query.AfterMessageId),
-            Math.Max(maxEventSeq, query.AfterEventSeq));
+            Math.Max(maxEventSeq, query.AfterEventSeq),
+            unverified);
     }
 
     /// <summary>Clears inside an open write transaction (also called by the purge transaction).</summary>

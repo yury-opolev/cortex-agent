@@ -21,12 +21,12 @@ public static class WorkingMemoryExchanges
     public const int MaxInputChars = 60_000;
 
     /// <summary>The exchanges of <paramref name="messages"/> and <paramref name="events"/>, oldest first.</summary>
-    public static IReadOnlyList<WorkingMemoryExchange> From(IReadOnlyList<MessageRecord> messages, IReadOnlyList<EventRecord> events)
+    public static IReadOnlyList<WorkingMemoryExchange> From(IReadOnlyList<MessageRecord> messages, IReadOnlyList<EventRecord> events, IReadOnlySet<long>? unverifiedMessageIds = null)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(events);
         var result = new List<WorkingMemoryExchange>(messages.Count + events.Count);
-        result.AddRange(messages.Select(FromMessage));
+        result.AddRange(messages.Select(m => FromMessage(m, unverifiedMessageIds?.Contains(m.Id) == true)));
         foreach (var record in events)
         {
             if (FromEvent(record) is { } exchange)
@@ -75,10 +75,10 @@ public static class WorkingMemoryExchanges
         _ => "delivery",
     };
 
-    private static WorkingMemoryExchange FromMessage(MessageRecord message)
+    private static WorkingMemoryExchange FromMessage(MessageRecord message, bool unverified)
     {
         var kind = string.Equals(message.Role, "assistant", StringComparison.Ordinal)
-            ? WorkingMemoryExchangeKind.Assistant
+            ? unverified ? WorkingMemoryExchangeKind.External : WorkingMemoryExchangeKind.Assistant
             : message.Category == MessageCategory.External ? WorkingMemoryExchangeKind.External : WorkingMemoryExchangeKind.Owner;
         var text = OneLine(message.Content);
         if (kind is WorkingMemoryExchangeKind.Assistant or WorkingMemoryExchangeKind.External && text.Length > MaxAssistantChars)
