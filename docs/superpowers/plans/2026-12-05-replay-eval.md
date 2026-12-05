@@ -387,6 +387,11 @@ public sealed class ReplayOptions
             return "Evaluation:Replay:PrivateChannels must not contain blank or duplicate entries.";
         }
 
+        if (channels.Any(c => string.Equals(c.Trim(), "discord-guild", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Evaluation:Replay:PrivateChannels must not contain discord-guild (guild messages never feed working memory).";
+        }
+
         if (this.TrimRatio is <= 0 or >= 1)
         {
             return "Evaluation:Replay:TrimRatio must be between 0 and 1 (exclusive).";
@@ -516,7 +521,7 @@ public static class ReplayMatrix
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayMatrixTests"`
 Expected: PASS (6 tests).
 
-Also add `ReplayOptionsTests.cs` (binds `ReplayOptions` from an in-memory `IConfiguration` through `services.Configure<ReplayOptions>`): a configured `Models`/`PrivateChannels` list replaces the defaults instead of appending (the lists start empty; `EffectiveModels`/`EffectivePrivateChannels` fall back to the defaults), nothing configured gives the 8 default configurations, and `Validate()` rejects duplicate (case-insensitive) models and duplicate or blank private channels.
+Also add `ReplayOptionsTests.cs` (binds `ReplayOptions` from an in-memory `IConfiguration` through `services.Configure<ReplayOptions>`): a configured `Models`/`PrivateChannels` list replaces the defaults instead of appending (the lists start empty; `EffectiveModels`/`EffectivePrivateChannels` fall back to the defaults), nothing configured gives the 8 default configurations, and `Validate()` rejects duplicate (case-insensitive) models, duplicate or blank private channels and `discord-guild` (any case) among the private channels.
 
 - [ ] **Step 6: Commit**
 
@@ -1768,6 +1773,15 @@ public sealed class ReplayWindowTests
     }
 
     [Fact]
+    public void Baseline_ShortWindowOrShortSegment_EvictsNothingLikeTheLiveCompaction()
+    {
+        var policy = new BaselineCompactionPolicy(1000, new ConversationCompactionConfig { PreserveRecentTurns = 4, PreserveBudgetRatio = 0.25 });
+
+        Assert.Empty(policy.SelectEviction(Turns(2, 400), 2000));
+        Assert.Empty(new BaselineCompactionPolicy(10_000, new ConversationCompactionConfig { PreserveRecentTurns = 4, PreserveBudgetRatio = 0.25 }).SelectEviction(Turns(4, 400), 8000));
+    }
+
+    [Fact]
     public void For_SettingWithABudget_IsTheBudgetPolicy()
     {
         var settings = ReplayMatrix.Settings(new ReplayOptions()).ToDictionary(s => s.Id);
@@ -1808,6 +1822,9 @@ internal interface IReplayWindowPolicy
 /// </summary>
 internal sealed class BaselineCompactionPolicy : IReplayWindowPolicy
 {
+    internal const int MinWindowMessages = 6;
+    internal const int MinSegmentMessages = 4;
+
     private readonly int contextWindow;
     private readonly ConversationCompactionConfig config;
 
@@ -1820,14 +1837,17 @@ internal sealed class BaselineCompactionPolicy : IReplayWindowPolicy
     public IReadOnlyList<LlmMessage> SelectEviction(IReadOnlyList<LlmMessage> window, int fixedTokens)
     {
         ArgumentNullException.ThrowIfNull(window);
+
+        // The live compaction never runs on a window shorter than MinWindowMessages and never evicts fewer than
+        // MinSegmentMessages (CompactionOrchestrator.CompactCoreAsync).
         var threshold = (int)(this.contextWindow * CompactionOrchestrator.CompactionThreshold);
-        if (fixedTokens + TokenEstimator.EstimateTokens(window) < threshold)
+        if (window.Count < MinWindowMessages || fixedTokens + TokenEstimator.EstimateTokens(window) < threshold)
         {
             return [];
         }
 
         var (segment, _) = EvictionSplitter.Split(window, this.config.PreserveRecentTurns, (int)(this.contextWindow * this.config.PreserveBudgetRatio));
-        return segment;
+        return segment.Count < MinSegmentMessages ? [] : segment;
     }
 }
 

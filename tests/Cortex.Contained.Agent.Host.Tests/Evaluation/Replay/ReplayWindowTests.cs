@@ -67,6 +67,15 @@ public sealed class ReplayWindowTests
     }
 
     [Fact]
+    public void Baseline_ShortWindowOrShortSegment_EvictsNothingLikeTheLiveCompaction()
+    {
+        var policy = new BaselineCompactionPolicy(1000, new ConversationCompactionConfig { PreserveRecentTurns = 4, PreserveBudgetRatio = 0.25 });
+
+        Assert.Empty(policy.SelectEviction(Turns(2, 400), 2000));
+        Assert.Empty(new BaselineCompactionPolicy(10_000, new ConversationCompactionConfig { PreserveRecentTurns = 4, PreserveBudgetRatio = 0.25 }).SelectEviction(Turns(4, 400), 8000));
+    }
+
+    [Fact]
     public void For_SettingWithABudget_IsTheBudgetPolicy()
     {
         var settings = ReplayMatrix.Settings(new ReplayOptions()).ToDictionary(s => s.Id);

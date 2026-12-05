@@ -20,6 +20,9 @@ internal interface IReplayWindowPolicy
 /// </summary>
 internal sealed class BaselineCompactionPolicy : IReplayWindowPolicy
 {
+    internal const int MinWindowMessages = 6;
+    internal const int MinSegmentMessages = 4;
+
     private readonly int contextWindow;
     private readonly ConversationCompactionConfig config;
 
@@ -32,14 +35,17 @@ internal sealed class BaselineCompactionPolicy : IReplayWindowPolicy
     public IReadOnlyList<LlmMessage> SelectEviction(IReadOnlyList<LlmMessage> window, int fixedTokens)
     {
         ArgumentNullException.ThrowIfNull(window);
+
+        // The live compaction never runs on a window shorter than MinWindowMessages and never evicts fewer than
+        // MinSegmentMessages (CompactionOrchestrator.CompactCoreAsync).
         var threshold = (int)(this.contextWindow * CompactionOrchestrator.CompactionThreshold);
-        if (fixedTokens + TokenEstimator.EstimateTokens(window) < threshold)
+        if (window.Count < MinWindowMessages || fixedTokens + TokenEstimator.EstimateTokens(window) < threshold)
         {
             return [];
         }
 
         var (segment, _) = EvictionSplitter.Split(window, this.config.PreserveRecentTurns, (int)(this.contextWindow * this.config.PreserveBudgetRatio));
-        return segment;
+        return segment.Count < MinSegmentMessages ? [] : segment;
     }
 }
 

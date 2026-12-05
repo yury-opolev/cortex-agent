@@ -139,6 +139,11 @@ public sealed class ReplayOptions
             return "Evaluation:Replay:PrivateChannels must not contain blank or duplicate entries.";
         }
 
+        if (channels.Any(c => string.Equals(c.Trim(), "discord-guild", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Evaluation:Replay:PrivateChannels must not contain discord-guild (guild messages never feed working memory).";
+        }
+
         if (this.TrimRatio is <= 0 or >= 1)
         {
             return "Evaluation:Replay:TrimRatio must be between 0 and 1 (exclusive).";

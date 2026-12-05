@@ -53,6 +53,14 @@ public sealed class ReplayOptionsTests
         Assert.NotNull(new ReplayOptions { Models = ["claude-opus-5.5", "Claude-Opus-5.5"] }.Validate());
     }
 
+    [Theory]
+    [InlineData("discord-guild")]
+    [InlineData("Discord-Guild")]
+    public void Validate_GuildInThePrivateChannels_ReturnsAnError(string guild)
+    {
+        Assert.NotNull(new ReplayOptions { PrivateChannels = ["discord-dm", guild] }.Validate());
+    }
+
     [Fact]
     public void Validate_DuplicateOrBlankPrivateChannels_ReturnsAnError()
     {
