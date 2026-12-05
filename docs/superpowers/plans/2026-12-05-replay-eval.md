@@ -1922,7 +1922,7 @@ internal sealed class ReplayWindow
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayWindowTests"`
-Expected: PASS (6 tests).
+Expected: PASS (7 tests).
 
 - [ ] **Step 5: Commit**
 
@@ -3181,7 +3181,7 @@ In `IReplayWorkingMemory.cs`, change `<c>ReplayWorkingMemoryRenderer</c>` back t
 - [ ] **Step 6: Run the tests to verify they pass**
 
 Run: `dotnet test tests\Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~Evaluation.Replay.ReplayWorkingMemory"`
-Expected: PASS (16 tests: 11 here + 5 timeline).
+Expected: PASS (20 tests: 12 here + 8 timeline; plus the 30-odd `ReplaySecretCheckTests` cases when the filter includes them).
 
 - [ ] **Step 7: Commit**
 
