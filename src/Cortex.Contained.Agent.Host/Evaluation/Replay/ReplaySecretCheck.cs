@@ -6,29 +6,42 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 /// The secret filter for replayed working-memory text, semantically identical to the working-memory feature's
 /// <c>WorkingMemorySecretCheck</c> (rules copied verbatim, the redactor's provider-token patterns inlined; parity is
 /// pinned by <c>ReplaySecretCheckTests</c>, ported from that class's tests). Deliberately narrower than the long-term
-/// memory guard (<c>VerifyText.HasSecretShape</c>): URLs, @handles, e-mails, phone numbers, long numbers, branch and
-/// file names, GUIDs, version strings and commit hashes are normal content. Only real secret shapes block: known
-/// provider key/token formats, JWTs, <c>password=…</c> / "the password is …" assignments whose value looks like a
-/// secret (6+ characters with a digit or a symbol; plain words do not count), URLs that carry credentials, and long
-/// base64/hex blobs (git object ids of 40 or 64 hex digits excepted). Replaced by <c>WorkingMemorySecretCheck</c>
-/// once that feature is merged (plan Task 18).
+/// memory guard (<c>VerifyText.HasSecretShape</c>): working memory is the owner's visible, short-lived notes, where
+/// URLs, @handles, e-mails, phone numbers, long numbers, branch and file names, GUIDs, version strings and commit
+/// hashes are normal content. Only real secret shapes block: known provider key/token formats (the redactor's rules),
+/// JWTs, <c>password=…</c> / "the password is …" assignments whose value looks like a secret (6+ characters with a
+/// digit or a symbol; plain words do not count), URLs that carry credentials, and long base64/hex blobs (git object ids
+/// of 40 or 64 hex digits excepted). Replaced by <c>WorkingMemorySecretCheck</c> once that feature is merged (plan Task 18).
 /// </summary>
 internal static partial class ReplaySecretCheck
 {
     // Symbols that make a value look like a password rather than a word (hyphen, underscore and dot do not count).
     private const string Symbols = "!@#$%^&*+=~|\\<>?/";
 
-    /// <summary>True when <paramref name="text"/> holds a real secret shape.</summary>
+    // Below this share of class changes a slash path reads like words, not like random base64.
+    private const double PathChangeRatio = 0.4;
+
+    /// <summary>
+    /// True when <paramref name="text"/> holds a real secret shape. A regex timeout (pathological input) counts as a secret, so
+    /// only the op being checked is dropped — it never throws into the update.
+    /// </summary>
     public static bool HasSecret(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return HasProviderTokenShape(text)
-            || Jwt().IsMatch(text)
-            || BotAndPaymentTokens().IsMatch(text)
-            || HasSecretAssignment(text)
-            || UrlUserInfo().IsMatch(text)
-            || UrlSecretParameter().IsMatch(text)
-            || HasBlob(text);
+        try
+        {
+            return HasProviderTokenShape(text)
+                || Jwt().IsMatch(text)
+                || BotAndPaymentTokens().IsMatch(text)
+                || HasSecretAssignment(text)
+                || UrlUserInfo().IsMatch(text)
+                || UrlSecretParameter().IsMatch(text)
+                || HasBlob(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
     }
 
     // Inlined from SensitiveDataRedactor.HasProviderTokenShape (the redactor's ApiKeyPrefixPattern and ProviderTokenPattern).
@@ -56,20 +69,63 @@ internal static partial class ReplaySecretCheck
         return value.Length >= 6 && value.Any(c => char.IsAsciiDigit(c) || Symbols.Contains(c, StringComparison.Ordinal));
     }
 
-    // A URL or a path with 3+ slashes is judged per "/" segment (a commit URL or an Azure resource path is not one blob);
-    // other tokens are judged whole, so a slash-bearing base64 secret (an AWS secret key) is still caught.
+    // A URL, or a slash path that reads like words (it has "." "-" "_" ":" or few case/digit changes), is judged per "/"
+    // segment: a commit URL or an Azure resource path is not one blob. Everything else is judged whole, so a bare
+    // slash-bearing base64 secret (an AWS secret key, an Azure storage key — "+" or "=" padding, random case/digit mix)
+    // and an "AccountKey=…" connection string are still caught however many "/" they contain.
     private static bool HasBlob(string text)
     {
         foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
-            var pathLike = token.Contains("://", StringComparison.Ordinal) || token.Count(c => c == '/') >= 3;
-            if (pathLike ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
+            if (IsPathLike(token) ? token.Split('/').Any(HasBlobRun) : HasBlobRun(token))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool IsPathLike(string token)
+    {
+        if (token.Contains("://", StringComparison.Ordinal) && !token.Contains(';', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (token.Count(c => c == '/') < 3 || token.Contains('+', StringComparison.Ordinal) || token.Contains('=', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return token.Any(c => c is '.' or '-' or '_' or ':') || CaseDigitChangeRatio(token) < PathChangeRatio;
+    }
+
+    // Random base64 changes class (lower / upper / digit) between ~70% of its characters, words and camelCase names ~10-25%.
+    private static double CaseDigitChangeRatio(string token)
+    {
+        var changes = 0;
+        var length = 0;
+        var previous = -1;
+        foreach (var c in token)
+        {
+            if (c == '/')
+            {
+                previous = -1;
+                continue;
+            }
+
+            var kind = char.IsAsciiDigit(c) ? 0 : char.IsAsciiLetterUpper(c) ? 1 : 2;
+            length++;
+            if (previous >= 0 && previous != kind)
+            {
+                changes++;
+            }
+
+            previous = kind;
+        }
+
+        return length == 0 ? 0 : (double)changes / length;
     }
 
     private static bool HasBlobRun(string text)
@@ -112,8 +168,9 @@ internal static partial class ReplaySecretCheck
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex Jwt();
 
-    // A keyword (singular or plural), then "=" / ":" or "is" / "was", then one token.
-    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b\s*[=:]?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
+    // A keyword (singular or plural), then "=" / ":" or "is" / "was" (optionally followed by "=" / ":"), then one token.
+    // Written without adjacent optional whitespace runs, so long whitespace cannot backtrack quadratically.
+    [GeneratedRegex(@"\b(?:api[_\-]?key|token|secret|password|passwd|pwd|passphrase|passcode|credential)s?\b(?:\s*[=:]|\s+(?:is|was)\b(?:\s*[=:])?)\s*(?<value>\S+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 100)]
     private static partial Regex SecretAssignment();
 
     // https://user:pass@host

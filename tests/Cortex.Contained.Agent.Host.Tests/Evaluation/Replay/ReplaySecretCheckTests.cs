@@ -58,6 +58,10 @@ public sealed class ReplaySecretCheckTests
         "https://h/x?a=1&api_key=abc123def",
         "https://h/x?signature=abc123def",
         "aws secret Zk9mQ2xT7vLpB4nC8dRf" + "/" + "H3jW6sYe1uGa5oIt0Kb2",
+        "aws secret " + "Zk9mQ2xT7v" + "/" + "LpB4nC8dRf" + "/" + "H3jW6sYe1u" + "/" + "Ga5oIt0KbQ",
+        "azure key " + string.Concat(Enumerable.Repeat("Qx7/Lm2pZk9", 8)) + "==",
+        "DefaultEndpointsProtocol=https;AccountName=cortexprod;AccountKey=" + string.Concat(Enumerable.Repeat("Qx7/Lm2pZk9", 8)) + "==;EndpointSuffix=core.windows.net",
+        "AccountKey=" + string.Concat(Enumerable.Repeat("Qx7/Lm2pZk9", 8)) + ";BlobEndpoint=https://cortexprod.blob.core.windows.net/",
         "token: s3cr3t!",
         "secret=Tr0ub4dor3",
         "refresh-token: xk39dj2q",
@@ -71,6 +75,33 @@ public sealed class ReplaySecretCheckTests
     public static IEnumerable<object[]> Allowed() => AllowedTexts.Select(t => new object[] { t });
 
     public static IEnumerable<object[]> Secrets() => SecretTexts.Select(t => new object[] { t });
+
+    [Fact]
+    public void HasSecret_LongWhitespaceAfterAKeyword_CompletesFastAndNeverThrows()
+    {
+        var spaces = new string(' ', 20_000);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = new[]
+        {
+            ReplaySecretCheck.HasSecret("the password is" + spaces + "ok"),
+            ReplaySecretCheck.HasSecret("token" + spaces + "x"),
+            ReplaySecretCheck.HasSecret("the password is" + spaces),
+            ReplaySecretCheck.HasSecret("secret was" + spaces + "\n" + spaces),
+        };
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"took {started.Elapsed}");
+        Assert.All(results, Assert.False);
+    }
+
+    [Theory]
+    [InlineData("the password is = hunter22")]
+    [InlineData("the password was: hunter22")]
+    [InlineData("password is   =   hunter22")]
+    public void HasSecret_KeywordIsThenSeparator_IsStillBlocked(string text)
+    {
+        Assert.True(ReplaySecretCheck.HasSecret(text));
+    }
 
     [Theory]
     [MemberData(nameof(Allowed))]
