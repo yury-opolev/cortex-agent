@@ -65,6 +65,14 @@ internal sealed class ReplayDigestReplayer
         else
         {
             this.meter.EnsureWithinBudget();
+
+            // A provider failure or timeout is transient: later digests would build on a fallback, so stop (resumable)
+            // and recompute on resume. An invalid answer is a property of the data and stays cached as a fallback.
+            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
+            {
+                throw new ReplayTransientFailureException("The digest merge failed (" + (merge.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.");
+            }
+
             next = DigestCoverage.Extend(
                 previous,
                 segment,
@@ -76,12 +84,6 @@ internal sealed class ReplayDigestReplayer
                 now,
                 windowStart);
             this.Failures++;
-
-            // Provider failures and timeouts are transient: used for this pass, recomputed on resume.
-            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
-            {
-                return next;
-            }
         }
 
         this.store.Write(ReplayKinds.Digests, key, next);

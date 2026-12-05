@@ -959,6 +959,28 @@ public sealed class ReplayBudgetExceededException : Exception
     }
 }
 
+/// <summary>
+/// Thrown when infrastructure the replay builds on (the digest merge) fails for a transient reason (provider error,
+/// timeout): continuing would build later digests on a fallback, so the run stops, resumable. Carries a reason label
+/// only, never text from the data.
+/// </summary>
+public sealed class ReplayTransientFailureException : Exception
+{
+    public ReplayTransientFailureException()
+    {
+    }
+
+    public ReplayTransientFailureException(string message)
+        : base(message)
+    {
+    }
+
+    public ReplayTransientFailureException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
 /// <summary>Spent money of one run (thread-safe): every call's usage at the configured prices; a hard budget stop.</summary>
 public sealed class ReplayCostMeter
 {
@@ -2024,11 +2046,13 @@ public sealed class ReplayDigestReplayerTests : IDisposable
     }
 
     [Fact]
-    public async Task MergeAsync_ProviderFailure_FallsBackButIsNotCached()
+    public async Task MergeAsync_ProviderFailure_StopsTheRunResumably_NothingCached()
     {
         this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "boom" };
-        var failed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
-        Assert.Equal(DigestSources.Fallback, failed!.Source);
+        var failure = await Assert.ThrowsAsync<ReplayTransientFailureException>(() => this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+        Assert.Contains("llm_error", failure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("boom", failure.Message, StringComparison.Ordinal);
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k3"));
 
         this.llm.Complete = _ => new LlmCompletionResult { Success = true, Content = string.Join("\n", DigestMerger.Headings.Select(h => h + "\n- merged")) };
         var resumed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
@@ -2140,6 +2164,14 @@ internal sealed class ReplayDigestReplayer
         else
         {
             this.meter.EnsureWithinBudget();
+
+            // A provider failure or timeout is transient: later digests would build on a fallback, so stop (resumable)
+            // and recompute on resume. An invalid answer is a property of the data and stays cached as a fallback.
+            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
+            {
+                throw new ReplayTransientFailureException("The digest merge failed (" + (merge.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.");
+            }
+
             next = DigestCoverage.Extend(
                 previous,
                 segment,
@@ -2151,12 +2183,6 @@ internal sealed class ReplayDigestReplayer
                 now,
                 windowStart);
             this.Failures++;
-
-            // Provider failures and timeouts are transient: used for this pass, recomputed on resume.
-            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
-            {
-                return next;
-            }
         }
 
         this.store.Write(ReplayKinds.Digests, key, next);

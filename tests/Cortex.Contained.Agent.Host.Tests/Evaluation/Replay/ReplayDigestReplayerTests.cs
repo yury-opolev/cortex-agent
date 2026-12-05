@@ -79,11 +79,13 @@ public sealed class ReplayDigestReplayerTests : IDisposable
     }
 
     [Fact]
-    public async Task MergeAsync_ProviderFailure_FallsBackButIsNotCached()
+    public async Task MergeAsync_ProviderFailure_StopsTheRunResumably_NothingCached()
     {
         this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "boom" };
-        var failed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
-        Assert.Equal(DigestSources.Fallback, failed!.Source);
+        var failure = await Assert.ThrowsAsync<ReplayTransientFailureException>(() => this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+        Assert.Contains("llm_error", failure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("boom", failure.Message, StringComparison.Ordinal);
+        Assert.False(new ReplayRunStore(this.dir, () => EvalProtection.Plaintext).Exists(ReplayKinds.Digests, "k3"));
 
         this.llm.Complete = _ => new LlmCompletionResult { Success = true, Content = string.Join("\n", DigestMerger.Headings.Select(h => h + "\n- merged")) };
         var resumed = await this.Replayer().MergeAsync("k3", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);

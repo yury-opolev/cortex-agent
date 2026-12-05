@@ -21,6 +21,28 @@ public sealed class ReplayBudgetExceededException : Exception
     }
 }
 
+/// <summary>
+/// Thrown when infrastructure the replay builds on (the digest merge) fails for a transient reason (provider error,
+/// timeout): continuing would build later digests on a fallback, so the run stops, resumable. Carries a reason label
+/// only, never text from the data.
+/// </summary>
+public sealed class ReplayTransientFailureException : Exception
+{
+    public ReplayTransientFailureException()
+    {
+    }
+
+    public ReplayTransientFailureException(string message)
+        : base(message)
+    {
+    }
+
+    public ReplayTransientFailureException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
 /// <summary>Spent money of one run (thread-safe): every call's usage at the configured prices; a hard budget stop.</summary>
 public sealed class ReplayCostMeter
 {
