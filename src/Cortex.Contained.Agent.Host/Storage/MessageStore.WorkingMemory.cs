@@ -154,12 +154,20 @@ public sealed partial class MessageStore : IWorkingMemoryStore
     {
         long lastVersion;
         long deleted;
-        await using (var stats = this.WriterCommand(transaction, "SELECT COALESCE(MAX(Version), 0), COALESCE(SUM(CASE WHEN Coalesced > 0 THEN 1 ELSE 0 END), 0) FROM WorkingMemoryVersions;"))
+        string? latestThreads;
+        await using (var stats = this.WriterCommand(transaction, "SELECT COALESCE(MAX(Version), 0), COALESCE(SUM(CASE WHEN Coalesced > 0 THEN 1 ELSE 0 END), 0), (SELECT Threads FROM WorkingMemoryVersions ORDER BY Version DESC LIMIT 1) FROM WorkingMemoryVersions;"))
         {
             await using var reader = await stats.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
             lastVersion = reader.GetInt64(0);
             deleted = reader.GetInt64(1);
+            latestThreads = reader.IsDBNull(2) ? null : reader.GetString(2);
+        }
+
+        // Never used, or already cleared: no new marker and no event (a reset with the feature off must leave no trace).
+        if (deleted == 0 && (latestThreads is null || WorkingMemoryJson.Deserialize(latestThreads).Count == 0))
+        {
+            return 0;
         }
 
         await using (var delete = this.WriterCommand(transaction, "DELETE FROM WorkingMemoryVersions;"))

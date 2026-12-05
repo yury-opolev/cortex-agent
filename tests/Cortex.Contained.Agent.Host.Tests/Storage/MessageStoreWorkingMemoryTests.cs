@@ -116,6 +116,35 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Clear_NothingToClear_WritesNoMarkerAndNoEvent()
+    {
+        Assert.Equal(0, await this.store.ClearWorkingMemoryAsync("reset", Now, CancellationToken.None));
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+
+        await this.store.TryWriteWorkingMemoryAsync(Version(1), 0, CancellationToken.None);
+        await this.store.ClearWorkingMemoryAsync("owner", Now, CancellationToken.None);
+        Assert.Equal(1, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+
+        Assert.Equal(0, await this.store.ClearWorkingMemoryAsync("reset_all", Now, CancellationToken.None));
+
+        Assert.Equal(2, (await this.store.GetLatestWorkingMemoryAsync(CancellationToken.None))!.Version);
+        Assert.Equal(1, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
+        Assert.Equal(1, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+    }
+
+    [Fact]
+    public async Task Purge_NothingInWorkingMemory_WritesNoMarkerAndNoEvent()
+    {
+        await this.SaveAsync("discord-dm", "user", "hi", TimeSpan.FromMinutes(1));
+
+        await this.store.PurgeAsync(new MessagePurgeRequest(new HistoryPurgeScope("discord-dm", null)), CancellationToken.None);
+
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM WorkingMemoryVersions;"));
+        Assert.Equal(0, await this.CountAsync("SELECT COUNT(*) FROM Events WHERE Type = 'working_memory_cleared';"));
+    }
+
+    [Fact]
     public async Task Clear_AnInFlightWriterConflicts()
     {
         await this.store.TryWriteWorkingMemoryAsync(Version(1), 0, CancellationToken.None);

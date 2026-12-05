@@ -33,7 +33,8 @@ public interface IWorkingMemoryStore
 
     /// <summary>
     /// Deletes every version and writes an empty marker version (next number, cursors at the current maxima) so the
-    /// next update starts after the clear; returns how many non-marker versions were deleted.
+    /// next update starts after the clear; returns how many non-marker versions were deleted. A no-op (nothing stored, or the latest
+    /// version is already empty) writes no marker and no event.
     /// </summary>
     Task<int> ClearWorkingMemoryAsync(string reason, DateTimeOffset now, CancellationToken cancellationToken);
 
