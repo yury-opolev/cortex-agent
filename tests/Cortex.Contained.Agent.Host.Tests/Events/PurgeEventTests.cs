@@ -128,8 +128,8 @@ public sealed class PurgeEventTests : IAsyncDisposable
         await this.store.PurgeAsync(new MessagePurgeRequest(HistoryPurgeScope.All) { Replacement = replacement }, CancellationToken.None);
 
         var events = await this.AllEventsAsync();
-        Assert.Equal([EventTypes.HistoryPurged, EventTypes.LegacyImport], events.Select(e => e.Type));
-        Assert.Equal(1, (long?)events[0].Payload["replacementRows"]);
+        Assert.Equal([EventTypes.WorkingMemoryCleared, EventTypes.HistoryPurged, EventTypes.LegacyImport], events.Select(e => e.Type));
+        Assert.Equal(1, (long?)events[1].Payload["replacementRows"]);
     }
 
     [Fact]

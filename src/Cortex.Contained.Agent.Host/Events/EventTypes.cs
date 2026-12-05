@@ -63,6 +63,12 @@ public static class EventTypes
     /// <summary>A conversation digest version was written (content-free: version, size, SHA-256, coverage, source).</summary>
     public const string DigestUpdated = "digest_updated";
 
+    /// <summary>A working-memory version was written (content-free: version, thread count, size, SHA-256, cursors).</summary>
+    public const string WorkingMemoryUpdated = "working_memory_updated";
+
+    /// <summary>Working memory was cleared by the owner, a reset or a purge (content-free).</summary>
+    public const string WorkingMemoryCleared = "working_memory_cleared";
+
     /// <summary>A nightly consolidation run ended or paused (content-free: step statuses, call counts, counts).</summary>
     public const string ConsolidationRun = "consolidation_run";
 
