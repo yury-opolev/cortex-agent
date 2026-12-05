@@ -20,6 +20,12 @@ public sealed class WorkingMemorySecretCheckTests
         "Debugging the very-long-feature-branch-name-for-the-working-memory-reflector-tests",
         "The token expires tomorrow; password reset email is pending",
         "https://example.org/docs?page=2&sort=asc",
+        "https://github.com/yury-opolev/cortex-agent/commit/9fceb02d0ae598e95dc970b74767f19372d61af7",
+        "https://github.com/yury-opolev/cortex-agent/blob/9fceb02d0ae598e95dc970b74767f19372d61af7/src/Program.cs",
+        "https://github.com/yury-opolev/cortex-agent/compare/" + new string('a', 40) + "..." + new string('b', 40),
+        "resourceGroups/rg2cortexprod/providers/Microsoft",
+        "/subscriptions/3f2504e0-4f89-11d3-9a0c-0305e82c3301/resourceGroups/rg2cortexprod/providers/Microsoft.Web/sites/cortex2prod",
+        "src/Cortex2/WorkingMemory2/Agent2/Context2/Digest2/StateSnapshotBuilder2/Renderer2",
     ];
 
     private static readonly string[] SecretTexts =
@@ -39,6 +45,7 @@ public sealed class WorkingMemorySecretCheckTests
         "https://h/x?token=abc123def",
         "https://h/x?a=1&api_key=abc123def",
         "https://h/x?signature=abc123def",
+        "aws secret Zk9mQ2xT7vLpB4nC8dRf" + "/" + "H3jW6sYe1uGa5oIt0Kb2",
     ];
 
     public static IEnumerable<object[]> Allowed() => AllowedTexts.Select(t => new object[] { t });
