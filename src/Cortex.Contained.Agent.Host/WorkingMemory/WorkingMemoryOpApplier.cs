@@ -1,0 +1,204 @@
+using Cortex.Contained.Agent.Host.Consolidation;
+
+namespace Cortex.Contained.Agent.Host.WorkingMemory;
+
+/// <summary>Why an op was not applied (log and metric tag values).</summary>
+public static class WorkingMemoryDropReasons
+{
+    /// <summary>The op names a thread that does not exist (or has faded).</summary>
+    public const string UnknownId = "unknown_id";
+
+    /// <summary>A required title or state is missing.</summary>
+    public const string Invalid = "invalid";
+
+    /// <summary>The title or state holds a secret-shaped token.</summary>
+    public const string Secret = "secret";
+
+    /// <summary>An update/add cites no ref that appears in the input.</summary>
+    public const string NoRefs = "no_refs";
+
+    /// <summary>An entry with an unknown <c>op</c>.</summary>
+    public const string UnknownOp = "unknown_op";
+}
+
+/// <summary>The threads after applying an edit.</summary>
+/// <param name="Threads">New threads, most relevant first.</param>
+/// <param name="Applied">Ops applied.</param>
+/// <param name="Dropped">Ops dropped, by <see cref="WorkingMemoryDropReasons"/>.</param>
+/// <param name="Expired">Threads removed because they were past the TTL.</param>
+public sealed record WorkingMemoryApplyResult(IReadOnlyList<WorkingMemoryThread> Threads, int Applied, IReadOnlyDictionary<string, int> Dropped, int Expired);
+
+/// <summary>
+/// Applies reflector ops in code: refs must be ids from the input, secret-shaped text and ops on unknown ids are dropped,
+/// titles and states are never truncated, <c>channels</c>/<c>startedAt</c>/<c>touchedAt</c> come from the cited exchanges,
+/// threads not mentioned stay the same instances (byte-identical), expired threads are removed first.
+/// </summary>
+public static class WorkingMemoryOpApplier
+{
+    /// <summary>Refs kept per thread.</summary>
+    public const int MaxRefsPerThread = 3;
+
+    /// <summary>The threads touched within <paramref name="ttlHours"/>.</summary>
+    public static IReadOnlyList<WorkingMemoryThread> Fade(IReadOnlyList<WorkingMemoryThread> threads, DateTimeOffset now, int ttlHours)
+    {
+        ArgumentNullException.ThrowIfNull(threads);
+        var cutoff = now.AddHours(-ttlHours);
+        return [.. threads.Where(t => t.TouchedAt >= cutoff)];
+    }
+
+    /// <summary>Applies <paramref name="edit"/> to <paramref name="previous"/> using <paramref name="exchanges"/> as the citable input.</summary>
+    public static WorkingMemoryApplyResult Apply(
+        IReadOnlyList<WorkingMemoryThread> previous,
+        WorkingMemoryEdit edit,
+        IReadOnlyList<WorkingMemoryExchange> exchanges,
+        DateTimeOffset now,
+        int ttlHours,
+        Func<IReadOnlySet<string>, string>? newId = null)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(edit);
+        ArgumentNullException.ThrowIfNull(exchanges);
+
+        var faded = Fade(previous, now, ttlHours);
+        var threads = faded.ToList();
+        var known = new Dictionary<string, WorkingMemoryExchange>(StringComparer.Ordinal);
+        foreach (var exchange in exchanges)
+        {
+            known.TryAdd(exchange.Ref, exchange);
+        }
+
+        var dropped = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (edit.UnknownOps > 0)
+        {
+            dropped[WorkingMemoryDropReasons.UnknownOp] = edit.UnknownOps;
+        }
+
+        var applied = 0;
+        foreach (var op in edit.Ops)
+        {
+            var reason = ApplyOne(threads, op, known, newId ?? WorkingMemoryIds.New);
+            if (reason is null)
+            {
+                applied++;
+            }
+            else
+            {
+                dropped[reason] = dropped.GetValueOrDefault(reason) + 1;
+            }
+        }
+
+        if (edit.Order is { Count: > 0 } order)
+        {
+            threads = Reorder(threads, order);
+        }
+
+        return new WorkingMemoryApplyResult(threads, applied, dropped, previous.Count - faded.Count);
+    }
+
+    private static string? ApplyOne(
+        List<WorkingMemoryThread> threads,
+        WorkingMemoryOp op,
+        Dictionary<string, WorkingMemoryExchange> known,
+        Func<IReadOnlySet<string>, string> newId)
+    {
+        if (op.Kind == WorkingMemoryOpKind.Add)
+        {
+            if (string.IsNullOrWhiteSpace(op.Title) || string.IsNullOrWhiteSpace(op.State))
+            {
+                return WorkingMemoryDropReasons.Invalid;
+            }
+
+            if (VerifyText.HasSecretShape(op.Title) || VerifyText.HasSecretShape(op.State))
+            {
+                return WorkingMemoryDropReasons.Secret;
+            }
+
+            var cited = Cited(op.Refs, known);
+            if (cited.Count == 0)
+            {
+                return WorkingMemoryDropReasons.NoRefs;
+            }
+
+            threads.Add(new WorkingMemoryThread
+            {
+                Id = newId(threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal)),
+                Title = op.Title.Trim(),
+                State = op.State.Trim(),
+                Channels = ChannelsOf(cited),
+                StartedAt = cited.Min(e => e.At),
+                TouchedAt = cited.Max(e => e.At),
+                Refs = [.. cited.Select(e => e.Ref).Take(MaxRefsPerThread)],
+            });
+            return null;
+        }
+
+        var index = threads.FindIndex(t => string.Equals(t.Id, op.Id, StringComparison.Ordinal));
+        if (index < 0)
+        {
+            return WorkingMemoryDropReasons.UnknownId;
+        }
+
+        switch (op.Kind)
+        {
+            case WorkingMemoryOpKind.Drop:
+                threads.RemoveAt(index);
+                return null;
+
+            case WorkingMemoryOpKind.Retitle:
+                if (string.IsNullOrWhiteSpace(op.Title))
+                {
+                    return WorkingMemoryDropReasons.Invalid;
+                }
+
+                if (VerifyText.HasSecretShape(op.Title))
+                {
+                    return WorkingMemoryDropReasons.Secret;
+                }
+
+                threads[index] = threads[index] with { Title = op.Title.Trim() };
+                return null;
+
+            default:
+                if (string.IsNullOrWhiteSpace(op.State))
+                {
+                    return WorkingMemoryDropReasons.Invalid;
+                }
+
+                if (VerifyText.HasSecretShape(op.State))
+                {
+                    return WorkingMemoryDropReasons.Secret;
+                }
+
+                var refs = Cited(op.Refs, known);
+                if (refs.Count == 0)
+                {
+                    return WorkingMemoryDropReasons.NoRefs;
+                }
+
+                var current = threads[index];
+                var newest = refs.Max(e => e.At);
+                threads[index] = current with
+                {
+                    State = op.State.Trim(),
+                    Channels = ChannelsOf(refs),
+                    TouchedAt = newest > current.TouchedAt ? newest : current.TouchedAt,
+                    Refs = [.. refs.Select(e => e.Ref).Concat(current.Refs).Distinct(StringComparer.Ordinal).Take(MaxRefsPerThread)],
+                };
+                return null;
+        }
+    }
+
+    private static List<WorkingMemoryExchange> Cited(IReadOnlyList<string> refs, Dictionary<string, WorkingMemoryExchange> known) =>
+        [.. refs.Distinct(StringComparer.Ordinal).Where(known.ContainsKey).Select(r => known[r])];
+
+    private static List<string> ChannelsOf(List<WorkingMemoryExchange> cited) =>
+        [.. cited.OrderBy(e => e.At).Select(e => e.ChannelId).Distinct(StringComparer.Ordinal)];
+
+    private static List<WorkingMemoryThread> Reorder(List<WorkingMemoryThread> threads, IReadOnlyList<string> order)
+    {
+        var byId = threads.ToDictionary(t => t.Id, StringComparer.Ordinal);
+        var ranked = order.Distinct(StringComparer.Ordinal).Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        ranked.AddRange(threads.Where(t => !ranked.Contains(t)));
+        return ranked;
+    }
+}
