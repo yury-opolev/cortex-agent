@@ -92,6 +92,21 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
    challenger, B = the baseline), the judge's winner and reason; any pair at a point of your calibration sample opens
    only after you submitted it.
 
+## Closed-loop simulations (secondary)
+
+After a completed run you can simulate 1–3 of the confirmed sessions (card → Report → Closed-loop simulations,
+password again, optionally a higher budget). For every configuration the conversation starts from the reconstruction at
+the session's first decision point with your real first message; then an LLM (`SimulatorModel`, default the judge
+model) plays you, with your real messages of that session as goals, for up to `SimulationTurns` (10) turns or until it
+decides the conversation is over. Replies are generated exactly like replay replies; a tool call gets a stub answer —
+`replayed` when the real session used that tool (its result is not stored), otherwise `not available in this
+simulation` — for at most 3 rounds. Working memory is updated through the same reflector after every simulated
+exchange. The window is not trimmed during the few simulated turns. **Nothing runs and nothing is sent.**
+
+Simulations are illustrations, not evidence: a simulated owner is less faithful than the single-turn replay. The
+report lists them (turns, tool calls, cost, why they stopped); a transcript opens with the grading grant, and only
+after you submitted the calibration (a transcript shows which setting wrote each reply).
+
 ## Privacy
 
 Everything runs inside the agent, where the encrypted history is readable; selected content goes only to the LLM
@@ -120,6 +135,8 @@ fetched one at a time with the grading grant, `Cache-Control: no-store`, and nev
 | `RunawayChars` | 20000 | Malfunction guard of the reflector output (never truncates) |
 | `MaxPoints` | 120 | Decision points per run (evenly sampled when more) |
 | `CalibrationPairs` / `CalibrationSeed` | 20 / 20261205 | Your calibration sample |
+| `SimulatorModel` | the judge model | Plays you in closed-loop simulations |
+| `SimulationTurns` | 10 | Your simulated turns per simulation |
 | `BudgetUsd` | 100 | Default budget; the run stops resumably when the spend reaches the confirmed budget |
 | `MaxAttempts` | 3 | Attempts per generation or judgement (exponential backoff) |
 | `PrivateChannels` | `webchat-default`, `discord-dm`, `discord-voice`, `voice-default` | Channels that feed working memory and the evidence (never `discord-guild`) |

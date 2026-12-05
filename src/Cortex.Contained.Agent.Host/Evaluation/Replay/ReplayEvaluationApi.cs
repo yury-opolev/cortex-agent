@@ -135,8 +135,23 @@ public sealed partial class ReplayEvaluationApi
 
                 return this.StartJob(state, ["run"]);
             case ReplayActions.Simulate:
-                // Closed-loop simulation lands with the simulator (plan Task 17): the runner has no `simulate` command yet.
-                return this.Fail("Closed-loop simulation is not available yet.");
+                if (running is not null || state.Status != ReplayRunStatuses.Completed)
+                {
+                    return this.Fail("Simulations run after a completed replay run.");
+                }
+
+                var ids = command.SessionIds.Where(id => state.SessionIds.Contains(id, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).Take(MaxSimulatedSessions).ToList();
+                if (ids.Count == 0)
+                {
+                    return this.Fail("Choose 1–3 of the confirmed sessions to simulate.");
+                }
+
+                if (command.BudgetUsd is > 0)
+                {
+                    state.BudgetUsd = command.BudgetUsd.Value;
+                }
+
+                return this.StartJob(state, ["simulate", .. ids]);
             case ReplayActions.Cancel:
                 return running is not null && this.jobs.Cancel(running.Id) ? this.Ok() : this.Fail("No replay run is running.");
             case ReplayActions.SubmitCalibration:
@@ -222,6 +237,32 @@ public sealed partial class ReplayEvaluationApi
         items[choice.Index] = items[choice.Index] with { OwnerOutcome = outcome };
         this.store.Write(ReplayKinds.Calibration, "items", items);
         return this.Status();
+    }
+
+    /// <summary>
+    /// A simulation transcript (decrypted text for the signed-in owner, never logged). Hidden while a calibration sample
+    /// is open: a transcript shows which setting wrote a reply, which would unblind the calibration.
+    /// </summary>
+    public ReplaySimulationDto Simulation(ReplaySimulationRequestDto request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var state = this.store.ReadState() ?? new ReplayRunState();
+        if (!state.CalibrationSubmitted && this.Calibration().Count > 0)
+        {
+            return new ReplaySimulationDto { Exists = false, Message = "Submit your calibration first: a simulation shows which setting wrote each reply." };
+        }
+
+        var simulation = this.store.Read<ReplaySimulation>(ReplayKinds.Simulations, ReplayKeys.Simulation(request.SessionId, request.ConfigurationId));
+        return simulation is null
+            ? new ReplaySimulationDto { Exists = false }
+            : new ReplaySimulationDto
+            {
+                Exists = true,
+                SessionId = simulation.SessionId,
+                ConfigurationId = simulation.ConfigurationId,
+                StopReason = simulation.StopReason,
+                Turns = [.. simulation.Turns.Select(t => new ReplaySimulatedTurnDto(t.OwnerMessage, t.Reply, [.. t.ToolCalls.Select(c => c.Name + " " + c.Arguments)]))],
+            };
     }
 
     private static ReplayPairDto Base(DecisionPoint point) => new()

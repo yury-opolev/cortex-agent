@@ -138,19 +138,32 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     }
 
     [Fact]
-    public async Task Simulate_NotAvailableYet_IsRefusedAndLeavesTheCompletedRunAlone()
+    public async Task Simulate_TakesConfirmedSessionsAndANewBudget_TranscriptsWaitForTheCalibration()
     {
         var api = this.Api();
-        await ConfirmAsync(api);
+        var sessionId = (await ConfirmAsync(api)).Selected.Single();
         this.Judged();
 
-        var result = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [this.store.ReadState()!.SessionIds[0]] }, CancellationToken.None);
+        var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [sessionId, "unknown"], BudgetUsd = 150 }, CancellationToken.None);
         await this.jobs.WhenIdleAsync();
 
-        Assert.False(result.Ok);
-        Assert.Contains("not available yet", result.Error, StringComparison.Ordinal);
-        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
-        Assert.Equal(0, this.jobRuns);
+        Assert.True(started.Ok, started.Error);
+        Assert.Equal(1, this.jobRuns);
+        Assert.Equal((ReplayRunStatuses.Completed, 150d), (this.store.ReadState()!.Status, this.store.ReadState()!.BudgetUsd));
+        const string Configuration = "S1@claude-opus-5.5";
+        this.store.Write(
+            ReplayKinds.Simulations,
+            ReplayKeys.Simulation(sessionId, Configuration),
+            new ReplaySimulation(sessionId, Configuration, [new ReplaySimulatedTurn("hi", "hello", [new ReplayToolCall("timer_start", "{}")], 1)], ReplaySimulationStops.OwnerDone, 0.01));
+        var request = new ReplaySimulationRequestDto(sessionId, Configuration);
+        Assert.False(api.Simulation(request).Exists);
+
+        api.Choose(new ReplayChoiceDto(0, "A"));
+        Assert.True((await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, CancellationToken.None)).Ok);
+
+        var turn = api.Simulation(request).Turns.Single();
+        Assert.Equal(("hi", "hello", "timer_start {}"), (turn.OwnerMessage, turn.Reply, turn.ToolCalls.Single()));
+        Assert.Single(this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.Simulations!);
     }
 
     [Fact]

@@ -19,6 +19,8 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     private readonly string dir = Path.Combine(Path.GetTempPath(), "replay-run-" + Guid.NewGuid().ToString("N"));
     private readonly ScriptedLlm llm = new();
     private readonly ReplayRunStore store;
+    private const string SessionId = "discord-dm:20261130T1000";
+    private int ownerCalls;
     private readonly ReplayMessage[] messages =
     [
         Owner(1, Dm, T0, "hi"),
@@ -33,7 +35,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         this.llm.Complete = request => new LlmCompletionResult
         {
             Success = true,
-            Content = Answer(request.Messages[0].Content!),
+            Content = this.Answer(request.Messages[0].Content!),
             Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 5 },
         };
         var session = new ReplaySession("discord-dm:20261130T1000", ReplaySessionTypes.AiTopics, Dm, Dm, T0, T0.AddMinutes(10).AddSeconds(5), 2, 4);
@@ -51,11 +53,23 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         }
     }
 
-    private static string Answer(string system) =>
+    // The simulated owner says one more thing, then finishes (per simulation: odd calls talk, even calls end).
+    private string Answer(string system) =>
         system.Contains("keep an assistant's working memory", StringComparison.Ordinal) ? """{"ops":[]}"""
         : system.Contains("compare two candidate replies", StringComparison.Ordinal) ? AllA
         : system.Contains("check one reply", StringComparison.Ordinal) ? """{"blockConfusion":false,"overuse":false}"""
+        : system.Contains("You play the owner", StringComparison.Ordinal)
+            ? (Interlocked.Increment(ref this.ownerCalls) % 2 == 1 ? """{"message":"zq follow-up","done":false}""" : """{"message":null,"done":true}""")
         : string.Join("\n", DigestMerger.Headings.Select(h => h + "\n(none)"));
+
+    private static LlmStreamChunk[] TextChunks() =>
+        [new LlmStreamChunk { ContentDelta = "ok" }, new LlmStreamChunk { IsComplete = true, Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 5 } }];
+
+    private static LlmStreamChunk[] ToolCallChunks() =>
+    [
+        new LlmStreamChunk { ToolCallDeltas = [new LlmToolCallDelta { Index = 0, Id = "t1", Name = "timer_start", ArgumentsDelta = "{\"seconds\":90}" }] },
+        new LlmStreamChunk { IsComplete = true, Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 5 } },
+    ];
 
     private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null, ReplayOptions? options = null)
     {
@@ -167,13 +181,75 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Simulate_AfterACompletedRun_PlaysTheOwnerPerConfiguration_AndReportsSummariesOnly()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        var before = this.llm.Streamed.Count;
+        using var output = new StringWriter();
+
+        var exit = await this.Runner().RunAsync(Run(output, "simulate", SessionId), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var simulations = this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations);
+        Assert.Equal(4, simulations.Count);
+        Assert.All(simulations, s => Assert.Equal(
+            (2, ReplaySimulationStops.OwnerDone, "hi", "zq follow-up", "ok"),
+            (s.Turns.Count, s.StopReason, s.Turns[0].OwnerMessage, s.Turns[1].OwnerMessage, s.Turns[1].Reply)));
+        Assert.All(simulations, s => Assert.True(s.CostUsd > 0));
+        Assert.Equal(8, this.llm.Streamed.Count - before);
+        Assert.Equal(4, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.Simulations!.Count);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+        Assert.DoesNotContain("zq", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("hello", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Simulate_AToolCall_IsAnsweredByAStub_NeverExecuted()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        this.llm.Stream = request => request.RequestId.Contains("-sim00-", StringComparison.Ordinal) && request.Messages[^1].Role != "tool"
+            ? ToolCallChunks()
+            : TextChunks();
+
+        await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
+
+        var answered = this.llm.Streamed.Where(r => r.Messages[^1].Role == "tool").ToList();
+        Assert.Equal(4, answered.Count);
+        Assert.All(answered, r => Assert.Equal(ReplaySimulator.UnavailableResult, r.Messages[^1].Content));
+        Assert.All(answered, r => Assert.Equal(("timer_start", r.Messages[^1].ToolCallId), (r.Messages[^2].ToolCalls!.Single().Name, r.Messages[^2].ToolCalls!.Single().Id)));
+        Assert.All(this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations), s => Assert.Equal(
+            ("timer_start", 1, "ok"),
+            (s.Turns[0].ToolCalls.Single().Name, s.Turns[0].ToolRounds, s.Turns[0].Reply)));
+    }
+
+    [Fact]
+    public async Task Simulate_BeforeTheRunCompleted_IsRefused()
+    {
+        Assert.Equal(ReplayEvaluationRunner.ExitRefused, await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None));
+        Assert.Empty(this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations));
+    }
+
+    [Fact]
+    public async Task Simulate_TransientGenerationFailure_StopsResumably_NothingStored()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 529 overloaded: body" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        Assert.Equal(ReplayRunStatuses.Stopped, this.store.ReadState()!.Status);
+        Assert.Empty(this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations));
+    }
+
+    [Fact]
     public async Task RunAsync_UnknownCommand_IsRefusedAndLeavesTheStatusAlone()
     {
         var state = this.store.ReadState()!;
         state.Status = ReplayRunStatuses.Completed;
         this.store.WriteState(state);
 
-        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "simulate", "s1"), CancellationToken.None);
+        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "frobnicate"), CancellationToken.None);
 
         Assert.Equal(ReplayEvaluationRunner.ExitRefused, exit);
         Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);

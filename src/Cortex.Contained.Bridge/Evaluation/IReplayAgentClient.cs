@@ -15,6 +15,8 @@ public interface IReplayAgentClient
     Task<ReplayPairDto> GetPairAsync(ReplayPairRequestDto request, CancellationToken cancellationToken);
 
     Task<ReplayEvaluationDto> ChooseAsync(ReplayChoiceDto choice, CancellationToken cancellationToken);
+
+    Task<ReplaySimulationDto> GetSimulationAsync(ReplaySimulationRequestDto request, CancellationToken cancellationToken);
 }
 
 /// <summary>Adapts a connected <see cref="HubClient"/> to <see cref="IReplayAgentClient"/>.</summary>
@@ -32,4 +34,6 @@ public sealed class HubReplayAgentClient(HubClient client) : IReplayAgentClient
     public Task<ReplayPairDto> GetPairAsync(ReplayPairRequestDto request, CancellationToken cancellationToken) => client.GetReplayPairAsync(request, cancellationToken);
 
     public Task<ReplayEvaluationDto> ChooseAsync(ReplayChoiceDto choice, CancellationToken cancellationToken) => client.SubmitReplayChoiceAsync(choice, cancellationToken);
+
+        public Task<ReplaySimulationDto> GetSimulationAsync(ReplaySimulationRequestDto request, CancellationToken cancellationToken) => client.GetReplaySimulationAsync(request, cancellationToken);
 }

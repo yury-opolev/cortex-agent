@@ -21,6 +21,9 @@ public interface IReplayEvaluationHub
 
     /// <summary>Records the owner's choice (A, B, tie, or null to clear) for a calibration pair.</summary>
     Task<ReplayEvaluationDto> SubmitReplayChoice(ReplayChoiceDto choice);
+
+    /// <summary>A closed-loop simulation transcript (decrypted text, shown once; only after the calibration is submitted).</summary>
+    Task<ReplaySimulationDto> GetReplaySimulation(ReplaySimulationRequestDto request);
 }
 
 /// <summary>Values of <see cref="ReplayCommandDto.Action"/>.</summary>
@@ -175,3 +178,25 @@ public sealed record ReplayPairDto
 
 /// <summary>The owner's choice for calibration pair <see cref="Index"/>: <c>A</c>, <c>B</c>, <c>tie</c> or null.</summary>
 public sealed record ReplayChoiceDto(int Index, string? Choice);
+
+/// <summary>A simulation by session and configuration (<c>S1@claude-opus-5.5</c>).</summary>
+public sealed record ReplaySimulationRequestDto(string SessionId, string ConfigurationId);
+
+/// <summary>One simulated turn; tool calls as <c>name arguments</c> (answered by stubs, never run).</summary>
+public sealed record ReplaySimulatedTurnDto(string OwnerMessage, string? Reply, IReadOnlyList<string> ToolCalls);
+
+/// <summary>A closed-loop simulation transcript (an illustration, not evidence).</summary>
+public sealed record ReplaySimulationDto
+{
+    public bool Exists { get; init; }
+
+    public string? Message { get; init; }
+
+    public string? SessionId { get; init; }
+
+    public string? ConfigurationId { get; init; }
+
+    public string? StopReason { get; init; }
+
+    public IReadOnlyList<ReplaySimulatedTurnDto> Turns { get; init; } = [];
+}

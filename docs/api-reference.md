@@ -105,6 +105,8 @@
 | POST | `/api/tenants/{tenantId}/eval/replay/pairs/open` | Yes + `X-Grading-Grant` | Body `{ comparisonId, pointId }`: any judged pair with labels (A = challenger, B = baseline), the judge's winner and reason; `exists: false` with a message for any pair at a point of the calibration sample until it is submitted. Rate limited |
 | POST | `/api/tenants/{tenantId}/eval/replay/pairs/{index}/choice` | Yes + `X-Grading-Grant` | Body `{ choice }`: `A`, `B`, `tie` or null to clear (anything else `400`; locked after submitting). Returns the status. Rate limited |
 | POST | `/api/tenants/{tenantId}/eval/replay/calibration/submit` | Yes + `X-Grading-Grant` | Locks your choices, reveals the judge's and adds the agreement (share and Cohen's κ) to the report; `409` while pairs are unchosen. Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/simulate` | Yes + password | Body `{ password, sessionIds, budgetUsd? }` (1–3 confirmed sessions). Starts closed-loop simulations of every configuration in the agent (`202` with `{ ok, run }`; `409` unless the run completed). Rate limited (`reauth`) |
+| POST | `/api/tenants/{tenantId}/eval/replay/simulations/open` | Yes + `X-Grading-Grant` | Body `{ sessionId, configurationId }`: a simulation transcript `{ exists, message, sessionId, configurationId, stopReason, turns[{ownerMessage, reply, toolCalls[]}] }` (decrypted, `no-store`; `exists: false` until the calibration is submitted). Rate limited (`eval-grading`) |
 | POST | `/api/channels/{type}` | Yes | Update channel configuration |
 | GET | `/api/mcp/actions` | Yes | List approval-gated MCP mutation actions (filter by `serverKey`, `toolName`, `state`, `workerId`; paged with `before`/`limit`) |
 | GET | `/api/mcp/actions/{actionId}` | Yes | One action, including its canonical arguments (for review) and result |
@@ -277,6 +279,7 @@ same workflow (always `review`).
 | `ControlReplayEvaluation(ReplayCommandDto)` -> `ReplayCommandResultDto` | `confirm` (decision points and estimate), `start` / `resume` (the `replay-eval` job), `cancel`, `simulate`, `submit-calibration`; refusals are `{ ok: false, error }` |
 | `GetReplayPair(ReplayPairRequestDto)` -> `ReplayPairDto` | A calibration pair by index (blind until submitted) or any judged pair by comparison and point (labelled); decrypted text |
 | `SubmitReplayChoice(ReplayChoiceDto)` -> `ReplayEvaluationDto` | Your `A` / `B` / `tie` (or null) for a calibration pair; a locked calibration or an unknown pair is a `HubException` |
+| `GetReplaySimulation(ReplaySimulationRequestDto)` -> `ReplaySimulationDto` | A closed-loop simulation transcript (decrypted text; only after the calibration is submitted) |
 
 The run is described in [replay-eval.md](replay-eval.md).
 

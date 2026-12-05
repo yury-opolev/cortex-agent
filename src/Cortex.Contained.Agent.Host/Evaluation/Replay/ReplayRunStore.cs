@@ -33,6 +33,8 @@ public static class ReplayKeys
     public static string Hygiene(string pointId, string configurationId) => pointId + "|" + configurationId;
 
     public static string Verdict(string comparisonId, string pointId) => comparisonId + "|" + pointId;
+
+    public static string Simulation(string sessionId, string configurationId) => sessionId + "|" + configurationId;
 }
 
 /// <summary>String values of <see cref="ReplayRunState.Status"/>.</summary>

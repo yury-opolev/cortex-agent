@@ -40,4 +40,11 @@ public sealed partial class HubClient
         EnsureConnected();
         return await this.connection!.InvokeAsync<ReplayEvaluationDto>(nameof(IAgentHub.SubmitReplayChoice), choice, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>A closed-loop simulation transcript (decrypted text: never cached or logged).</summary>
+    public async Task<ReplaySimulationDto> GetReplaySimulationAsync(ReplaySimulationRequestDto request, CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        return await this.connection!.InvokeAsync<ReplaySimulationDto>(nameof(IAgentHub.GetReplaySimulation), request, cancellationToken).ConfigureAwait(false);
+    }
 }

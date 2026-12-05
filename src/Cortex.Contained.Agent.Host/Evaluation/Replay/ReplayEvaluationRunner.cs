@@ -175,7 +175,9 @@ internal sealed partial class ReplayEvaluationRunner
         var state = ctx.Store.ReadState();
         if (state is null || !Allowed(command, state.Status))
         {
-            await run.Output.WriteLineAsync("error: confirm the sessions in the Bridge first (Recall → Replay evaluation).").ConfigureAwait(false);
+            await run.Output.WriteLineAsync(command == "simulate"
+                ? "error: simulations run after a completed replay run."
+                : "error: confirm the sessions in the Bridge first (Recall → Replay evaluation).").ConfigureAwait(false);
             return ExitRefused;
         }
 
@@ -233,6 +235,7 @@ internal sealed partial class ReplayEvaluationRunner
     private static bool Allowed(string command, string status) => command switch
     {
         "run" => status is ReplayRunStatuses.Confirmed or ReplayRunStatuses.Running or ReplayRunStatuses.Stopped or ReplayRunStatuses.Cancelled,
+        "simulate" => status is ReplayRunStatuses.Completed,
         _ => false,
     };
 
@@ -251,6 +254,12 @@ internal sealed partial class ReplayEvaluationRunner
 
     private async Task RunCommandAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
     {
+        if (run.Args.Count > 0 && run.Args[0] == "simulate")
+        {
+            await this.SimulateAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         await this.GenerateAsync(ctx, state, meter, llm, run.Output, cancellationToken).ConfigureAwait(false);
         await HygieneAsync(ctx, state, meter, llm, cancellationToken).ConfigureAwait(false);
         await JudgeAsync(ctx, state, meter, llm, cancellationToken).ConfigureAwait(false);
@@ -258,6 +267,65 @@ internal sealed partial class ReplayEvaluationRunner
         state.SpentUsd = meter.Spent;
         ReplayReportBuilder.BuildFromStore(ctx.Store, ctx.Options, state, ctx.Time.GetUtcNow());
         await run.Output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"replay: report written; {state.Generated} replies, {state.Judged} pairs, {state.HygieneChecked} hygiene checks")).ConfigureAwait(false);
+    }
+
+    /// <summary><c>simulate &lt;sessionIds…&gt;</c>: every configuration of each named confirmed session; finished simulations are skipped on a rerun.</summary>
+    private async Task SimulateAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    {
+        state.Phase = ReplayPhases.Simulate;
+        var options = ctx.Options;
+        var wanted = run.Args.Skip(1).ToHashSet(StringComparer.Ordinal);
+        var sessions = (ctx.Store.Read<List<ReplaySession>>(ReplayKinds.Sessions, "selected") ?? []).Where(s => wanted.Contains(s.Id)).ToList();
+        var points = ctx.Store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? [];
+        var simulator = new ReplaySimulator(
+            ctx,
+            new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature),
+            Labelling(ctx, llm),
+            options.SimulatorModel ?? options.JudgeModel,
+            ctx.WorkingMemory(llm),
+            meter);
+        var reconstructor = new ReplayReconstructor(ctx, llm, meter);
+        var extras = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var session in sessions)
+        {
+            var first = points.Where(p => p.SessionId == session.Id).OrderBy(p => p.At).FirstOrDefault();
+            var configurations = ReplayMatrix.Configurations(options)
+                .Where(c => !ctx.Store.Exists(ReplayKinds.Simulations, ReplayKeys.Simulation(session.Id, c.Id)))
+                .ToList();
+            if (first is null || configurations.Count == 0)
+            {
+                continue;
+            }
+
+            // The reconstruction at the first point, per state key (digest and working memory come from the run's cache).
+            var starts = new Dictionary<string, ReplayReconstruction>(StringComparer.Ordinal);
+            await reconstructor.ReplayAsync(session, [first], (_, built) =>
+            {
+                starts[built.StateSetting.StateKey] = built;
+                return Task.FromResult(true);
+            }, cancellationToken).ConfigureAwait(false);
+            var real = await ctx.Corpus.ReadAsync(session.ConversationId, session.From, session.To.AddSeconds(1), cancellationToken).ConfigureAwait(false);
+            var goals = real.Where(m => m.IsOwner).Select(m => m.Content).ToList();
+            var recorded = real.Where(m => m.Role == "assistant").SelectMany(m => PrototypeReplayWorkingMemory.ToolNames(m.ToolCalls)).ToHashSet(StringComparer.Ordinal);
+            foreach (var configuration in configurations)
+            {
+                var limits = Limits(ctx, configuration.Model);
+                var knowledge = await Knowledge(ctx, extras, session, configuration, limits, cancellationToken).ConfigureAwait(false);
+                var simulation = await simulator.SimulateAsync(
+                    new ReplaySimulationInput(session, first, goals, recorded, configuration, starts[configuration.Setting.StateKey], knowledge.Text, limits),
+                    cancellationToken).ConfigureAwait(false);
+                ctx.Store.Write(ReplayKinds.Simulations, ReplayKeys.Simulation(session.Id, configuration.Id), simulation);
+                Save(ctx, state, meter);
+                this.LogSimulated(state.RunId, session.Id, configuration.Id, simulation.Turns.Count, simulation.StopReason);
+                await run.Output.WriteLineAsync(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"replay: simulated {session.Id} with {configuration.Id}: {simulation.Turns.Count} turns ({simulation.StopReason}); spent {meter.Spent:0.00} USD")).ConfigureAwait(false);
+            }
+        }
+
+        state.Phase = ReplayPhases.Report;
+        state.SpentUsd = meter.Spent;
+        ReplayReportBuilder.BuildFromStore(ctx.Store, options, state, ctx.Time.GetUtcNow());
     }
 
     private async Task GenerateAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, TextWriter output, CancellationToken cancellationToken)
@@ -410,6 +478,9 @@ internal sealed partial class ReplayEvaluationRunner
 
         return ReplayEvidence.Build(messages, point.At, ctx.Zone);
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Replay run {RunId} simulated session {SessionId} with {ConfigurationId}: {Turns} turns, {StopReason}")]
+    private partial void LogSimulated(string runId, string sessionId, string configurationId, int turns, string stopReason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Replay run {RunId} started: {Command}, {Points} points")]
     private partial void LogStarted(string runId, string command, int points);

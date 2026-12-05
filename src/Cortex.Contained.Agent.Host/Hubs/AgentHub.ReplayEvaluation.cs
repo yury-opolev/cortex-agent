@@ -63,6 +63,13 @@ public sealed partial class AgentHub
         }
     }
 
+    /// <inheritdoc />
+    public Task<ReplaySimulationDto> GetReplaySimulation(ReplaySimulationRequestDto request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Task.FromResult(Unlocked(() => this.Replay.Simulation(request)));
+    }
+
     private Evaluation.Replay.ReplayEvaluationApi Replay =>
         this.replayEvaluation ?? throw new HubException("The replay evaluation is not available on this agent.");
 }

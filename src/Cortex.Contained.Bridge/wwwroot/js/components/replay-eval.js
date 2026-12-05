@@ -44,6 +44,7 @@ function replayEvalPanel() {
         calib: { password: "", grant: "", busy: false, error: "" },
         view: { kind: "", pair: null },
         openForm: { comparisonId: "", pointId: "" },
+        sim: { password: "", budget: null, selected: [], transcript: null },
 
         async init() {
             this.addQuery();
@@ -342,6 +343,41 @@ function replayEvalPanel() {
             return `Judge: ${winner}${p.judgeReason ? " — " + p.judgeReason : ""}`;
         },
 
+        // ── Closed-loop simulations (illustrations, not evidence) ─
+        get simulationCandidates() {
+            return (this.run?.candidates ?? []).filter((s) => this.run.selected.includes(s.id));
+        },
+
+        toggleSim(id) {
+            const picked = this.sim.selected;
+            this.sim.selected = picked.includes(id) ? picked.filter((x) => x !== id) : picked.length < 3 ? [...picked, id] : picked;
+        },
+
+        async simulate() {
+            const message = `Simulate ${this.sim.selected.length} session(s) with every configuration? An LLM plays you for up to 10 turns from each session's first message; tool calls get stub answers and nothing runs or is sent. It adds to the spend ($${this.money(this.run.spentUsd)} so far) and stops at the budget.`;
+            if (!(await Alpine.store("confirm").ask({ title: "Closed-loop simulation", message, confirmText: "Simulate" }))) return;
+            const body = { password: this.sim.password, sessionIds: this.sim.selected };
+            if (Number(this.sim.budget) > 0) body.budgetUsd = Number(this.sim.budget);
+            await this.control("simulate", body, "Simulation started");
+            this.sim.password = "";
+        },
+
+        async openSimulation(s) {
+            this.calib.busy = true;
+            this.calib.error = "";
+            if (await this.ensureGrant()) {
+                try {
+                    const transcript = await this.grantCall("simulations/open", { sessionId: s.sessionId, configurationId: s.configurationId });
+                    this.sim.transcript = transcript.exists ? transcript : null;
+                    this.calib.error = transcript.exists ? "" : (transcript.message || "No such simulation.");
+                } catch (e) {
+                    this.sim.transcript = null;
+                    this.calib.error = e.message;
+                }
+            }
+            this.calib.busy = false;
+        },
+
         // ── Formatting ──────────────────────────────────────────
         typeLabel(id) { return replayEvalTypes.find((t) => t.id === id)?.label || id; },
 
@@ -368,6 +404,7 @@ function replayEvalPanel() {
             this.startForm.password = "";
             this.calib = { password: "", grant: "", busy: false, error: "" };
             this.view = { kind: "", pair: null };
+            this.sim = { password: "", budget: null, selected: [], transcript: null };
         },
     };
 }

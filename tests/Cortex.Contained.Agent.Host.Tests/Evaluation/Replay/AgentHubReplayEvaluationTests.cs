@@ -31,5 +31,6 @@ public sealed class AgentHubReplayEvaluationTests
         await Assert.ThrowsAsync<HubException>(() => this.hub.ControlReplayEvaluation(new ReplayCommandDto { Action = ReplayActions.Start }));
         await Assert.ThrowsAsync<HubException>(() => this.hub.GetReplayPair(new ReplayPairRequestDto { Index = 0 }));
         await Assert.ThrowsAsync<HubException>(() => this.hub.SubmitReplayChoice(new ReplayChoiceDto(0, "A")));
+                await Assert.ThrowsAsync<HubException>(() => this.hub.GetReplaySimulation(new ReplaySimulationRequestDto("s", "S1@m")));
     }
 }

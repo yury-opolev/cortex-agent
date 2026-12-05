@@ -44,7 +44,7 @@ public sealed class ReplayEvaluationEndpointsTests
         app.MapReplayEvaluationEndpoints();
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToList();
 
-        Assert.Equal(11, endpoints.Count);
+        Assert.Equal(13, endpoints.Count);
         Assert.All(endpoints, e => Assert.NotNull(e.Metadata.GetMetadata<IAuthorizeData>()));
         string? Policy(string route) => endpoints.Single(e => e.RoutePattern.RawText == route).Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
         Assert.Equal("reauth", Policy("/api/tenants/{tenantId}/eval/replay/confirm"));
@@ -54,7 +54,34 @@ public sealed class ReplayEvaluationEndpointsTests
         Assert.Equal("eval-grading", Policy("/api/tenants/{tenantId}/eval/replay/pairs/open"));
         Assert.Equal("eval-grading", Policy("/api/tenants/{tenantId}/eval/replay/pairs/{index:int}/choice"));
         Assert.Equal("eval-grading", Policy("/api/tenants/{tenantId}/eval/replay/calibration/submit"));
+        Assert.Equal("reauth", Policy("/api/tenants/{tenantId}/eval/replay/simulate"));
+        Assert.Equal("eval-grading", Policy("/api/tenants/{tenantId}/eval/replay/simulations/open"));
         Assert.Null(Policy("/api/tenants/{tenantId}/eval/replay"));
+    }
+
+    [Fact]
+    public async Task Simulate_PasswordAgain_AtMostThreeSessions_RunsInTheBackground()
+    {
+        Assert.Equal(403, StatusOf(await ReplayEvaluationEndpoints.SimulateAsync(this.agent, Verify, new ReplaySimulateRequest("wrong", ["s1"], null), CancellationToken.None)));
+        Assert.Equal(400, StatusOf(await ReplayEvaluationEndpoints.SimulateAsync(this.agent, Verify, new ReplaySimulateRequest(Password, ["s1", "s2", "s3", "s4"], null), CancellationToken.None)));
+        await this.agent.DidNotReceive().ControlAsync(Arg.Any<ReplayCommandDto>(), Arg.Any<CancellationToken>());
+
+        Assert.Equal(202, StatusOf(await ReplayEvaluationEndpoints.SimulateAsync(this.agent, Verify, new ReplaySimulateRequest(Password, ["s1"], 150), CancellationToken.None)));
+        await this.agent.Received(1).ControlAsync(
+            Arg.Is<ReplayCommandDto>(c => c.Action == "simulate" && c.SessionIds.Single() == "s1" && c.BudgetUsd == 150),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OpenSimulation_NeedsTheGrant()
+    {
+        this.agent.GetSimulationAsync(Arg.Any<ReplaySimulationRequestDto>(), Arg.Any<CancellationToken>()).Returns(new ReplaySimulationDto { Exists = true });
+
+        Assert.Equal(403, StatusOf(await ReplayEvaluationEndpoints.OpenSimulationAsync(this.agent, granted: false, new ReplayOpenSimulationRequest("s1", "S1@m"), CancellationToken.None)));
+        await this.agent.DidNotReceive().GetSimulationAsync(Arg.Any<ReplaySimulationRequestDto>(), Arg.Any<CancellationToken>());
+
+        Assert.Equal(200, StatusOf(await ReplayEvaluationEndpoints.OpenSimulationAsync(this.agent, granted: true, new ReplayOpenSimulationRequest("s1", "S1@m"), CancellationToken.None)));
+        await this.agent.Received(1).GetSimulationAsync(new ReplaySimulationRequestDto("s1", "S1@m"), Arg.Any<CancellationToken>());
     }
 
     [Fact]

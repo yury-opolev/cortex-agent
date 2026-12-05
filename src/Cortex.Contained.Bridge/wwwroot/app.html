@@ -2113,6 +2113,49 @@
                                 <template x-for="(item, itemIndex) in report.limitations" :key="itemIndex"><li x-text="item"></li></template>
                             </ul>
                         </div>
+                        <!-- Closed-loop simulations (illustrations, not evidence) -->
+                        <div class="border-top pt-2 mb-2">
+                            <div class="small fw-semibold mb-1">Closed-loop simulations <span class="text-secondary fw-normal">(illustrations, not evidence: an LLM plays you from the session's first message, with your real messages as goals, for up to 10 turns; tool calls get stub answers, nothing runs or is sent)</span></div>
+                            <table class="table table-sm small mb-2" x-show="report.simulations && report.simulations.length > 0">
+                                <thead><tr><th>Session</th><th>Configuration</th><th class="text-end">Turns</th><th class="text-end">Tool calls</th><th class="text-end">Cost</th><th>Stopped</th><th></th></tr></thead>
+                                <tbody>
+                                    <template x-for="s in (report.simulations || [])" :key="s.sessionId + '|' + s.configurationId">
+                                        <tr>
+                                            <td x-text="s.sessionId"></td>
+                                            <td x-text="s.configurationId"></td>
+                                            <td class="text-end" x-text="s.turns"></td>
+                                            <td class="text-end" x-text="s.toolCalls"></td>
+                                            <td class="text-end" x-text="'$' + money(s.costUsd)"></td>
+                                            <td x-text="s.stopReason"></td>
+                                            <td><button class="btn btn-sm btn-link p-0" title="Needs the password in the Open a pair row" :disabled="calib.busy || (!calib.grant && !calib.password)" @click="openSimulation(s)">Open</button></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                            <div class="d-flex flex-wrap gap-2 align-items-center mb-2" x-show="run.status === 'completed'">
+                                <template x-for="c in simulationCandidates" :key="c.id">
+                                    <label class="small"><input type="checkbox" class="form-check-input me-1" :checked="sim.selected.includes(c.id)" @change="toggleSim(c.id)"><span x-text="typeLabel(c.type) + ' · ' + when(c.from)"></span></label>
+                                </template>
+                                <input type="number" min="1" max="1000" step="1" class="form-control form-control-sm" style="max-width: 100px;" placeholder="Budget" x-model.number="sim.budget">
+                                <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" x-model="sim.password">
+                                <button class="btn btn-sm btn-outline-primary" :disabled="busy || sim.selected.length === 0 || !sim.password" @click="simulate()">Simulate (1–3 sessions)</button>
+                            </div>
+                            <template x-if="sim.transcript">
+                                <div class="border rounded p-2 small mb-2">
+                                    <div class="d-flex mb-1">
+                                        <span class="text-secondary" x-text="sim.transcript.sessionId + ' · ' + sim.transcript.configurationId + ' · ' + sim.transcript.stopReason"></span>
+                                        <button class="btn-close ms-auto" @click="sim.transcript = null"></button>
+                                    </div>
+                                    <template x-for="(turn, turnIndex) in sim.transcript.turns" :key="turnIndex">
+                                        <div class="mb-2">
+                                            <div><span class="text-secondary">You (simulated):</span> <span style="white-space: pre-wrap;" x-text="turn.ownerMessage"></span></div>
+                                            <div><span class="text-secondary">Emma:</span> <span style="white-space: pre-wrap;" x-text="turn.reply || '(no text)'"></span></div>
+                                            <template x-for="(call, callIndex) in turn.toolCalls" :key="callIndex"><div class="font-monospace text-secondary" x-text="'tool (stub answer): ' + call"></div></template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
                         <div class="d-flex flex-wrap gap-2 align-items-center">
                             <span class="small">Open a pair:</span>
                             <select class="form-select form-select-sm" style="max-width: 260px;" x-model="openForm.comparisonId">

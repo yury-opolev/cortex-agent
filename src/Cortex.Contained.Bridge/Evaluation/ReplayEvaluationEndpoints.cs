@@ -18,14 +18,20 @@ public sealed record ReplayChoiceRequest(string? Choice);
 /// <summary>Body of <c>…/eval/replay/pairs/open</c>: any judged pair by comparison and point.</summary>
 public sealed record ReplayOpenPairRequest(string? ComparisonId, string? PointId);
 
+/// <summary>Body of <c>…/eval/replay/simulate</c>: the password again, 1–3 confirmed sessions and optionally a new budget.</summary>
+public sealed record ReplaySimulateRequest(string? Password, IReadOnlyList<string>? SessionIds, double? BudgetUsd);
+
+/// <summary>Body of <c>…/eval/replay/simulations/open</c>.</summary>
+public sealed record ReplayOpenSimulationRequest(string? SessionId, string? ConfigurationId);
+
 /// <summary>
 /// "Replay evaluation" API on the Recall page (all require authorization; the agent does the work, the Bridge validates
 /// and relays): <c>/api/tenants/{tenantId}/eval/replay</c> (GET status, ids and numbers only) and <c>/report</c> (GET,
 /// the report JSON), <c>/find</c> (POST), <c>/confirm</c>, <c>/start</c>, <c>/resume</c> (POST, password again, rate
 /// limited), <c>/cancel</c> (POST), and with the grading grant of <c>/eval/grading/session</c> (rate limited; pairs are
-/// decrypted text, so <c>no-store</c>) <c>/pairs/{index}</c>, <c>/pairs/open</c>, <c>/pairs/{index}/choice</c> and
-/// <c>/calibration/submit</c>. Start and resume answer 202: the run is a background job in the agent, polled through
-/// the status.
+/// decrypted text, so <c>no-store</c>) <c>/pairs/{index}</c>, <c>/pairs/open</c>, <c>/pairs/{index}/choice</c>,
+/// <c>/calibration/submit</c> and <c>/simulations/open</c>. Start, resume and <c>/simulate</c> (POST, password again)
+/// answer 202: the run is a background job in the agent, polled through the status.
 /// </summary>
 internal static class ReplayEvaluationEndpoints
 {
@@ -33,6 +39,7 @@ internal static class ReplayEvaluationEndpoints
     public const int MaxRangeDays = 92;
     public const int MaxTextLength = 200;
     public const int MaxSessions = 100;
+    public const int MaxSimulatedSessions = 3;
     public const double MaxBudgetUsd = 1000;
 
     private const string Route = "/api/tenants/{tenantId}/eval/replay";
@@ -86,6 +93,16 @@ internal static class ReplayEvaluationEndpoints
         app.MapPost(Route + "/calibration/submit", (string tenantId, HttpContext http, [FromServices] TenantRouter router, [FromServices] GradingGrants grants, CancellationToken ct) =>
             SubmitCalibrationAsync(HubReplayAgentClient.For(router.GetClient(tenantId)), EvaluationRunEndpoints.Granted(grants, http), ct))
             .RequireAuthorization().RequireRateLimiting(GradingRateLimit.PolicyName);
+
+        app.MapPost(Route + "/simulate", (string tenantId, ReplaySimulateRequest body, HttpContext http, [FromServices] TenantRouter router, [FromServices] SessionManager sessions, CancellationToken ct) =>
+            SimulateAsync(HubReplayAgentClient.For(router.GetClient(tenantId)), EvaluationRunEndpoints.Reauthenticate(sessions, http), body, ct))
+            .RequireAuthorization().RequireRateLimiting(ReauthRateLimit.PolicyName);
+
+        app.MapPost(Route + "/simulations/open", async (string tenantId, ReplayOpenSimulationRequest body, HttpContext http, [FromServices] TenantRouter router, [FromServices] GradingGrants grants, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            return await OpenSimulationAsync(HubReplayAgentClient.For(router.GetClient(tenantId)), EvaluationRunEndpoints.Granted(grants, http), body, ct).ConfigureAwait(false);
+        }).RequireAuthorization().RequireRateLimiting(GradingRateLimit.PolicyName);
     }
 
     internal static Task<IResult> StatusAsync(IReplayAgentClient? agent, CancellationToken ct) =>
@@ -246,6 +263,43 @@ internal static class ReplayEvaluationEndpoints
         granted
             ? RelayCommandAsync(agent, new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, accepted: false, ct)
             : Task.FromResult(EvaluationRunEndpoints.GrantExpired());
+
+    internal static async Task<IResult> SimulateAsync(IReplayAgentClient? agent, Func<string?, bool> verifyPassword, ReplaySimulateRequest? body, CancellationToken ct)
+    {
+        var ids = (body?.SessionIds ?? []).Select(id => id?.Trim() ?? string.Empty).Distinct(StringComparer.Ordinal).ToList();
+        if (body is null || ids.Count is 0 or > MaxSimulatedSessions || ids.Any(id => id.Length is 0 or > MaxTextLength))
+        {
+            return BadRequest($"Choose 1–{MaxSimulatedSessions} of the confirmed sessions to simulate.");
+        }
+
+        if (!ValidBudget(body.BudgetUsd))
+        {
+            return BadRequest(BudgetError);
+        }
+
+        if (!verifyPassword(body.Password))
+        {
+            return WrongPassword();
+        }
+
+        return await RelayCommandAsync(agent, new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = ids, BudgetUsd = body.BudgetUsd }, accepted: true, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IResult> OpenSimulationAsync(IReplayAgentClient? agent, bool granted, ReplayOpenSimulationRequest? body, CancellationToken ct)
+    {
+        if (!granted)
+        {
+            return EvaluationRunEndpoints.GrantExpired();
+        }
+
+        if (!ValidKey(body?.SessionId) || !ValidKey(body?.ConfigurationId))
+        {
+            return BadRequest("Choose a session and a configuration.");
+        }
+
+        var request = new ReplaySimulationRequestDto(body!.SessionId!.Trim(), body.ConfigurationId!.Trim());
+        return agent is null ? NotConnected() : await RecallEndpoints.RelayAsync(() => agent.GetSimulationAsync(request, ct), Results.Ok).ConfigureAwait(false);
+    }
 
     internal static bool ValidBudget(double? budget) =>
         budget is null || (double.IsFinite(budget.Value) && budget.Value > 0 && budget.Value <= MaxBudgetUsd);

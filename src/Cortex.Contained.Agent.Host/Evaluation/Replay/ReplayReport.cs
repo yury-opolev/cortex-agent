@@ -53,6 +53,7 @@ public sealed record ReplayConfigurationMetrics(
 /// <summary>The report (ids and numbers only; stored sealed, shown in the Bridge).</summary>
 /// <param name="KnowledgeLaterTouched">Memories created before the sessions but changed after their start: counted in the topic index, their current text never shown.</param>
 /// <param name="Limitations">Known limits of the reconstruction, stated next to the results.</param>
+/// <param name="Simulations">Closed-loop simulations (illustrations, not evidence), or null when none ran.</param>
 public sealed record ReplayReport(
     string RunId,
     DateTimeOffset BuiltAt,
@@ -63,7 +64,8 @@ public sealed record ReplayReport(
     IReadOnlyList<ReplayConfigurationMetrics> Configurations,
     ReplayCalibrationResult? Calibration,
     int KnowledgeLaterTouched,
-    IReadOnlyList<string> Limitations);
+    IReadOnlyList<string> Limitations,
+    IReadOnlyList<ReplaySimulationSummary>? Simulations = null);
 
 /// <summary>
 /// Builds the report (spec §5): per comparison wins/ties/losses with 95% Wilson intervals and a sign test, per
@@ -94,7 +96,8 @@ public static class ReplayReportBuilder
         IReadOnlyList<ReplayComparison> comparisons,
         IReadOnlyList<ReplayConfiguration> configurations,
         double spentUsd,
-        int knowledgeLaterTouched = 0)
+        int knowledgeLaterTouched = 0,
+        IReadOnlyList<ReplaySimulation>? simulations = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(points);
@@ -114,7 +117,8 @@ public static class ReplayReportBuilder
             [.. configurations.Select(c => Metrics(c.Id, generations, hygiene))],
             calibration is null ? null : ReplayCalibration.Agreement(calibration),
             knowledgeLaterTouched,
-            Limitations);
+            Limitations,
+            simulations is null || simulations.Count == 0 ? null : simulations.Select(ReplaySimulationSummary.Of).ToList());
     }
 
     /// <summary>Builds the report from everything the run stored and stores it.</summary>
@@ -135,7 +139,8 @@ public static class ReplayReportBuilder
             ReplayMatrix.Comparisons(options),
             ReplayMatrix.Configurations(options),
             state.SpentUsd,
-            state.KnowledgeLaterTouched);
+            state.KnowledgeLaterTouched,
+            store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations));
         store.Write(ReplayKinds.Report, "report", report);
         return report;
     }

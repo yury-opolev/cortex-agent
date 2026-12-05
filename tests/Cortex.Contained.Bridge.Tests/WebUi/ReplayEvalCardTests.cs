@@ -67,6 +67,17 @@ public sealed class ReplayEvalCardTests
     }
 
     [Fact]
+    public void Card_SimulationsAreIllustrations_OpenedWithTheGrant()
+    {
+        var card = Card();
+
+        Assert.Contains("illustrations, not evidence", card, StringComparison.Ordinal);
+        Assert.Contains("x-for=\"s in (report.simulations || [])\" :key=\"s.sessionId + '|' + s.configurationId\"", card, StringComparison.Ordinal);
+        Assert.Contains("openSimulation(s)", card, StringComparison.Ordinal);
+        Assert.Contains("this.grantCall(\"simulations/open\"", Script(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AppHtml_LoadsTheScriptAfterTheEvaluationRun()
     {
         var html = AppHtml();
