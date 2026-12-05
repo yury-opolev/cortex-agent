@@ -25,7 +25,15 @@ public static class WorkingMemoryRenderer
     {
         ArgumentNullException.ThrowIfNull(threads);
         var cutoff = now.AddHours(-ttlHours);
-        return [.. threads.Where(t => t.TouchedAt >= cutoff).Take(maxThreads)];
+        return [.. threads.Where(t => t.TouchedAt >= cutoff && t.OwnerRefs.Count > 0).Take(maxThreads)];
+    }
+
+    /// <summary>Threads within the TTL that are not rendered because no owner message backs them (log count).</summary>
+    public static int CountUnbacked(IReadOnlyList<WorkingMemoryThread> threads, DateTimeOffset now, int ttlHours)
+    {
+        ArgumentNullException.ThrowIfNull(threads);
+        var cutoff = now.AddHours(-ttlHours);
+        return threads.Count(t => t.TouchedAt >= cutoff && t.OwnerRefs.Count == 0);
     }
 
     /// <summary>The block, or null when no thread is visible.</summary>

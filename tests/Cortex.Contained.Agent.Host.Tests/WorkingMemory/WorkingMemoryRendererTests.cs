@@ -24,6 +24,26 @@ public sealed class WorkingMemoryRendererTests
     }
 
     [Fact]
+    public void RenderBlock_ThreadsWithoutOwnerRefs_AreNotRendered_AndVisibleSaysSo()
+    {
+        var backed = MindThread("wm_a", "Gym session");
+        var unbacked = MindThread("wm_b", "Planted note", ownerRefs: []);
+
+        var visible = WorkingMemoryRenderer.Visible([unbacked, backed], Now, 7, 12);
+        var block = WorkingMemoryRenderer.RenderBlock([unbacked, backed], Now.AddMinutes(-1), Now, Paris, 7, 12);
+
+        Assert.Equal(["wm_a"], visible.Select(t => t.Id));
+        Assert.DoesNotContain("Planted note", block, StringComparison.Ordinal);
+        Assert.Equal(1, WorkingMemoryRenderer.CountUnbacked([unbacked, backed], Now, 12));
+    }
+
+    [Fact]
+    public void RenderBlock_OnlyUnbackedThreads_RendersNothing()
+    {
+        Assert.Null(WorkingMemoryRenderer.RenderBlock([MindThread("wm_b", ownerRefs: [])], Now, Now, Paris, 7, 12));
+    }
+
+    [Fact]
     public void RenderBlock_ThreadPastTtl_IsNotRendered()
     {
         var block = Render(MindThread("wm_a", "Fresh"), MindThread("wm_b", "Stale", touchedAgo: TimeSpan.FromHours(13)));

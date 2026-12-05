@@ -25,6 +25,12 @@ public sealed record WorkingMemoryThread
 
     /// <summary>Up to 3 <c>msg:</c> / <c>ev_</c> references of the turns that touched it.</summary>
     public IReadOnlyList<string> Refs { get; init; } = [];
+
+    /// <summary>
+    /// Up to 3 references of the owner's own messages that back the thread. Only the owner's words create a thread or extend
+    /// its life; a thread with none (older data, or edits citing only assistant/external text) is not rendered.
+    /// </summary>
+    public IReadOnlyList<string> OwnerRefs { get; init; } = [];
 }
 
 /// <summary>One stored version of working memory.</summary>

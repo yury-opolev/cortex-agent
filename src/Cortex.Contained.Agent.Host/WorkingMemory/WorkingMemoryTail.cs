@@ -47,6 +47,15 @@ public sealed partial class WorkingMemoryTail
         try
         {
             var latest = await this.store.GetLatestWorkingMemoryAsync(cancellationToken).ConfigureAwait(false);
+            if (latest is not null)
+            {
+                var unbacked = WorkingMemoryRenderer.CountUnbacked(latest.Threads, now, current.ThreadTtlHours);
+                if (unbacked > 0)
+                {
+                    this.LogUnbackedHidden(conversationId, unbacked);
+                }
+            }
+
             return latest is null
                 ? null
                 : WorkingMemoryRenderer.RenderBlock(latest.Threads, latest.UpdatedAt, now, zone, current.MaxThreads, current.ThreadTtlHours);
@@ -57,6 +66,9 @@ public sealed partial class WorkingMemoryTail
             return null;
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[working-memory] {ConversationId} {Unbacked} thread(s) not rendered: no owner message backs them")]
+    private partial void LogUnbackedHidden(string conversationId, int unbacked);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "[working-memory] {ConversationId} block left out: {ErrorType}")]
     private partial void LogRenderFailed(string conversationId, string errorType);

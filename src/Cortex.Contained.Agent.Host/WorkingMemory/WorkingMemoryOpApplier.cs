@@ -15,6 +15,9 @@ public static class WorkingMemoryDropReasons
     /// <summary>An update/add cites no ref that appears in the input.</summary>
     public const string NoRefs = "no_refs";
 
+    /// <summary>An add cites no owner message (assistant, tool and external text alone cannot start a thread).</summary>
+    public const string NoOwnerRef = "no_owner_ref";
+
     /// <summary>An entry with an unknown <c>op</c>.</summary>
     public const string UnknownOp = "unknown_op";
 }
@@ -116,6 +119,12 @@ public static class WorkingMemoryOpApplier
                 return WorkingMemoryDropReasons.NoRefs;
             }
 
+            var ownerCited = OwnerOnly(cited);
+            if (ownerCited.Count == 0)
+            {
+                return WorkingMemoryDropReasons.NoOwnerRef;
+            }
+
             var id = newId(threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));
             threads.Add(new WorkingMemoryThread
             {
@@ -124,8 +133,9 @@ public static class WorkingMemoryOpApplier
                 State = op.State.Trim(),
                 Channels = ChannelsOf(cited),
                 StartedAt = cited.Min(e => e.At),
-                TouchedAt = cited.Max(e => e.At),
+                TouchedAt = ownerCited.Max(e => e.At),
                 Refs = [.. cited.Select(e => e.Ref).Take(MaxRefsPerThread)],
+                OwnerRefs = [.. ownerCited.Select(e => e.Ref).Take(MaxRefsPerThread)],
             });
             touched.Add(id);
             return null;
@@ -175,13 +185,16 @@ public static class WorkingMemoryOpApplier
                 }
 
                 var current = threads[index];
-                var newest = refs.Max(e => e.At);
+                // Only the owner's own messages extend a thread's life; other citations change the state but not TouchedAt.
+                var ownerRefs = OwnerOnly(refs);
+                var newestOwner = ownerRefs.Count > 0 ? ownerRefs.Max(e => e.At) : (DateTimeOffset?)null;
                 threads[index] = current with
                 {
                     State = op.State.Trim(),
                     Channels = ChannelsOf(refs),
-                    TouchedAt = newest > current.TouchedAt ? newest : current.TouchedAt,
+                    TouchedAt = newestOwner is { } owner && owner > current.TouchedAt ? owner : current.TouchedAt,
                     Refs = [.. refs.Select(e => e.Ref).Concat(current.Refs).Distinct(StringComparer.Ordinal).Take(MaxRefsPerThread)],
+                    OwnerRefs = [.. ownerRefs.Select(e => e.Ref).Concat(current.OwnerRefs).Distinct(StringComparer.Ordinal).Take(MaxRefsPerThread)],
                 };
                 touched.Add(current.Id);
                 return null;
@@ -190,6 +203,9 @@ public static class WorkingMemoryOpApplier
 
     private static List<WorkingMemoryExchange> Cited(IReadOnlyList<string> refs, Dictionary<string, WorkingMemoryExchange> known) =>
         [.. refs.Distinct(StringComparer.Ordinal).Where(known.ContainsKey).Select(r => known[r])];
+
+    private static List<WorkingMemoryExchange> OwnerOnly(List<WorkingMemoryExchange> cited) =>
+        [.. cited.Where(e => e.Kind == WorkingMemoryExchangeKind.Owner)];
 
     private static List<string> ChannelsOf(List<WorkingMemoryExchange> cited) =>
         [.. cited.OrderBy(e => e.At).Select(e => e.ChannelId).Distinct(StringComparer.Ordinal)];

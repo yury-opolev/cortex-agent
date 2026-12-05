@@ -18,7 +18,8 @@ internal static class WorkingMemoryTestKit
         TimeSpan? touchedAgo = null,
         TimeSpan? startedAgo = null,
         string[]? channels = null,
-        string[]? refs = null)
+        string[]? refs = null,
+        string[]? ownerRefs = null)
     {
         var touched = touchedAgo ?? TimeSpan.FromMinutes(2);
         return new WorkingMemoryThread
@@ -30,6 +31,7 @@ internal static class WorkingMemoryTestKit
             StartedAt = Now - (startedAgo ?? touched),
             TouchedAt = Now - touched,
             Refs = refs ?? ["msg:1"],
+            OwnerRefs = ownerRefs ?? refs ?? ["msg:1"],
         };
     }
 

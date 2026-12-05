@@ -28,6 +28,12 @@ the cited exchanges, ranks threads (the model's `order`, then threads this updat
 fades threads untouched for 12 h and writes the next version optimistically (20 kept in `messages.db`). Nothing runs on the
 reply path; a turn renders the latest stored version.
 
+**Planted text.** Text from a web page, a server message or a coding agent can reach the reflector. The previous
+threads and the exchanges are both fenced as untrusted data; a new thread must cite an owner message; only owner messages
+extend a thread's life (other citations can change its state, but it still fades after `ThreadTtlHours`); a thread no owner
+message backs is not rendered (the log says how many); `[msg:`/`[ev_` lookalikes in exchange text are escaped. There is no length
+cap on a thread's text.
+
 **Guild boundary.** A `send_message` from a guild turn to a private channel is stored under the target channel, so each
 message-sent event records the origin channel of its run. Such rows from a non-private origin are excluded from the
 reflector input; rows with no recorded origin (older rows) are labelled external, not as Emma's own words. Timers and

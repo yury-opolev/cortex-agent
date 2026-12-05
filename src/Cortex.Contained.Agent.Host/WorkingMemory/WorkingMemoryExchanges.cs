@@ -115,6 +115,12 @@ public static class WorkingMemoryExchanges
         return null;
     }
 
-    private static string OneLine(string content) =>
-        content.ReplaceLineEndings(" ").Replace('\t', ' ').Replace("</", "<\\/", StringComparison.Ordinal).Trim();
+    // One line, fence-safe, and without anything that reads like another exchange header: a "[msg:" / "[ev_" inside the text
+    // (or a leading "[") is escaped, so quoted content cannot spoof a line the model might cite as an owner message.
+    private static string OneLine(string content)
+    {
+        var text = content.ReplaceLineEndings(" ").Replace('\t', ' ').Replace("</", "<\\/", StringComparison.Ordinal).Trim();
+        text = text.Replace("[msg:", "\\[msg:", StringComparison.Ordinal).Replace("[ev_", "\\[ev_", StringComparison.Ordinal);
+        return text.StartsWith('[') ? "\\" + text : text;
+    }
 }
