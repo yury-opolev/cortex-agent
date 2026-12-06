@@ -183,6 +183,7 @@ internal sealed partial class ReplayEvaluationRunner
 
         state.Status = ReplayRunStatuses.Running;
         state.Message = null;
+        state.LastCommand = command;
         state.StartedAt ??= ctx.Time.GetUtcNow();
         ctx.Store.WriteState(state);
         var meter = new ReplayCostMeter(ctx.Options, state.BudgetUsd, state.SpentUsd);
@@ -192,35 +193,35 @@ internal sealed partial class ReplayEvaluationRunner
         {
             await this.RunCommandAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
             state.Status = ReplayRunStatuses.Completed;
-            state.FinishedAt = ctx.Time.GetUtcNow();
+            if (command != "simulate")
+            {
+                state.FinishedAt = ctx.Time.GetUtcNow();
+            }
+
             await run.Output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"replay: completed; spent {meter.Spent:0.00} USD")).ConfigureAwait(false);
             return ExitOk;
         }
         catch (ReplayBudgetExceededException ex)
         {
-            state.Status = ReplayRunStatuses.Stopped;
-            state.Message = ex.Message;
+            Stop(state, command, ex.Message, "Simulation stopped: the budget was reached. Raise it and simulate again; finished simulations are kept.");
             await run.Output.WriteLineAsync("stopped: budget reached").ConfigureAwait(false);
             return ExitBudget;
         }
         catch (ReplayTransientFailureException ex)
         {
-            state.Status = ReplayRunStatuses.Stopped;
-            state.Message = ex.Message;
+            Stop(state, command, ex.Message, "Simulation stopped: a reply or digest merge failed after every attempt. Simulate again to retry; finished simulations are kept.");
             await run.Output.WriteLineAsync("stopped: digest merge or generation failed").ConfigureAwait(false);
             return ExitProvider;
         }
         catch (LabellingTransportException)
         {
-            state.Status = ReplayRunStatuses.Stopped;
-            state.Message = "The LLM provider kept failing; Resume continues where the run stopped.";
+            Stop(state, command, "The LLM provider kept failing; Resume continues where the run stopped.", "Simulation stopped: the LLM provider kept failing. Simulate again to retry; finished simulations are kept.");
             await run.Output.WriteLineAsync("stopped: provider failures").ConfigureAwait(false);
             return ExitProvider;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            state.Status = ReplayRunStatuses.Cancelled;
-            state.Message = "Cancelled; Resume continues where the run stopped.";
+            Stop(state, command, "Cancelled; Resume continues where the run stopped.", "Simulation cancelled. Simulate again to continue; finished simulations are kept.", ReplayRunStatuses.Cancelled);
             throw;
         }
         finally
@@ -230,6 +231,16 @@ internal sealed partial class ReplayEvaluationRunner
             ctx.Store.WriteState(state);
             this.LogFinished(state.RunId, state.Status, state.Generated, state.HygieneChecked, state.Judged, state.SpentUsd);
         }
+    }
+
+    // A simulation runs after a completed run: when it stops, the replay results stay Completed (so the calibration can be
+    // submitted and the simulation repeated); only the message says what happened. Finished simulations are kept.
+    private static void Stop(ReplayRunState state, string command, string runMessage, string simulationMessage, string runStatus = ReplayRunStatuses.Stopped)
+    {
+        var simulating = command == "simulate";
+        state.Status = simulating ? ReplayRunStatuses.Completed : runStatus;
+        state.Phase = simulating ? ReplayPhases.Report : state.Phase;
+        state.Message = simulating ? simulationMessage : runMessage;
     }
 
     private static bool Allowed(string command, string status) => command switch
@@ -271,6 +282,20 @@ internal sealed partial class ReplayEvaluationRunner
 
     /// <summary><c>simulate &lt;sessionIds…&gt;</c>: every configuration of each named confirmed session; finished simulations are skipped on a rerun.</summary>
     private async Task SimulateAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.SimulateSessionsAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Also when the simulation stopped: the report lists (and opens) the simulations that finished.
+            state.SpentUsd = meter.Spent;
+            ReplayReportBuilder.BuildFromStore(ctx.Store, ctx.Options, state, ctx.Time.GetUtcNow());
+        }
+    }
+
+    private async Task SimulateSessionsAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
     {
         state.Phase = ReplayPhases.Simulate;
         var options = ctx.Options;
@@ -324,8 +349,6 @@ internal sealed partial class ReplayEvaluationRunner
         }
 
         state.Phase = ReplayPhases.Report;
-        state.SpentUsd = meter.Spent;
-        ReplayReportBuilder.BuildFromStore(ctx.Store, options, state, ctx.Time.GetUtcNow());
     }
 
     private async Task GenerateAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, TextWriter output, CancellationToken cancellationToken)

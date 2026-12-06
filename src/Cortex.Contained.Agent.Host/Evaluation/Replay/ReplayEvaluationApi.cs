@@ -58,16 +58,21 @@ public sealed partial class ReplayEvaluationApi
         var job = this.jobs.List().FirstOrDefault(j => j.Tool == Tool);
         var items = this.Calibration();
         var report = this.store.Read<ReplayReport>(ReplayKinds.Report, "report");
-        var orphaned = state.Status == ReplayRunStatuses.Running && job?.State != EvaluationJobStates.Running;
-        var status = orphaned ? ReplayRunStatuses.Stopped
-            : job?.State == EvaluationJobStates.Running && state.Status is ReplayRunStatuses.Confirmed or ReplayRunStatuses.Stopped or ReplayRunStatuses.Cancelled ? ReplayRunStatuses.Running
+        var jobRunning = job?.State == EvaluationJobStates.Running;
+        var orphaned = state.Status == ReplayRunStatuses.Running && !jobRunning;
+        var orphanedSimulation = orphaned && state.LastCommand == "simulate";
+        var status = orphanedSimulation ? ReplayRunStatuses.Completed
+            : orphaned ? ReplayRunStatuses.Stopped
+            : jobRunning && state.Status is ReplayRunStatuses.Confirmed or ReplayRunStatuses.Stopped or ReplayRunStatuses.Cancelled or ReplayRunStatuses.Completed ? ReplayRunStatuses.Running
             : state.Status;
         return new ReplayEvaluationDto
         {
             Status = status,
             RunId = state.RunId.Length == 0 ? null : state.RunId,
             Phase = state.Phase,
-            Message = orphaned ? "The run is not running any more (agent restart?); Resume continues where it stopped." : state.Message,
+            Message = orphanedSimulation ? "The simulation is not running any more (agent restart?); simulate again to finish it. Finished simulations are kept."
+                : orphaned ? "The run is not running any more (agent restart?); Resume continues where it stopped."
+                : state.Message,
             JobState = job?.State,
             Candidates = [.. (this.store.Read<List<ReplaySession>>(ReplayKinds.Sessions, "candidates") ?? []).Select(s => new ReplaySessionDto(s.Id, s.Type, s.ConversationId, s.ChannelId, s.From, s.To, s.OwnerMessages, s.Messages))],
             Selected = state.SessionIds,
@@ -113,6 +118,11 @@ public sealed partial class ReplayEvaluationApi
 
         var state = this.store.ReadState() ?? new ReplayRunState();
         var running = this.jobs.List().FirstOrDefault(j => j.Tool == Tool && j.State == EvaluationJobStates.Running);
+        if (running is null && state.Status == ReplayRunStatuses.Running && state.LastCommand == "simulate")
+        {
+            // The agent restarted during a simulation: the replay results are complete, only the simulation did not finish.
+            state.Status = ReplayRunStatuses.Completed;
+        }
         switch (command.Action)
         {
             case ReplayActions.Confirm:

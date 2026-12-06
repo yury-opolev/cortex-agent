@@ -95,6 +95,9 @@ public sealed class ReplayRunState
 
     public bool CalibrationSubmitted { get; set; }
 
+    /// <summary>The command of the latest job (<c>run</c> or <c>simulate</c>); a simulation never makes a completed run stopped.</summary>
+    public string? LastCommand { get; set; }
+
     public DateTimeOffset? StartedAt { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }

@@ -238,8 +238,68 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
 
         Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
-        Assert.Equal(ReplayRunStatuses.Stopped, this.store.ReadState()!.Status);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
         Assert.Empty(this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations));
+    }
+
+    [Fact]
+    public async Task Simulate_StoppedByATransientFailure_IsNonDestructive_SimulateAgainFinishes()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 529 overloaded: body" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        var state = this.store.ReadState()!;
+        Assert.Equal(ReplayRunStatuses.Completed, state.Status);
+        Assert.Contains("simulate again", state.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Resume", state.Message, StringComparison.Ordinal);
+
+        this.llm.Stream = _ => TextChunks();
+        Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None));
+        Assert.Equal(4, this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations).Count);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+    }
+
+    [Fact]
+    public async Task Simulate_StoppedByTheBudget_IsNonDestructive_FinishedSimulationsAreKept()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        var state = this.store.ReadState()!;
+        state.BudgetUsd = state.SpentUsd;
+        this.store.WriteState(state);
+
+        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitBudget, exit);
+        state = this.store.ReadState()!;
+        Assert.Equal(ReplayRunStatuses.Completed, state.Status);
+        Assert.Contains("budget", state.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("simulate again", state.Message, StringComparison.OrdinalIgnoreCase);
+
+        state.BudgetUsd = 100;
+        this.store.WriteState(state);
+        Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None));
+        Assert.Equal(4, this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations).Count);
+    }
+
+    [Fact]
+    public async Task Simulate_Cancelled_IsNonDestructive()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        using var cts = new CancellationTokenSource();
+        this.llm.Stream = _ =>
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), cts.Token));
+
+        var state = this.store.ReadState()!;
+        Assert.Equal(ReplayRunStatuses.Completed, state.Status);
+        Assert.Contains("simulate again", state.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

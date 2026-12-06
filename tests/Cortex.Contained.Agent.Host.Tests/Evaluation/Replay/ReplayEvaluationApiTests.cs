@@ -167,6 +167,66 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     }
 
     [Fact]
+    public async Task Simulate_FromCompleted_ReportsRunningWhileTheJobRuns()
+    {
+        var gate = new TaskCompletionSource();
+        using var blocking = new EvaluationJobService(
+            new Dictionary<string, EvaluationCommand>(StringComparer.Ordinal) { [ReplayEvaluationApi.Tool] = async (_, _) => { await gate.Task; return 0; } },
+            () => EvalProtection.Plaintext,
+            TimeProvider.System,
+            NullLogger<EvaluationJobService>.Instance);
+        var api = ApiWith(blocking);
+        var sessionId = (await ConfirmAsync(api)).Selected.Single();
+        this.Judged();
+
+        var started = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [sessionId] }, CancellationToken.None);
+
+        Assert.True(started.Ok, started.Error);
+        Assert.Equal(ReplayRunStatuses.Running, started.Run.Status);
+        Assert.Equal(ReplayRunStatuses.Running, api.Status().Status);
+        gate.SetResult();
+        await blocking.WhenIdleAsync();
+        Assert.Equal(ReplayRunStatuses.Completed, api.Status().Status);
+    }
+
+    [Fact]
+    public async Task OrphanedSimulation_IsCompleted_NotStopped_AndStillSimulatableAndSubmittable()
+    {
+        var api = this.Api();
+        var sessionId = (await ConfirmAsync(api)).Selected.Single();
+        this.Judged();
+        var state = this.store.ReadState()!;
+        state.Status = ReplayRunStatuses.Running;
+        state.LastCommand = "simulate";
+        this.store.WriteState(state);
+
+        var status = api.Status();
+
+        Assert.Equal(ReplayRunStatuses.Completed, status.Status);
+        Assert.Contains("simulation", status.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Resume", status.Message, StringComparison.Ordinal);
+        api.Choose(new ReplayChoiceDto(0, "A"));
+        Assert.True((await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.SubmitCalibration }, CancellationToken.None)).Ok);
+        var again = await api.ControlAsync(new ReplayCommandDto { Action = ReplayActions.Simulate, SessionIds = [sessionId] }, CancellationToken.None);
+        await this.jobs.WhenIdleAsync();
+        Assert.True(again.Ok, again.Error);
+        Assert.Equal(1, this.jobRuns);
+    }
+
+    [Fact]
+    public async Task OrphanedRun_StillReportsStopped()
+    {
+        var api = this.Api();
+        await ConfirmAsync(api);
+        var state = this.store.ReadState()!;
+        state.Status = ReplayRunStatuses.Running;
+        state.LastCommand = "run";
+        this.store.WriteState(state);
+
+        Assert.Equal(ReplayRunStatuses.Stopped, api.Status().Status);
+    }
+
+    [Fact]
     public async Task Start_DoesNotPersistRunning_TheRunnerSetsItWhenItAcceptsTheRun()
     {
         var api = this.Api();
