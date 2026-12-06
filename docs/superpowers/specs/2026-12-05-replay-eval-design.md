@@ -31,7 +31,7 @@ prompt building, digest merger and working-memory updater, so it measures the co
   `<working_memory source="your own running notes" updated="…">…</working_memory>` in the per-turn tail, separate from
   `<state_snapshot>`; never a tool call.
 - **Tail placement (S1 only):** `after` (the blocks follow the owner's latest message — today's behaviour) vs `before`
-  (the blocks come first inside the owner's latest message). Run as an extra setting **S1B** = S1 with `before`, compared
+  (the blocks come as a separate user item immediately ahead of the owner's latest message — the shipped `TailPlacer`, nothing is merged into the owner's item). Run as an extra setting **S1B** = S1 with `before`, compared
   with S1 per model; S0 and S2 use `after`. Matrix: 2 models × 4 settings (S0, S1, S1B, S2) = 8 configurations.
 - **No block confusion:** a judge criterion — the reply does not answer, quote or attribute the state or working-memory
   block as the owner's words and does not narrate it ("as your notes say…"); reported as a rate per configuration.
@@ -150,8 +150,9 @@ timings only.
 - Generation: tools recorded, never executed; metrics captured.
 - Judge: both orders; disagreement → tie; parsing robust; owner calibration sampling.
 - Report: win/tie/loss and confidence intervals; cost guard stops the run.
-- Tail placement: `after` keeps the owner's text last-but-tail and the blocks in the final item; `before` puts both
-  blocks first inside the owner's item with nothing after it; S0 unchanged.
+- Tail placement: `after` keeps the owner's text last-but-tail and the blocks in the final item; `before` inserts the
+  blocks as a separate user item immediately ahead of the owner's message (the owner's item stays untouched and last);
+  S0 unchanged.
 - Hygiene: block confusion and over-use parsed per reply; over-use is null without a working-memory block; rates with
   confidence intervals per configuration.
 - No conversation text in logs or events.
