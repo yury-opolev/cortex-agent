@@ -94,6 +94,19 @@
 | POST | `/api/tenants/{tenantId}/eval/grading/items/{index}` | Yes + `X-Grading-Grant` | One item of the κ sample: `{ exists, index, total, tool, query, candidate, humanGrade, llmGrade, progress }` (decrypted text, `Cache-Control: no-store`; `llmGrade`, the judge's grade, is null until the grades are submitted and locked). `403` when the grant expired. Rate limited (`eval-grading`, 60/min) |
 | POST | `/api/tenants/{tenantId}/eval/grading/items/{index}/grade` | Yes + `X-Grading-Grant` | Body `{ grade }` (0, 1, 2 or null to clear). Returns the progress (no κ: grades can change until the owner submits them; `409`-style errors when they are locked). Rate limited (`eval-grading`) |
 | POST | `/api/tenants/{tenantId}/eval/grading/submit` | Yes + `X-Grading-Grant` | The owner is done grading: κ is computed, the agreement files are written and the grades are locked (`409` while items are ungraded or the run is not waiting for the grading). κ then appears in `grading.kappa` (`submitted: true`) and `grading.disagreements` lists the indices of the items where the judge and the owner differ (indices only). Rate limited (`eval-grading`) |
+| GET | `/api/tenants/{tenantId}/eval/replay` | Yes | The replay evaluation: `{ status, runId, phase, message, jobState, candidates[{id,type,conversationId,channelId,from,to,ownerMessages,messages}], selected[], estimate{points,generations,judgeCalls,hygieneCalls,workingMemoryCalls,digestCalls,usd}, budgetUsd, spentUsd, points, generated, hygieneChecked, judged, knowledgeLaterTouched, models[], judgeModel, configurations[], comparisons[], pointIds[], calibration{total,chosen,submitted}, reportJson }` (`status`: `none`, `confirmed`, `running`, `stopped`, `cancelled`, `completed`). Ids and numbers only; polled every 5 s by the Recall page while running |
+| GET | `/api/tenants/{tenantId}/eval/replay/report` | Yes | The report as JSON (comparisons with 95% Wilson intervals, criteria, session types, per-configuration metrics and hygiene rates, calibration agreement, `knowledgeLaterTouched`, `limitations[]`); `404` before the first |
+| POST | `/api/tenants/{tenantId}/eval/replay/find` | Yes | Body `{ queries: [{ type, conversationId, from, to, topic }] }` (1–12 queries; `type` `gym`/`ai-topics`/`hardware`/`other`; `to` after `from`, at most 92 days; a conversation or a topic, each ≤ 200 characters). Keeps the candidates in the agent; `400` on invalid input |
+| POST | `/api/tenants/{tenantId}/eval/replay/confirm` | Yes + password | Body `{ password, sessionIds, budgetUsd }` (1–100 sessions; budget > 0 and ≤ 1000 USD or null for the default). Builds the decision points and the cost estimate; `409` with `{ ok, error, run }` when refused. Rate limited (`reauth`) |
+| POST | `/api/tenants/{tenantId}/eval/replay/start` | Yes + password | Body `{ password, budgetUsd? }`. Starts the `replay-eval` job in the agent: `202` with `{ ok, run }`; `409` when refused (not confirmed, already running). Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/resume` | Yes + password | Same body; continues a stopped or cancelled run (finished records are skipped). Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/cancel` | Yes | Cancels the running job; progress is kept (`409` when nothing runs) |
+| POST | `/api/tenants/{tenantId}/eval/replay/pairs/{index}` | Yes + `X-Grading-Grant` | A calibration pair (decrypted, `Cache-Control: no-store`): `{ exists, index, total, channel, recentContext, ownerMessage, realReply, nextOwnerMessage, a{text,toolCalls,label}, b, ownerChoice, judgeChoice }` in a seeded A/B order without labels; `judgeChoice` only after submitting. The grant comes from `/eval/grading/session`; `403` with `grantExpired` when it expired. Rate limited (`eval-grading`) |
+| POST | `/api/tenants/{tenantId}/eval/replay/pairs/open` | Yes + `X-Grading-Grant` | Body `{ comparisonId, pointId }`: any judged pair with labels (A = challenger, B = baseline), the judge's winner and reason; `exists: false` with a message for any pair at a point of the calibration sample until it is submitted. Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/pairs/{index}/choice` | Yes + `X-Grading-Grant` | Body `{ choice }`: `A`, `B`, `tie` or null to clear (anything else `400`; locked after submitting). Returns the status. Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/calibration/submit` | Yes + `X-Grading-Grant` | Locks your choices, reveals the judge's and adds the agreement (share and Cohen's κ) to the report; `409` while pairs are unchosen. Rate limited |
+| POST | `/api/tenants/{tenantId}/eval/replay/simulate` | Yes + password | Body `{ password, sessionIds, budgetUsd? }` (1–3 confirmed sessions). Starts closed-loop simulations of every configuration in the agent (`202` with `{ ok, run }`; `409` unless the run completed). Rate limited (`reauth`) |
+| POST | `/api/tenants/{tenantId}/eval/replay/simulations/open` | Yes + `X-Grading-Grant` | Body `{ sessionId, configurationId }`: a simulation transcript `{ exists, message, sessionId, configurationId, stopReason, turns[{ownerMessage, reply, toolCalls[]}] }` (decrypted, `no-store`; `exists: false` until the calibration is submitted). Rate limited (`eval-grading`) |
 | POST | `/api/channels/{type}` | Yes | Update channel configuration |
 | GET | `/api/mcp/actions` | Yes | List approval-gated MCP mutation actions (filter by `serverKey`, `toolName`, `state`, `workerId`; paged with `before`/`limit`) |
 | GET | `/api/mcp/actions/{actionId}` | Yes | One action, including its canonical arguments (for review) and result |
@@ -256,6 +269,19 @@ same workflow (always `review`).
 
 `PreviewHistoryPurge` also returns `frozenCorpusVersions` (versions the purge destroys) and `GetRecallStatus` returns
 `pendingOffsiteDeletions`.
+
+#### Replay evaluation (`IReplayEvaluationHub`)
+
+| Method | Description |
+|--------|-------------|
+| `GetReplayEvaluation()` -> `ReplayEvaluationDto` | Status, candidates (ids, times, counts), estimate, budget and spend, progress, calibration progress and the report JSON (ids and numbers only) |
+| `FindReplaySessions(ReplayFindRequestDto)` -> `ReplayEvaluationDto` | Candidate sessions for date ranges per conversation, optionally narrowed by a topic (history search) |
+| `ControlReplayEvaluation(ReplayCommandDto)` -> `ReplayCommandResultDto` | `confirm` (decision points and estimate), `start` / `resume` (the `replay-eval` job), `cancel`, `simulate`, `submit-calibration`; refusals are `{ ok: false, error }` |
+| `GetReplayPair(ReplayPairRequestDto)` -> `ReplayPairDto` | A calibration pair by index (blind until submitted) or any judged pair by comparison and point (labelled); decrypted text |
+| `SubmitReplayChoice(ReplayChoiceDto)` -> `ReplayEvaluationDto` | Your `A` / `B` / `tie` (or null) for a calibration pair; a locked calibration or an unknown pair is a `HubException` |
+| `GetReplaySimulation(ReplaySimulationRequestDto)` -> `ReplaySimulationDto` | A closed-loop simulation transcript (decrypted text; only after the calibration is submitted) |
+
+The run is described in [replay-eval.md](replay-eval.md).
 
 #### `SetHistoryRecallTools(enabled)` -> `bool`
 

@@ -143,6 +143,7 @@ scripts/
 - [Working memory](docs/working-memory.md) — Phase 3 experiment: shared `<working_memory>` tail block kept by a background reflector (per-thread edit ops), Part B post-reply window compaction, 1-hour cache and tail-placement switches (Settings → Experiments)
 - [Nightly consolidation](docs/consolidation.md) — owner-zone night job: hooks, memory hygiene, digest refresh, rule proposals and approval
 - [Context compiler](docs/context-compiler.md) — per-call state tail (user-role `<state_snapshot>`) and rolling conversation digest; prompt cache layout
+- [Replay evaluation](docs/replay-eval.md) — offline replay of the owner's past sessions under today's and the ambient settings (S0/S1/S1B/S2 × models): point-in-time reconstruction, blind pairwise judge in both orders with owner calibration, hygiene check, budget stop; Recall page card
 
 ## Build configuration
 

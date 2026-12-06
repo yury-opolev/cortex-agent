@@ -2,6 +2,7 @@ using Cortex.Contained.Agent.Host.Evaluation.Calibration;
 using Cortex.Contained.Agent.Host.Evaluation.Frozen;
 using Cortex.Contained.Agent.Host.Evaluation.Labelling;
 using Cortex.Contained.Agent.Host.Evaluation.Orchestration;
+using Cortex.Contained.Agent.Host.Evaluation.Replay;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.History.Evaluation;
 using Cortex.Contained.Agent.Host.Llm;
@@ -25,6 +26,7 @@ public static class EvaluationRegistration
         ArgumentNullException.ThrowIfNull(encryption);
         ArgumentNullException.ThrowIfNull(configuration);
         services.Configure<LabellingOptions>(configuration.GetSection(LabellingOptions.SectionName));
+        ReplayRegistration.AddReplay(services, encryption, configuration);
         services.AddSingleton(new FrozenCorpusStore(encryption.Layout.EvaluationDirectory));
         services.AddSingleton(sp =>
         {
@@ -41,6 +43,7 @@ public static class EvaluationRegistration
                     ? LabelCli.RunAsync("memory-eval", run, Labelling(sp, encryption), ct)
                     : MemoryEvalCli.RunInAgentAsync(run.Args, run.Output, run.Protection, memory.CurrentValue, reranker, ct),
                 ["judge-calibration"] = (run, ct) => JudgeCalibrationCli.RunAsync(run, Calibration(sp, encryption), ct),
+                ["replay-eval"] = (run, ct) => sp.GetRequiredService<ReplayEvaluationRunner>().RunAsync(run, ct),
                 ["eval-corpus"] = async (run, ct) =>
                 {
                     // suggest --llm needs the provider: after an agent restart the credentials arrive a little later.

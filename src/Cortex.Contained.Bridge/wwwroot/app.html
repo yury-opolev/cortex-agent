@@ -1936,6 +1936,320 @@
                 </div>
             </div>
 
+            <!-- ═══ Replay evaluation (ambient mode) ═══ -->
+            <div class="card mb-3" x-data="replayEvalPanel()">
+                <div class="card-body">
+                    <h6 class="text-uppercase text-secondary border-bottom pb-2 mb-3">Replay evaluation (ambient mode)</h6>
+                    <div x-show="error" class="alert alert-warning py-2 small" x-text="error"></div>
+                    <p class="small text-secondary mb-2">
+                        Replays your own past sessions offline and compares how Emma would have answered today (S0) with the ambient
+                        settings: S1 (16k verbatim window, working memory, larger system prompt), S1B (S1 with the per-turn blocks before
+                        your message) and S2 (64k window, richer working memory), for each model. Tools are never run and nothing is sent.
+                        A blind judge compares the replies in both orders; you calibrate it on a sample of pairs. See docs/replay-eval.md.
+                    </p>
+
+                    <!-- 1. Find sessions -->
+                    <template x-if="run && !running">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="fw-semibold small mb-2">1. Find sessions</div>
+                        <template x-for="q in queries" :key="q.uid">
+                            <div class="row g-2 mb-2 align-items-end">
+                                <div class="col-sm-2">
+                                    <label class="form-label small mb-1">Type</label>
+                                    <select class="form-select form-select-sm" x-model="q.type">
+                                        <template x-for="t in types" :key="t.id"><option :value="t.id" x-text="t.label"></option></template>
+                                    </select>
+                                </div>
+                                <div class="col-sm-3">
+                                    <label class="form-label small mb-1">Conversation</label>
+                                    <input class="form-control form-control-sm" maxlength="200" placeholder="e.g. discord-voice-default" x-model="q.conversationId">
+                                </div>
+                                <div class="col-sm-2">
+                                    <label class="form-label small mb-1">From</label>
+                                    <input type="datetime-local" class="form-control form-control-sm" x-model="q.from">
+                                </div>
+                                <div class="col-sm-2">
+                                    <label class="form-label small mb-1">To</label>
+                                    <input type="datetime-local" class="form-control form-control-sm" x-model="q.to">
+                                </div>
+                                <div class="col-sm-2">
+                                    <label class="form-label small mb-1">Topic (optional)</label>
+                                    <input class="form-control form-control-sm" maxlength="200" placeholder="GPU / RTX / laptop" x-model="q.topic">
+                                </div>
+                                <div class="col-sm-1">
+                                    <button class="btn btn-sm btn-outline-secondary" title="Remove" :disabled="queries.length === 1" @click="removeQuery(q.uid)"><i class="bi bi-x"></i></button>
+                                </div>
+                            </div>
+                        </template>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-sm btn-outline-secondary" :disabled="queries.length >= 12" @click="addQuery()"><i class="bi bi-plus"></i> Add query</button>
+                            <button class="btn btn-sm btn-primary" :disabled="busy" @click="find()"><i class="bi bi-search me-1"></i>Find sessions</button>
+                        </div>
+                    </div>
+                    </template>
+
+                    <!-- 2. Choose and confirm -->
+                    <template x-if="run && !running && run.candidates.length > 0">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="fw-semibold small mb-2">2. Choose sessions and confirm <span class="text-secondary fw-normal">(times and counts only; no message text leaves the agent)</span></div>
+                        <table class="table table-sm small mb-2">
+                            <thead><tr><th></th><th>Type</th><th>Conversation</th><th>From</th><th>To</th><th class="text-end">Your messages</th><th class="text-end">Messages</th></tr></thead>
+                            <tbody>
+                                <template x-for="s in run.candidates" :key="s.id">
+                                    <tr>
+                                        <td><input type="checkbox" class="form-check-input" :checked="selected.includes(s.id)" @change="toggle(s.id)"></td>
+                                        <td x-text="typeLabel(s.type)"></td>
+                                        <td x-text="s.conversationId"></td>
+                                        <td x-text="when(s.from)"></td>
+                                        <td x-text="when(s.to)"></td>
+                                        <td class="text-end" x-text="s.ownerMessages"></td>
+                                        <td class="text-end" x-text="s.messages"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <span class="small" x-text="'Up to ' + selectedOwnerMessages + ' decision points in ' + selected.length + ' sessions'"></span>
+                            <label class="small ms-2" for="replay-budget">Budget (USD)</label>
+                            <input id="replay-budget" type="number" min="1" max="1000" step="1" class="form-control form-control-sm" style="max-width: 100px;" x-model.number="confirmForm.budget">
+                            <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" autocomplete="current-password" x-model="confirmForm.password">
+                            <button class="btn btn-sm btn-primary" :disabled="busy || selected.length === 0 || !confirmForm.password" @click="confirmSessions()">Confirm and estimate</button>
+                        </div>
+                    </div>
+                    </template>
+
+                    <!-- 3. Run -->
+                    <template x-if="run && run.status !== 'none'">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="d-flex align-items-center gap-2 mb-2">
+                            <span class="fw-semibold small">3. Run</span>
+                            <span class="badge" :class="statusBadge" x-text="run.status"></span>
+                            <span class="small text-secondary" x-show="run.phase" x-text="'· ' + (run.phase || '')"></span>
+                            <span class="small text-secondary" x-text="run.runId ? '· ' + run.runId : ''"></span>
+                            <button class="btn btn-outline-danger btn-sm ms-auto" x-show="running" :disabled="busy" @click="cancelRun()">Cancel</button>
+                        </div>
+                        <div x-show="run.message" class="alert alert-warning py-1 small" x-text="run.message"></div>
+                        <div class="small mb-2" x-show="run.estimate">
+                            Estimate (upper bound, no cache discounts): <b x-text="'$' + money(run.estimate?.usd)"></b> for
+                            <span x-text="run.estimate?.points"></span> points ·
+                            <span x-text="run.estimate?.generations"></span> replies,
+                            <span x-text="run.estimate?.judgeCalls"></span> judge calls,
+                            <span x-text="run.estimate?.hygieneCalls"></span> hygiene checks,
+                            <span x-text="run.estimate?.workingMemoryCalls"></span> working-memory and
+                            <span x-text="run.estimate?.digestCalls"></span> digest updates.
+                            Budget <b x-text="'$' + money(run.budgetUsd)"></b>, spent <b x-text="'$' + money(run.spentUsd)"></b>.
+                        </div>
+                        <div class="small text-secondary mb-2" x-text="'Models: ' + run.models.join(', ') + ' · judge: ' + (run.judgeModel || '—')"></div>
+                        <div class="small" x-text="'Replies ' + run.generated + ' / ' + expectedGenerations"></div>
+                        <div class="progress mb-1" style="height: 6px;"><div class="progress-bar" :style="'width: ' + percent(run.generated, expectedGenerations) + '%'"></div></div>
+                        <div class="small" x-text="'Hygiene checks ' + run.hygieneChecked + ' / ' + expectedGenerations"></div>
+                        <div class="progress mb-1" style="height: 6px;"><div class="progress-bar bg-info" :style="'width: ' + percent(run.hygieneChecked, expectedGenerations) + '%'"></div></div>
+                        <div class="small" x-text="'Judged pairs ' + run.judged + ' / ' + expectedJudgements"></div>
+                        <div class="progress mb-2" style="height: 6px;"><div class="progress-bar bg-success" :style="'width: ' + percent(run.judged, expectedJudgements) + '%'"></div></div>
+                        <div class="d-flex flex-wrap gap-2 align-items-center" x-show="canStart">
+                            <label class="small" for="replay-start-budget">New budget (optional)</label>
+                            <input id="replay-start-budget" type="number" min="1" max="1000" step="1" class="form-control form-control-sm" style="max-width: 100px;" x-model.number="startForm.budget">
+                            <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" autocomplete="current-password" x-model="startForm.password">
+                            <button class="btn btn-sm btn-primary" x-show="run.status === 'confirmed'" :disabled="busy || !startForm.password" @click="startRun('start')"><i class="bi bi-play-fill me-1"></i>Start</button>
+                            <button class="btn btn-sm btn-primary" x-show="run.status === 'stopped' || run.status === 'cancelled'" :disabled="busy || !startForm.password" @click="startRun('resume')">Resume</button>
+                        </div>
+                    </div>
+                    </template>
+
+                    <!-- 4. Calibrate the judge -->
+                    <template x-if="run && run.calibration.total > 0">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="fw-semibold small mb-1">4. Calibrate the judge
+                            <span class="text-secondary fw-normal" x-text="'(' + run.calibration.chosen + ' of ' + run.calibration.total + ' chosen)'"></span></div>
+                        <p class="small text-secondary mb-2" x-show="!calibrationLocked">Which reply is better for your message, given what was going on? A and B are two settings in a random order; the judge's choice stays hidden until you submit.</p>
+                        <p class="small text-secondary mb-2" x-show="calibrationLocked">Submitted: the judge's choice is shown next to yours and the agreement is in the report.</p>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" x-show="!calib.grant" x-model="calib.password">
+                            <button class="btn btn-sm btn-primary" :disabled="calib.busy || (!calib.grant && !calib.password)" @click="openCalibration()" x-text="calibrationLocked ? 'Review pairs' : 'Choose'"></button>
+                            <button class="btn btn-sm btn-success" x-show="calibrationComplete && !calibrationLocked" :disabled="calib.busy || !calib.grant" @click="submitCalibration()">Submit calibration</button>
+                        </div>
+                    </div>
+                    </template>
+
+                    <!-- Pair: a calibration pair or any judged pair (decrypted, shown once) -->
+                    <template x-if="view.pair">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="d-flex mb-1">
+                            <span class="small text-secondary" x-text="pairTitle"></span>
+                            <button class="btn-close ms-auto" @click="closePair()"></button>
+                        </div>
+                        <div class="mb-2"><span class="text-secondary small">Before</span>
+                            <div class="border rounded p-2 small" style="white-space: pre-wrap; max-height: 200px; overflow: auto;" x-text="view.pair.recentContext || '(nothing before)'"></div></div>
+                        <div class="mb-2"><span class="text-secondary small">Your message</span><div class="fw-semibold" style="white-space: pre-wrap;" x-text="view.pair.ownerMessage"></div></div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-md-6">
+                                <div class="small fw-semibold" x-text="'A' + (view.pair.a?.label ? ' · ' + view.pair.a.label : '')"></div>
+                                <div class="border rounded p-2 small" style="white-space: pre-wrap; max-height: 300px; overflow: auto;" x-text="view.pair.a?.text || '(no text)'"></div>
+                                <template x-for="(call, callIndex) in (view.pair.a?.toolCalls || [])" :key="callIndex"><div class="small font-monospace text-secondary" x-text="'tool: ' + call"></div></template>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="small fw-semibold" x-text="'B' + (view.pair.b?.label ? ' · ' + view.pair.b.label : '')"></div>
+                                <div class="border rounded p-2 small" style="white-space: pre-wrap; max-height: 300px; overflow: auto;" x-text="view.pair.b?.text || '(no text)'"></div>
+                                <template x-for="(call, callIndex) in (view.pair.b?.toolCalls || [])" :key="callIndex"><div class="small font-monospace text-secondary" x-text="'tool: ' + call"></div></template>
+                            </div>
+                        </div>
+                        <details class="small mb-2"><summary class="text-secondary">What really happened</summary>
+                            <div class="mb-1"><span class="text-secondary">Emma's real reply:</span> <span style="white-space: pre-wrap;" x-text="view.pair.realReply || '—'"></span></div>
+                            <div><span class="text-secondary">Your next message:</span> <span style="white-space: pre-wrap;" x-text="view.pair.nextOwnerMessage || '—'"></span></div>
+                        </details>
+                        <div x-show="judgeText" class="small mb-2" :class="view.kind === 'calibration' && view.pair.judgeChoice !== view.pair.ownerChoice ? 'text-warning fw-semibold' : 'text-secondary'" x-text="judgeText"></div>
+                        <div x-show="view.kind === 'calibration'" class="d-flex gap-2 align-items-center">
+                            <template x-for="c in ['A', 'B', 'tie']" :key="c">
+                                <button class="btn btn-sm" :class="view.pair.ownerChoice === c ? 'btn-primary' : 'btn-outline-primary'" :disabled="calib.busy || calibrationLocked" @click="choose(c)" x-text="c"></button>
+                            </template>
+                            <button class="btn btn-sm btn-outline-secondary" :disabled="calib.busy || view.pair.index === 0" @click="showPair(view.pair.index - 1)">Back</button>
+                            <button class="btn btn-sm btn-outline-secondary" :disabled="calib.busy" @click="showPair((view.pair.index + 1) % view.pair.total)">Next</button>
+                        </div>
+                    </div>
+                    </template>
+                    <div x-show="calib.error" class="text-danger small mb-2" x-text="calib.error"></div>
+
+                    <!-- 5. Report -->
+                    <template x-if="report">
+                    <div class="border rounded p-2 mb-3">
+                        <div class="d-flex align-items-center mb-2">
+                            <span class="fw-semibold small">5. Report</span>
+                            <span class="small text-secondary ms-2" x-text="report.sessions + ' sessions · ' + report.points + ' points · $' + money(report.spentUsd) + ' · built ' + when(report.builtAt) + (report.workingMemoryImplementation ? ' · working memory: ' + report.workingMemoryImplementation : '')"></span>
+                            <a class="small ms-auto" :href="base + '/report'" target="_blank" rel="noopener">Download JSON</a>
+                        </div>
+                        <table class="table table-sm small mb-2">
+                            <thead><tr><th>Comparison</th><th class="text-end">Wins / ties / losses</th><th class="text-end">Win rate [95% CI]</th><th class="text-end">Loss rate [95% CI]</th><th class="text-end">Sign test p</th><th class="text-end">Excluded</th></tr></thead>
+                            <tbody>
+                                <template x-for="c in report.comparisons" :key="c.id">
+                                    <tr>
+                                        <td x-text="c.id"></td>
+                                        <td class="text-end" x-text="c.wins + ' / ' + c.ties + ' / ' + c.losses"></td>
+                                        <td class="text-end" x-text="pct(c.winRate)"></td>
+                                        <td class="text-end" x-text="pct(c.lossRate)"></td>
+                                        <td class="text-end" x-text="number(c.signTestP, 3)"></td>
+                                        <td class="text-end" x-text="c.excluded"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                        <details class="small mb-2"><summary class="text-secondary">Per criterion and per session type (wins / ties / losses, challenger's side)</summary>
+                            <table class="table table-sm small mb-0">
+                                <thead><tr><th>Comparison</th><template x-for="k in criteria" :key="k.id"><th class="text-end" x-text="k.label"></th></template><template x-for="t in types" :key="t.id"><th class="text-end" x-text="t.label"></th></template></tr></thead>
+                                <tbody>
+                                    <template x-for="c in report.comparisons" :key="c.id">
+                                        <tr>
+                                            <td x-text="c.id"></td>
+                                            <template x-for="k in criteria" :key="k.id"><td class="text-end" x-text="wtl(c.criteria[k.id])"></td></template>
+                                            <template x-for="t in types" :key="t.id"><td class="text-end" x-text="wtl(c.bySessionType[t.id])"></td></template>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </details>
+                        <table class="table table-sm small mb-2">
+                            <thead><tr><th>Configuration</th><th class="text-end">Replies (errors)</th><th class="text-end">Prompt tokens</th><th class="text-end">Cache share</th><th class="text-end">Cost</th><th class="text-end">TTFT p50 / p95</th><th class="text-end">Total p50 / p95</th><th class="text-end">After a pause (TTFT p50 / p95)</th><th class="text-end">Tool calls</th><th class="text-end">Block confusion</th><th class="text-end">Over-use</th></tr></thead>
+                            <tbody>
+                                <template x-for="m in report.configurations" :key="m.id">
+                                    <tr>
+                                        <td x-text="m.id"></td>
+                                        <td class="text-end" x-text="m.generations + ' (' + m.errors + ')'"></td>
+                                        <td class="text-end" x-text="number(m.promptTokensMean, 0)"></td>
+                                        <td class="text-end" x-text="number(m.cacheShare * 100, 0) + '%'"></td>
+                                        <td class="text-end" x-text="'$' + money(m.costUsd)"></td>
+                                        <td class="text-end" x-text="ms(m.ttftP50Ms) + ' / ' + ms(m.ttftP95Ms)"></td>
+                                        <td class="text-end" x-text="ms(m.totalP50Ms) + ' / ' + ms(m.totalP95Ms)"></td>
+                                        <td class="text-end" x-text="m.pausePoints + ': ' + ms(m.pauseTtftP50Ms) + ' / ' + ms(m.pauseTtftP95Ms)"></td>
+                                        <td class="text-end" x-text="m.toolCalls"></td>
+                                        <td class="text-end" x-text="pct(m.blockConfusion)"></td>
+                                        <td class="text-end" x-text="m.overuse ? pct(m.overuse) : '—'"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                        <div class="small mb-2" x-show="report.calibration">
+                            Judge vs you: agreed on <b x-text="report.calibration?.agreed"></b> of <span x-text="report.calibration?.chosen"></span> pairs
+                            (<span x-text="report.calibration?.agreementRate === null || report.calibration?.agreementRate === undefined ? '—' : number(report.calibration.agreementRate * 100, 0) + '%'"></span>),
+                            Cohen's κ <b x-text="number(report.calibration?.kappa, 2)"></b>.
+                        </div>
+                        <div class="small mb-2" x-show="!report.calibration">The judge's agreement with you appears here once you submit the calibration.</div>
+                        <div class="small mb-2">
+                            <b x-text="report.knowledgeLaterTouched"></b> memories created before a session were changed after it started: they were
+                            counted in the topic index, but their current text was never shown to the models.
+                        </div>
+                        <div class="small text-secondary mb-2">
+                            How the judge decides: it sees the conversation you had, your real next message and Emma's real reply, and an
+                            evidence section with your earlier private messages from all channels (what Emma's own notes and memory could know).
+                            A claim it cannot verify from that evidence is neutral — neither counted as invented nor rewarded; only a contradiction
+                            counts as wrong. Each pair is judged in both orders and counts as a win only when both orders agree, otherwise as a tie.
+                            Block confusion and over-use (blockConfusion, overuse) are judged per reply by a separate check that sees that reply's own
+                            state and working-memory blocks.
+                        </div>
+                        <div class="small mb-2"><span class="text-secondary">Limitations of the reconstruction (the same for every configuration):</span>
+                            <ul class="mb-0">
+                                <template x-for="(item, itemIndex) in report.limitations" :key="itemIndex"><li x-text="item"></li></template>
+                            </ul>
+                        </div>
+                        <!-- Closed-loop simulations (illustrations, not evidence) -->
+                        <div class="border-top pt-2 mb-2">
+                            <div class="small fw-semibold mb-1">Closed-loop simulations <span class="text-secondary fw-normal">(illustrations, not evidence: an LLM plays you from the session's first message, with your real messages as goals, for up to 10 turns; tool calls get stub answers, nothing runs or is sent)</span></div>
+                            <table class="table table-sm small mb-2" x-show="report.simulations && report.simulations.length > 0">
+                                <thead><tr><th>Session</th><th>Configuration</th><th class="text-end">Turns</th><th class="text-end">Tool calls</th><th class="text-end">Cost</th><th>Stopped</th><th></th></tr></thead>
+                                <tbody>
+                                    <template x-for="s in (report.simulations || [])" :key="s.sessionId + '|' + s.configurationId">
+                                        <tr>
+                                            <td x-text="s.sessionId"></td>
+                                            <td x-text="s.configurationId"></td>
+                                            <td class="text-end" x-text="s.turns"></td>
+                                            <td class="text-end" x-text="s.toolCalls"></td>
+                                            <td class="text-end" x-text="'$' + money(s.costUsd)"></td>
+                                            <td x-text="s.stopReason"></td>
+                                            <td><button class="btn btn-sm btn-link p-0" title="Needs the password in the Open a pair row" :disabled="calib.busy || (!calib.grant && !calib.password)" @click="openSimulation(s)">Open</button></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                            <div class="d-flex flex-wrap gap-2 align-items-center mb-2" x-show="run.status === 'completed'">
+                                <template x-for="c in simulationCandidates" :key="c.id">
+                                    <label class="small"><input type="checkbox" class="form-check-input me-1" :checked="sim.selected.includes(c.id)" @change="toggleSim(c.id)"><span x-text="typeLabel(c.type) + ' · ' + when(c.from)"></span></label>
+                                </template>
+                                <input type="number" min="1" max="1000" step="1" class="form-control form-control-sm" style="max-width: 100px;" placeholder="Budget" x-model.number="sim.budget">
+                                <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" x-model="sim.password">
+                                <button class="btn btn-sm btn-outline-primary" :disabled="busy || sim.selected.length === 0 || !sim.password" @click="simulate()">Simulate (1–3 sessions)</button>
+                            </div>
+                            <template x-if="sim.transcript">
+                                <div class="border rounded p-2 small mb-2">
+                                    <div class="d-flex mb-1">
+                                        <span class="text-secondary" x-text="sim.transcript.sessionId + ' · ' + sim.transcript.configurationId + ' · ' + sim.transcript.stopReason"></span>
+                                        <button class="btn-close ms-auto" @click="sim.transcript = null"></button>
+                                    </div>
+                                    <template x-for="(turn, turnIndex) in sim.transcript.turns" :key="turnIndex">
+                                        <div class="mb-2">
+                                            <div><span class="text-secondary">You (simulated):</span> <span style="white-space: pre-wrap;" x-text="turn.ownerMessage"></span></div>
+                                            <div><span class="text-secondary">Emma:</span> <span style="white-space: pre-wrap;" x-text="turn.reply || '(no text)'"></span></div>
+                                            <template x-for="(call, callIndex) in turn.toolCalls" :key="callIndex"><div class="font-monospace text-secondary" x-text="'tool (stub answer): ' + call"></div></template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <span class="small">Open a pair:</span>
+                            <select class="form-select form-select-sm" style="max-width: 260px;" x-model="openForm.comparisonId">
+                                <option value="">Comparison…</option>
+                                <template x-for="(id, idIndex) in run.comparisons" :key="idIndex"><option :value="id" x-text="id"></option></template>
+                            </select>
+                            <select class="form-select form-select-sm" style="max-width: 140px;" x-model="openForm.pointId">
+                                <option value="">Point…</option>
+                                <template x-for="(id, idIndex) in run.pointIds" :key="idIndex"><option :value="id" x-text="id"></option></template>
+                            </select>
+                            <input type="password" class="form-control form-control-sm" style="max-width: 220px;" placeholder="Bridge password" x-show="!calib.grant" x-model="calib.password">
+                            <button class="btn btn-sm btn-outline-primary" :disabled="calib.busy || !openForm.comparisonId || !openForm.pointId || (!calib.grant && !calib.password)" @click="openPair()">Open</button>
+                        </div>
+                    </div>
+                    </template>
+                </div>
+            </div>
+
             <!-- ═══ Delete history ═══ -->
             <div class="card mb-3">
                 <div class="card-body">
@@ -3667,6 +3981,7 @@
 <script src="/js/components/channel-helpers.js"></script>
 <script src="/js/components/recall-purge.js"></script>
 <script src="/js/components/eval-run.js"></script>
+<script src="/js/components/replay-eval.js"></script>
 <script src="/js/components/restart-modal.js"></script>
 
 <!-- Page scripts (Alpine x-data functions) -->

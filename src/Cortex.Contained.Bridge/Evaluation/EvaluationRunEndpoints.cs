@@ -131,15 +131,15 @@ internal static class EvaluationRunEndpoints
     private static string? SessionCookie(HttpContext http) =>
         http.Request.Cookies.TryGetValue(CortexSessionAuthHandler.CookieName, out var token) ? token : null;
 
-    private static bool Granted(GradingGrants grants, HttpContext http) =>
+    internal static bool Granted(GradingGrants grants, HttpContext http) =>
         grants.Validate(http.Request.Headers[GradingGrants.HeaderName].ToString(), SessionCookie(http));
 
     // Failed re-authentications are counted per session; the third invalidates it (see SessionManager.VerifyPassword).
-    private static Func<string?, bool> Reauthenticate(SessionManager sessions, HttpContext http) =>
+    internal static Func<string?, bool> Reauthenticate(SessionManager sessions, HttpContext http) =>
         password => sessions.VerifyPassword(password, SessionCookie(http));
 
     // 403, not 401: a 401 makes the web UI log the owner out.
-    private static IResult GrantExpired() => Results.Json(new { error = "The grading session expired: enter the Bridge password again.", grantExpired = true }, statusCode: 403);
+    internal static IResult GrantExpired() => Results.Json(new { error = "The grading session expired: enter the Bridge password again.", grantExpired = true }, statusCode: 403);
 
     private static IResult NotConnected() => Results.Json(new { error = "Agent not connected" }, statusCode: 503);
 }
