@@ -2114,7 +2114,7 @@
                     <div class="border rounded p-2 mb-3">
                         <div class="d-flex align-items-center mb-2">
                             <span class="fw-semibold small">5. Report</span>
-                            <span class="small text-secondary ms-2" x-text="report.sessions + ' sessions · ' + report.points + ' points · $' + money(report.spentUsd) + ' · built ' + when(report.builtAt)"></span>
+                            <span class="small text-secondary ms-2" x-text="report.sessions + ' sessions · ' + report.points + ' points · $' + money(report.spentUsd) + ' · built ' + when(report.builtAt) + (report.workingMemoryImplementation ? ' · working memory: ' + report.workingMemoryImplementation : '')"></span>
                             <a class="small ms-auto" :href="base + '/report'" target="_blank" rel="noopener">Download JSON</a>
                         </div>
                         <table class="table table-sm small mb-2">

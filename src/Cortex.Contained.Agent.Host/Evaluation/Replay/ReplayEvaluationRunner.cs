@@ -61,6 +61,7 @@ internal sealed class ReplayReconstructor
     private readonly ReplayRunnerContext context;
     private readonly ReplayDigestReplayer digests;
     private readonly ReplayWorkingMemoryTimeline memory;
+    private readonly HashSet<string> noEventLines = new(StringComparer.Ordinal);
 
     public ReplayReconstructor(ReplayRunnerContext context, ILlmClient llm, ReplayCostMeter meter)
     {
@@ -73,6 +74,9 @@ internal sealed class ReplayReconstructor
 
     public int WorkingMemoryUpdates => this.memory.Updates;
 
+    /// <summary>Sessions replayed by this instance whose private channels have no tool-result or delivery events.</summary>
+    public IReadOnlyCollection<string> SessionsWithoutEventLines => this.noEventLines;
+
     public static int LiveWindow(ReplayRunnerContext context) => context.LiveModel.ContextWindow > 0 ? context.LiveModel.ContextWindow : 128_000;
 
     public static ReplayWorkingMemoryProfile? Profile(ReplayOptions options, ReplaySetting setting) =>
@@ -83,9 +87,17 @@ internal sealed class ReplayReconstructor
     {
         var options = this.context.Options;
         var conversation = await this.context.Corpus.ReadAsync(session.ConversationId, session.From - TimeSpan.FromDays(options.HistoryLookbackDays), session.To.AddSeconds(1), cancellationToken).ConfigureAwait(false);
+        var lookbackStart = session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours);
+        var events = await this.context.Corpus.ReadPrivateEventsAsync(lookbackStart, session.To.AddSeconds(1), cancellationToken).ConfigureAwait(false);
         var exchanges = ReplayExchangeBuilder.Build(
-            await this.context.Corpus.ReadPrivateAsync(session.From - TimeSpan.FromHours(options.WorkingMemoryLookbackHours), session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false),
-            options.EffectivePrivateChannels);
+            await this.context.Corpus.ReadPrivateAsync(lookbackStart, session.To.AddSeconds(1), options.EffectivePrivateChannels, cancellationToken).ConfigureAwait(false),
+            options.EffectivePrivateChannels,
+            events);
+        if (exchanges.All(e => e.Events.Count == 0))
+        {
+            this.noEventLines.Add(session.Id);
+        }
+
         foreach (var stateSetting in ReplayMatrix.Settings(options).GroupBy(s => s.StateKey, StringComparer.Ordinal).Select(g => g.First()))
         {
             var policy = ReplayWindowPolicies.For(stateSetting, LiveWindow(this.context), this.context.Compaction, options.TrimRatio);
@@ -181,6 +193,15 @@ internal sealed partial class ReplayEvaluationRunner
             return ExitRefused;
         }
 
+        // Versions cached by one implementation must never feed a resume with the other.
+        if (state.WorkingMemoryImplementation is { } confirmedWith
+            && !string.Equals(confirmedWith, ctx.Options.WorkingMemoryImplementation, StringComparison.Ordinal))
+        {
+            await run.Output.WriteLineAsync(
+                "error: this run was confirmed with the " + confirmedWith + " working memory; set Evaluation:Replay:WorkingMemoryImplementation back or confirm the sessions again.").ConfigureAwait(false);
+            return ExitRefused;
+        }
+
         state.Status = ReplayRunStatuses.Running;
         state.Message = null;
         state.LastCommand = command;
@@ -249,6 +270,11 @@ internal sealed partial class ReplayEvaluationRunner
         "simulate" => status is ReplayRunStatuses.Completed,
         _ => false,
     };
+
+    private static ReplayWorkingMemoryInput? ShownMemory(ReplayOptions options, ReplayConfiguration configuration, ReplayReconstruction built) =>
+        built.WorkingMemory is { } state && ReplayReconstructor.Profile(options, configuration.Setting) is { } profile
+            ? new ReplayWorkingMemoryInput(state, profile, options.EffectivePrivateChannels)
+            : null;
 
     private static LabellingLlm Labelling(ReplayRunnerContext ctx, ILlmClient llm) =>
         new(llm, ctx.ProviderFor, new LabellingOptions { MaxCalls = int.MaxValue, MaxAttempts = ctx.Options.MaxAttempts, MinCallIntervalMs = 0 });
@@ -377,7 +403,7 @@ internal sealed partial class ReplayEvaluationRunner
                     var limits = Limits(ctx, configuration.Model);
                     var knowledge = await Knowledge(ctx, extras, session, configuration, limits, cancellationToken).ConfigureAwait(false);
                     laterTouched = Math.Max(laterTouched, knowledge.LaterTouched);
-                    var request = await ctx.Requests.BuildAsync(new ReplayRequestInput(point, configuration, built.Window, built.Digest, built.WorkingMemoryBlock, knowledge.Text, limits), cancellationToken).ConfigureAwait(false);
+                    var request = await ctx.Requests.BuildAsync(new ReplayRequestInput(point, configuration, built.Window, built.Digest, ShownMemory(options, configuration, built), knowledge.Text, limits), cancellationToken).ConfigureAwait(false);
                     built.MeasuredFixedTokens ??= Math.Max(0, TokenEstimator.EstimateTokens(request.Messages) - TokenEstimator.EstimateTokens(built.Window));
                     var key = ReplayKeys.Generation(point.Id, configuration.Id);
                     if (ctx.Store.Exists(ReplayKinds.Generations, key))
@@ -404,6 +430,7 @@ internal sealed partial class ReplayEvaluationRunner
 
             state.DigestMerges = reconstructor.DigestMerges;
             state.WorkingMemoryUpdates = reconstructor.WorkingMemoryUpdates;
+            state.SessionsWithoutEventLines = [.. state.SessionsWithoutEventLines.Union(reconstructor.SessionsWithoutEventLines, StringComparer.Ordinal)];
             state.KnowledgeLaterTouched = Math.Max(state.KnowledgeLaterTouched, laterTouched);
             Save(ctx, state, meter);
             this.LogSession(state.RunId, session.Id, state.Generated, meter.Spent);

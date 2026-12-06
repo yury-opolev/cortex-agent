@@ -47,6 +47,26 @@ public sealed class ReplayCorpusTests
     }
 
     [Fact]
+    public async Task ReadPrivateEventsAsync_NoEventLog_IsNull_WithOne_AsksForTheFourTypesInTheRange()
+    {
+        Assert.Null(await new ReplayCorpusReader(Store(Array.Empty<ReplayMessage>())).ReadPrivateEventsAsync(T0, T0.AddHours(1), CancellationToken.None));
+
+        var events = Substitute.For<Cortex.Contained.Agent.Host.Events.IEventQuery>();
+        events.ListByTypesAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<Cortex.Contained.Agent.Host.Events.EventRecord>>([]));
+
+        var read = await new ReplayCorpusReader(Store(Array.Empty<ReplayMessage>()), events).ReadPrivateEventsAsync(T0, T0.AddHours(1), CancellationToken.None);
+
+        Assert.Empty(read!);
+        await events.Received(1).ListByTypesAsync(
+            Arg.Is<IReadOnlyCollection<string>>(types => string.Join(",", types.Order()) == "delivery_attempted,internal_note,message_sent,tool_result"),
+            T0,
+            T0.AddHours(1),
+            ReplayCorpusReader.EventLimit,
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public void CanonicalChannel_VoiceConversation_IsDiscordVoice()
     {
         Assert.Equal("discord-voice", ReplayCorpusReader.CanonicalChannel(Voice));

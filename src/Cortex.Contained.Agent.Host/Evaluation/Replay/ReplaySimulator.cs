@@ -162,9 +162,9 @@ internal sealed class ReplaySimulator
                 NextOwnerMessage = null,
                 RealReply = null,
             };
-            var block = profile is null ? null : ReplayWorkingMemoryRenderer.Render(memory, at, this.context.Zone, profile);
+            var shown = profile is null ? null : new ReplayWorkingMemoryInput(memory, profile, this.context.Options.EffectivePrivateChannels);
             var request = await this.context.Requests.BuildAsync(
-                new ReplayRequestInput(point, input.Configuration, window, input.Start.Digest, block, input.Extras, input.Limits), cancellationToken).ConfigureAwait(false);
+                new ReplayRequestInput(point, input.Configuration, window, input.Start.Digest, shown, input.Extras, input.Limits), cancellationToken).ConfigureAwait(false);
             var (generation, calls, rounds) = await this.ReplyAsync(point, input, request, tools, turn, cancellationToken).ConfigureAwait(false);
             if (generation.Error is { } error && !ReplayGenerator.IsDataCaused(error))
             {

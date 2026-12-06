@@ -22,6 +22,18 @@ public sealed class ModelPrice
     public double CacheWriteMultiplier { get; set; } = 1.25;
 }
 
+/// <summary>Values of <see cref="ReplayOptions.WorkingMemoryImplementation"/>.</summary>
+public static class ReplayWorkingMemoryImplementations
+{
+    /// <summary>The shipped reflector through <see cref="ReplayWorkingMemoryReflectorAdapter"/>.</summary>
+    public const string Real = "real";
+
+    /// <summary>The harness's prototype (<see cref="PrototypeReplayWorkingMemory"/>), kept for an A/B against the real one.</summary>
+    public const string Prototype = "prototype";
+
+    public static readonly IReadOnlyList<string> All = [Real, Prototype];
+}
+
 /// <summary>
 /// Replay evaluation of ambient mode (section <c>Evaluation:Replay</c>, spec 2026-12-05-replay-eval-design): which
 /// models are compared, the judge, the window budgets, the working-memory lag and profile, the budget and prices.
@@ -49,8 +61,11 @@ public sealed class ReplayOptions
     /// <summary>Pairwise judge and hygiene check.</summary>
     public string JudgeModel { get; set; } = "claude-opus-5.5";
 
-    /// <summary>Model of the prototype reflector; null = the agent's memory model.</summary>
+    /// <summary>Model of the working-memory reflector (real or prototype); null = the agent's memory model.</summary>
     public string? WorkingMemoryModel { get; set; }
+
+    /// <summary>Which reflector updates working memory: <c>real</c> (the shipped one) or <c>prototype</c> (A/B).</summary>
+    public string WorkingMemoryImplementation { get; set; } = ReplayWorkingMemoryImplementations.Real;
 
     /// <summary>Plays the owner in closed-loop simulations; null = <see cref="JudgeModel"/>.</summary>
     public string? SimulatorModel { get; set; }
@@ -157,6 +172,11 @@ public sealed class ReplayOptions
         if (this.S1MaxThreads < 1 || this.S2MaxThreads < this.S1MaxThreads || this.MaxPoints < 1 || this.MaxAttempts < 1 || this.CalibrationPairs < 1)
         {
             return "Evaluation:Replay thread counts, MaxPoints, MaxAttempts and CalibrationPairs must be positive (S2MaxThreads >= S1MaxThreads).";
+        }
+
+        if (!ReplayWorkingMemoryImplementations.All.Contains(this.WorkingMemoryImplementation, StringComparer.Ordinal))
+        {
+            return "Evaluation:Replay:WorkingMemoryImplementation must be real or prototype.";
         }
 
         return this.BudgetUsd <= 0 ? "Evaluation:Replay:BudgetUsd must be positive." : null;

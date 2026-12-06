@@ -8,6 +8,7 @@ using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Llm;
 using Microsoft.Extensions.Options;
@@ -28,7 +29,7 @@ internal static class ReplayRegistration
         services.AddSingleton(sp => new ReplayRunStore(
             Path.Combine(encryption.Layout.EvaluationDirectory, "replay"),
             EvaluationJobService.ProtectionFor(encryption, sp.GetRequiredService<StorageKeyRing>())));
-        services.AddSingleton(sp => new ReplayCorpusReader(sp.GetRequiredService<MessageStore>()));
+        services.AddSingleton(sp => new ReplayCorpusReader(sp.GetRequiredService<MessageStore>(), sp.GetService<IEventQuery>()));
         services.AddSingleton(sp => Runner(sp));
         services.AddSingleton(sp =>
         {
@@ -95,7 +96,7 @@ internal static class ReplayRegistration
                 direct.ProviderFor,
                 model => direct.LimitsFor(model) is { } limits ? new ReplayModelLimits(limits.ContextWindow, limits.MaxOutputTokens) : null,
                 conversationId => tools.GetDefinitionsForConversation(conversationId),
-                WorkingMemory(options.CurrentValue, models, zone),
+                WorkingMemory(options.CurrentValue, models, zone, sp.GetRequiredService<ILogger<WorkingMemoryReflector>>()),
                 sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>().CurrentValue,
                 sp.GetRequiredService<IOptions<AgentConfig>>().Value.Temperature,
                 zone,
@@ -103,7 +104,14 @@ internal static class ReplayRegistration
             sp.GetRequiredService<ILogger<ReplayEvaluationRunner>>());
     }
 
-    /// <summary>The working-memory seam implementation (the one line Task 18 changes).</summary>
-    private static Func<ILlmClient, IReplayWorkingMemory> WorkingMemory(ReplayOptions options, IModelProvider models, TimeZoneInfo zone) =>
-        llm => new PrototypeReplayWorkingMemory(llm, options.WorkingMemoryModel ?? models.MemoryModel, zone);
+    /// <summary>The working-memory seam: the shipped reflector by default, the prototype for an A/B (<see cref="ReplayOptions.WorkingMemoryImplementation"/>).</summary>
+    internal static Func<ILlmClient, IReplayWorkingMemory> WorkingMemory(ReplayOptions options, IModelProvider models, TimeZoneInfo zone, ILogger<WorkingMemoryReflector> logger)
+    {
+        if (string.Equals(options.WorkingMemoryImplementation, ReplayWorkingMemoryImplementations.Prototype, StringComparison.Ordinal))
+        {
+            return llm => new PrototypeReplayWorkingMemory(llm, options.WorkingMemoryModel ?? models.MemoryModel, zone);
+        }
+
+        return llm => new ReplayWorkingMemoryReflectorAdapter(llm, models, options.WorkingMemoryModel, zone, logger);
+    }
 }

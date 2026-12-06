@@ -11,7 +11,7 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 /// Prototype of the working-memory reflector (spec working-memory A3) so the harness runs before the real one lands:
 /// one LLM call per coalesced update with the previous threads, the new exchanges and the owner-local time; the model
 /// answers edit operations, applied by <see cref="ReplayWorkingMemoryEditor"/>. Any failure keeps the previous version
-/// with a reason. Replaced by the adapter over the real reflector in Task 18.
+/// with a reason. Kept for an A/B against the shipped reflector (<c>Evaluation:Replay:WorkingMemoryImplementation=prototype</c>).
 /// </summary>
 public sealed class PrototypeReplayWorkingMemory : IReplayWorkingMemory
 {

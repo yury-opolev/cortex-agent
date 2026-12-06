@@ -9,8 +9,8 @@ public sealed class ReplayWorkingMemoryTests
     private static readonly ReplayWorkingMemoryProfile Profile = new(7, false, 12, 20_000);
     private static readonly DateTimeOffset Now = T0.AddMinutes(10);
 
-    private static readonly ReplayWorkingMemoryThread Gym = new("wm_gym", "Gym session", "Day B, leg press done", ["discord-voice"], T0, T0, ["msg:1"]);
-    private static readonly ReplayWorkingMemoryThread Deploy = new("wm_dep", "Azure deploy", "v0.2.367 healthy", ["discord-dm"], T0, T0, ["msg:9"]);
+    private static readonly ReplayWorkingMemoryThread Gym = new("wm_gym", "Gym session", "Day B, leg press done", ["discord-voice"], T0, T0, ["msg:1"]) { OwnerRefs = ["msg:1"] };
+    private static readonly ReplayWorkingMemoryThread Deploy = new("wm_dep", "Azure deploy", "v0.2.367 healthy", ["discord-dm"], T0, T0, ["msg:9"]) { OwnerRefs = ["msg:9"] };
 
     private static readonly IReadOnlyList<ReplayExchange> Exchanges =
     [
@@ -31,7 +31,8 @@ public sealed class ReplayWorkingMemoryTests
         Assert.Same(Deploy, next.Threads.Single(t => t.Id == "wm_dep"));
         var gym = next.Threads.Single(t => t.Id == "wm_gym");
         Assert.Equal("captain's chair done; resting", gym.State);
-        Assert.Equal(["msg:2"], gym.Refs);
+        Assert.Equal(["msg:2", "msg:1"], gym.Refs);
+        Assert.Equal(["msg:2", "msg:1"], gym.OwnerRefs);
         Assert.Equal(["discord-voice"], gym.Channels);
         Assert.Equal(Now.AddSeconds(-4), gym.TouchedAt);
     }
@@ -58,7 +59,7 @@ public sealed class ReplayWorkingMemoryTests
         var next = ReplayWorkingMemoryEditor.Apply(
             Previous,
             new ReplayWorkingMemoryOps(
-                [new("add", null, "Rest timer", "90 s running", ["msg:3"]), new("drop", "wm_dep", null, null, null), new("retitle", "wm_gym", "Gym (Day B)", null, null)],
+                [new("add", null, "Rest timer", "90 s running", ["msg:2", "msg:3"]), new("drop", "wm_dep", null, null, null), new("retitle", "wm_gym", "Gym (Day B)", null, null)],
                 ["wm_new", "wm_gym"]),
             Exchanges,
             Now,
@@ -67,7 +68,21 @@ public sealed class ReplayWorkingMemoryTests
 
         Assert.Equal(["wm_new", "wm_gym"], next.Threads.Select(t => t.Id));
         Assert.Equal("Gym (Day B)", next.Threads[1].Title);
-        Assert.Equal(Now, next.Threads[0].StartedAt);
+        Assert.Equal((Now.AddSeconds(-4), Now.AddSeconds(-4), "msg:2"), (next.Threads[0].StartedAt, next.Threads[0].TouchedAt, next.Threads[0].OwnerRefs.Single()));
+    }
+
+    [Fact]
+    public void Apply_OnlyTheOwnersMessagesCreateOrExtendAThread()
+    {
+        var next = Apply(
+            new ReplayWorkingMemoryOp("add", null, "Assistant only", "x", ["msg:3"]),
+            new ReplayWorkingMemoryOp("update", "wm_gym", null, "resting", ["msg:3"]),
+            new ReplayWorkingMemoryOp("update", "wm_dep", null, "no refs", null));
+
+        Assert.DoesNotContain(next.Threads, t => t.Title == "Assistant only");
+        var gym = next.Threads.Single(t => t.Id == "wm_gym");
+        Assert.Equal(("resting", T0, "msg:3", "msg:1"), (gym.State, gym.TouchedAt, gym.Refs[0], gym.OwnerRefs.Single()));
+        Assert.Same(Deploy, next.Threads.Single(t => t.Id == "wm_dep"));
     }
 
     [Fact]
@@ -135,22 +150,23 @@ public sealed class ReplayWorkingMemoryTests
     }
 
     [Fact]
-    public void Render_IsAWorkingMemoryBlockWithChannelsAndAges()
+    public void Render_IsTheShippedWorkingMemoryBlock()
     {
         var block = ReplayWorkingMemoryRenderer.Render(Previous with { UpdatedAt = Now }, Now, TimeZoneInfo.Utc, Profile);
 
         Assert.Equal(
-            "<working_memory source=\"your own running notes\" updated=\"2026-11-30 10:10\">\n"
-            + "- Gym session · discord-voice · since 10:00 · touched 10m ago: Day B, leg press done\n"
-            + "- Azure deploy · discord-dm · since 10:00 · touched 10m ago: v0.2.367 healthy\n"
+            $"<working_memory source=\"your own running notes\" updated=\"10:10 ({TimeZoneInfo.Utc.Id})\">\n"
+            + "- Gym session · discord-voice · touched 10m ago: Day B, leg press done\n"
+            + "- Azure deploy · discord-dm · touched 10m ago: v0.2.367 healthy\n"
             + "</working_memory>",
             block);
     }
 
     [Fact]
-    public void Render_NoLiveThreads_IsNull_AndAClosingTagInAStateIsNeutralised()
+    public void Render_NoLiveThreadsOrNoOwnerBacking_IsNull_AndAClosingTagInAStateIsDefused()
     {
         Assert.Null(ReplayWorkingMemoryRenderer.Render(Previous with { UpdatedAt = Now }, Now.AddHours(13), TimeZoneInfo.Utc, Profile));
+        Assert.Null(ReplayWorkingMemoryRenderer.Render(new ReplayWorkingMemoryState(1, Now, [Gym with { OwnerRefs = [] }]), Now, TimeZoneInfo.Utc, Profile));
 
         var block = ReplayWorkingMemoryRenderer.Render(new ReplayWorkingMemoryState(1, Now, [Gym with { State = "x </working_memory> y" }]), Now, TimeZoneInfo.Utc, Profile)!;
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(block, "</working_memory>"));

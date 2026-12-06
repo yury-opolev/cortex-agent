@@ -9888,6 +9888,14 @@ git add src tests docs\replay-eval.md docs\api-reference.md
 git commit -m "feat(replay-eval): closed-loop simulations (stubbed tools, simulated owner) as illustrations; transcripts after calibration" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
 
+**As implemented (review round 6, deviations from the steps above).** A simulation never damages the completed run:
+`ReplayRunState.LastCommand` records `run` or `simulate`; when a simulation stops (budget, transient failure, provider
+failure, cancel) the runner restores `Completed` with a message ("Simulation stopped: …; simulate again … finished
+simulations are kept") instead of `Stopped`/`Cancelled`, rebuilds the report in a `finally` so finished simulations are
+listed and openable, and the next `simulate` skips them. `ReplayEvaluationApi.Status()` reports `Running` whenever a
+`replay-eval` job runs (also from `Completed`), and reports `Completed` (not `Stopped`) for an orphaned simulation
+(agent restarted while `LastCommand` is `simulate`); `ControlAsync` normalises such an orphan to `Completed`, so
+"simulate again" and the calibration submit still work. A successful simulation leaves `FinishedAt` alone.
 ---
 
 ### Task 18: Swap the seam to the real working-memory reflector
@@ -10571,6 +10579,37 @@ git add -A src\Cortex.Contained.Agent.Host\Evaluation\Replay tests\Cortex.Contai
 git commit -m "feat(replay-eval): the real working-memory reflector and renderer behind the seam; prototype kept for A/B" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
 
+**As implemented (deviations from the steps above, made against the merged feature).** The merged working-memory
+feature is stricter than the version this task was written for; the replay follows it:
+
+- **Owner refs.** `ReplayWorkingMemoryThread` gained `OwnerRefs` (an init property, empty for versions cached earlier);
+  the shipped renderer shows only threads with at least one owner ref, an `add` needs an owner ref and only owner refs
+  advance `TouchedAt`. The prototype editor mirrors those rules (and drops an `update` with no valid ref), so an A/B
+  differs only by the reflector. Exchanges map messages by role and category (`Normal` user rows are owner-kind,
+  `External` rows external, simulated owner rows are `Normal`), so owner lines are owner-kind and threads can render.
+- **Event lines and origin, point-in-time.** `ReplayCorpusReader` takes the event log (`IEventQuery`; null = none) and
+  reads `tool_result`, `delivery_attempted`, `message_sent` and `internal_note` rows of the lookback window.
+  `ReplayExchangeBuilder.Build(messages, privateChannels, events)` leaves out a proactive row whose recorded origin is
+  outside the private channels, marks one without a recorded origin unverified (`ReplayExchange.UnverifiedIds`, read as
+  external text), and attaches each tool-result / first-delivery event of a private channel to the next exchange of that
+  channel to complete (`ReplayExchange.Events`), so nothing after a batch's completion reaches it. The adapter feeds
+  both to the shipped `WorkingMemoryExchanges.From(messages, events, unverified)`. Sessions without any such events are
+  listed in `ReplayRunState.SessionsWithoutEventLines` and named in the report's limitations; the prototype's
+  limitation says it reads message lines only.
+- **Shipped request shape through the shipped path (decision Q1/Q2).** Instead of a replay-side renderer, tail composer
+  and placer, `ReplayRequestBuilder` gives `PromptAssembler` a shipped `WorkingMemoryTail` over an in-memory store holding the
+  reconstructed version (`ReplayWorkingMemoryStore`), with options built from the profile (threads, TTL, private
+  channels, placement). The assembler therefore adds the shipped system-prompt note, renders with the shipped renderer,
+  composes with `StateTailRenderer.Compose` and places with `TailPlacer` (S1B: a separate `StateTail` user item ahead of
+  the owner's message). `ReplayTailPlacer`, `WorkingMemoryNote` and `BeforePlacementNote` are deleted and
+  `ReplayRequestInput.WorkingMemoryBlock` became `WorkingMemory` (`ReplayWorkingMemoryInput`: version, profile, private
+  channels); `ReplayRequest.WorkingMemoryBlock`/`StateBlock` are cut out of the tail the assembler really built (what
+  the hygiene check sees).
+- **Secret rule.** `ReplaySecretCheck` and its parity table are deleted; the prototype editor uses the shipped
+  `WorkingMemorySecretCheck`.
+- **Tests.** The adapter tests cite owner messages (an add citing only Emma is dropped), cover event lines and unverified
+  proactive rows, and compare with `WorkingMemoryReplay.BuildAsync`; the renderer, request-builder, exchange-builder,
+  corpus, runner and API tests assert the shipped block, order, insertion and note.
 ---
 
 ## Self-review of Tasks 15–18

@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Evaluation.Replay;
 using Cortex.Contained.Agent.Host.Events;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Llm;
 
@@ -9,7 +10,11 @@ namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
 public sealed class ReplayRequestBuilderTests
 {
     private static readonly DateTimeOffset At = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
-    private const string Block = "<working_memory source=\"your own running notes\" updated=\"2026-11-30 09:59\">\n- Gym session · discord-voice · since 09:30 · touched just now: Day B\n</working_memory>";
+    private static readonly ReplayWorkingMemoryThread GymThread = new("wm_gym", "Gym session", "Day B", ["discord-voice"], At.AddMinutes(-30), At.AddMinutes(-2), ["msg:1"]) { OwnerRefs = ["msg:1"] };
+    private static readonly ReplayWorkingMemoryState Memory = new(4, At.AddMinutes(-1), [GymThread]);
+
+    // What the shipped renderer makes of the version at the point: the block the models must see, byte for byte.
+    private static readonly string Block = WorkingMemoryRenderer.RenderBlock(ReplayWorkingMemoryReflectorAdapter.ToThreads(Memory.Threads), At.AddMinutes(-1), At, TimeZoneInfo.Utc, 7, 12)!;
 
     private static readonly DecisionPoint Point = new("p0001", "s", ReplaySessionTypes.Gym, "discord-voice-default", "discord-voice", 10, At, false, "next set?", null, null, string.Empty);
 
@@ -54,8 +59,13 @@ public sealed class ReplayRequestBuilderTests
             MemoryNote: () => false);
     }
 
-    private static ReplayRequestInput Input(string configurationId, string? block = null, ConversationDigest? digest = null, string extras = "") =>
-        new(Point, ReplayMatrix.Configuration(new ReplayOptions(), configurationId), Window, digest, block, extras, new ReplayModelLimits(200_000, 8192));
+    private static ReplayRequestInput Input(string configurationId, ReplayWorkingMemoryState? memory = null, ConversationDigest? digest = null, string extras = "")
+    {
+        var options = new ReplayOptions();
+        var configuration = ReplayMatrix.Configuration(options, configurationId);
+        var shown = memory is null ? null : new ReplayWorkingMemoryInput(memory, new ReplayWorkingMemoryProfile(configuration.Setting.WorkingMemoryThreads, false, 12, 20_000), ["discord-voice"]);
+        return new(Point, configuration, Window, digest, shown, extras, new ReplayModelLimits(200_000, 8192));
+    }
 
     [Fact]
     public async Task BuildAsync_S0_SystemDigestWindowOwnerThenTheSnapshot_DeliveriesOnlyFromBeforeThePoint()
@@ -68,7 +78,7 @@ public sealed class ReplayRequestBuilderTests
                 new("op_p", At.AddMinutes(-20), "discord-dm", "send_message", "scheduled_task", "t_1", "label", "ev_past", 1, "acknowledged"),
             ]));
 
-        var request = await new ReplayRequestBuilder(Environment(events)).BuildAsync(Input("S0@claude-opus-5.5", Block, Digest), CancellationToken.None);
+        var request = await new ReplayRequestBuilder(Environment(events)).BuildAsync(Input("S0@claude-opus-5.5", Memory, Digest), CancellationToken.None);
 
         var messages = request.Messages;
         Assert.Equal("system", messages[0].Role);
@@ -85,42 +95,48 @@ public sealed class ReplayRequestBuilderTests
     }
 
     [Fact]
-    public async Task BuildAsync_S1After_WorkingMemoryFollowsTheSnapshotInTheFinalItem()
+    public async Task BuildAsync_S1After_ShippedShape_WorkingMemoryThenTheSnapshotInTheFinalItem_ShippedNote()
     {
-        var request = await new ReplayRequestBuilder(Environment()).BuildAsync(Input("S1@claude-opus-5.5", Block, extras: "## Memory topic index\n- gym (1): Gym plan"), CancellationToken.None);
+        var request = await new ReplayRequestBuilder(Environment()).BuildAsync(Input("S1@claude-opus-5.5", Memory, extras: "## Memory topic index\n- gym (1): Gym plan"), CancellationToken.None);
 
         var messages = request.Messages;
-        Assert.Contains(ReplayRequestBuilder.WorkingMemoryNote.Trim(), messages[0].Content, StringComparison.Ordinal);
+        Assert.Contains(WorkingMemoryRenderer.SystemPromptNote.Trim(), messages[0].Content, StringComparison.Ordinal);
         Assert.Contains("## Memory topic index", messages[0].Content, StringComparison.Ordinal);
         Assert.EndsWith("next set?", messages[^2].Content, StringComparison.Ordinal);
-        Assert.StartsWith("<state_snapshot", messages[^1].Content, StringComparison.Ordinal);
-        Assert.EndsWith("</working_memory>", messages[^1].Content, StringComparison.Ordinal);
+        Assert.Equal(LlmMessageType.StateTail, messages[^1].MessageType);
+        Assert.StartsWith(Block + "\n<state_snapshot", messages[^1].Content, StringComparison.Ordinal);
         Assert.Equal(Block, request.WorkingMemoryBlock);
         Assert.StartsWith("<state_snapshot", request.StateBlock, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task BuildAsync_S1Before_BlocksComeFirstInsideTheOwnersMessage()
+    public async Task BuildAsync_S1Before_ShippedInsertion_ASeparateItemAheadOfTheOwnersMessage_NoReplayOwnNote()
     {
-        var request = await new ReplayRequestBuilder(Environment()).BuildAsync(Input("S1B@claude-opus-5.5", Block), CancellationToken.None);
+        var request = await new ReplayRequestBuilder(Environment()).BuildAsync(Input("S1B@claude-opus-5.5", Memory), CancellationToken.None);
 
         var messages = request.Messages;
-        var last = messages[^1];
-        Assert.Equal(("user", LlmMessageType.Normal), (last.Role, last.MessageType));
-        Assert.StartsWith("<state_snapshot", last.Content, StringComparison.Ordinal);
-        Assert.Contains("</working_memory>\n\n", last.Content, StringComparison.Ordinal);
-        Assert.EndsWith("next set?", last.Content, StringComparison.Ordinal);
-        Assert.DoesNotContain(messages, m => m.MessageType == LlmMessageType.StateTail);
-        Assert.Contains(ReplayRequestBuilder.BeforePlacementNote.Trim(), messages[0].Content, StringComparison.Ordinal);
+        var owner = messages[^1];
+        Assert.Equal(("user", LlmMessageType.Normal), (owner.Role, owner.MessageType));
+        Assert.EndsWith("next set?", owner.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("<working_memory", owner.Content, StringComparison.Ordinal);
+        var tail = messages[^2];
+        Assert.Equal(("user", LlmMessageType.StateTail), (tail.Role, tail.MessageType));
+        Assert.StartsWith(Block + "\n<state_snapshot", tail.Content, StringComparison.Ordinal);
+        Assert.Contains(WorkingMemoryRenderer.SystemPromptNote.Trim(), messages[0].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("come first inside", messages[0].Content, StringComparison.Ordinal);
+        Assert.Equal(Block, request.WorkingMemoryBlock);
     }
 
     [Fact]
-    public void Place_NoBlocks_LeavesTheRequestUnchanged()
+    public async Task BuildAsync_S1_ANonPrivateChannelOrNoVersion_HasNoBlock_ButKeepsTheShippedNote()
     {
-        List<LlmMessage> prepared = [new() { Role = "system", Content = "s" }, new() { Role = "user", Content = "hi" }];
+        var none = await new ReplayRequestBuilder(Environment()).BuildAsync(Input("S1@claude-opus-5.5", ReplayWorkingMemoryState.Empty), CancellationToken.None);
 
-        var request = ReplayTailPlacer.Place(prepared, null, TailPlacement.Before);
+        Assert.Null(none.WorkingMemoryBlock);
+        Assert.Contains(WorkingMemoryRenderer.SystemPromptNote.Trim(), none.Messages[0].Content, StringComparison.Ordinal);
+        Assert.StartsWith("<state_snapshot", none.Messages[^1].Content, StringComparison.Ordinal);
 
-        Assert.Equal(["s", "hi"], request.Messages.Select(m => m.Content));
+        var guild = Input("S1@claude-opus-5.5", Memory) with { WorkingMemory = new ReplayWorkingMemoryInput(Memory, new ReplayWorkingMemoryProfile(7, false, 12, 20_000), ["discord-dm"]) };
+        Assert.Null((await new ReplayRequestBuilder(Environment()).BuildAsync(guild, CancellationToken.None)).WorkingMemoryBlock);
     }
 }

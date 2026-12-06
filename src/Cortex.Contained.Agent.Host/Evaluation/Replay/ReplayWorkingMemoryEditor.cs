@@ -1,3 +1,5 @@
+using Cortex.Contained.Agent.Host.WorkingMemory;
+
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 
 /// <summary>One edit operation as the reflector returns it (<c>update</c>, <c>add</c>, <c>drop</c>, <c>retitle</c>).</summary>
@@ -8,7 +10,7 @@ public sealed record ReplayWorkingMemoryOps(IReadOnlyList<ReplayWorkingMemoryOp>
 
 /// <summary>
 /// Validates and applies edit operations exactly as the working-memory spec (A3.4) prescribes: refs only from the
-/// input (at most 3), secret-shaped text dropped (<see cref="ReplaySecretCheck"/>, the narrow rule), ops on unknown ids dropped,
+/// input (at most 3), secret-shaped text dropped (<see cref="WorkingMemorySecretCheck"/>, the narrow rule), ops on unknown ids dropped,
 /// no truncation, threads not mentioned kept byte-identical; channels and times set by code from the refs' messages;
 /// threads past the TTL removed; output over the runaway guard keeps the previous version.
 /// </summary>
@@ -37,13 +39,14 @@ public static class ReplayWorkingMemoryEditor
             var index = op.Id is null ? -1 : threads.FindIndex(t => string.Equals(t.Id, op.Id, StringComparison.Ordinal));
             switch (op.Op)
             {
-                case "update" when index >= 0 && Usable(op.State):
-                    threads[index] = Touch(threads[index] with { State = op.State!.Trim() }, refs, messages, now);
+                case "update" when index >= 0 && refs.Count > 0 && Usable(op.State):
+                    threads[index] = Touch(threads[index] with { State = op.State!.Trim() }, refs, messages);
                     break;
-                case "add" when Usable(op.Title) && Usable(op.State):
+                case "add" when refs.Any(r => messages[r].IsOwner) && Usable(op.Title) && Usable(op.State):
                     {
-                        var started = refs.Count > 0 ? refs.Min(r => messages[r].Timestamp) : now;
-                        threads.Add(Touch(new ReplayWorkingMemoryThread(newId(), op.Title!.Trim(), op.State!.Trim(), [], started, now, []), refs, messages, now));
+                        var started = refs.Min(r => messages[r].Timestamp);
+                        var created = new ReplayWorkingMemoryThread(newId(), op.Title!.Trim(), op.State!.Trim(), [], started, DateTimeOffset.MinValue, []);
+                        threads.Add(Touch(created, refs, messages));
                         break;
                     }
 
@@ -70,15 +73,19 @@ public static class ReplayWorkingMemoryEditor
 
     internal static int Size(ReplayWorkingMemoryState state) => state.Threads.Sum(t => t.Title.Length + t.State.Length);
 
-    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !ReplaySecretCheck.HasSecret(text);
+    private static bool Usable(string? text) => !string.IsNullOrWhiteSpace(text) && !WorkingMemorySecretCheck.HasSecret(text);
 
-    private static ReplayWorkingMemoryThread Touch(ReplayWorkingMemoryThread thread, List<string> refs, Dictionary<string, ReplayMessage> messages, DateTimeOffset now) =>
-        refs.Count == 0
-            ? thread with { TouchedAt = now }
-            : thread with
-            {
-                Refs = refs,
-                Channels = [.. refs.Select(r => messages[r].ChannelId).Distinct(StringComparer.Ordinal)],
-                TouchedAt = refs.Max(r => messages[r].Timestamp),
-            };
+    // Like the shipped applier: only the owner's own messages extend a thread's life (TouchedAt) and back it (OwnerRefs).
+    private static ReplayWorkingMemoryThread Touch(ReplayWorkingMemoryThread thread, List<string> refs, Dictionary<string, ReplayMessage> messages)
+    {
+        var owner = refs.Where(r => messages[r].IsOwner).ToList();
+        var newestOwner = owner.Count > 0 ? owner.Max(r => messages[r].Timestamp) : (DateTimeOffset?)null;
+        return thread with
+        {
+            Refs = [.. refs.Concat(thread.Refs).Distinct(StringComparer.Ordinal).Take(MaxRefs)],
+            OwnerRefs = [.. owner.Concat(thread.OwnerRefs).Distinct(StringComparer.Ordinal).Take(MaxRefs)],
+            Channels = [.. refs.OrderBy(r => messages[r].Timestamp).Select(r => messages[r].ChannelId).Distinct(StringComparer.Ordinal)],
+            TouchedAt = newestOwner is { } at && at > thread.TouchedAt ? at : thread.TouchedAt,
+        };
+    }
 }

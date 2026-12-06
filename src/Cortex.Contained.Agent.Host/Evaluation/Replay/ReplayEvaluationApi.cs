@@ -357,6 +357,7 @@ public sealed partial class ReplayEvaluationApi
             Points = numbered.Count,
             BudgetUsd = command.BudgetUsd is > 0 ? command.BudgetUsd.Value : options.BudgetUsd,
             Estimate = estimate,
+            WorkingMemoryImplementation = options.WorkingMemoryImplementation,
             UpdatedAt = now,
         };
         this.store.WriteState(state);

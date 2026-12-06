@@ -25,7 +25,8 @@ prompt building, digest merger and working-memory updater, so it measures the co
 - **Sessions:** gym sessions in voice (e.g. 2026-11-30 and 2026-12-02), Discord conversations about AI topics, and
   Discord conversations about hardware.
 - **Order:** the harness is built first (with a prototype updater if working memory is not ready), then switched to
-  the real working-memory code as soon as it exists.
+  the real working-memory code as soon as it exists. Done after the working-memory merge: the real reflector and
+  renderer are the default; `Evaluation:Replay:WorkingMemoryImplementation=prototype` keeps the prototype for an A/B.
 - **Working memory block:** rendered as its own XML block
   `<working_memory source="your own running notes" updated="…">…</working_memory>` in the per-turn tail, separate from
   `<state_snapshot>`; never a tool call.
@@ -38,7 +39,7 @@ prompt building, digest merger and working-memory updater, so it measures the co
   for.
 - **Measure what ships:** once the real working-memory code exists, S1, S1B and S2 use the **shipped** shape — the real
   renderer's block order and, for `before`, the live insertion (a separate message ahead of the owner's) — and the
-  shipped system-prompt note. Until then the prototype's shape stays. The real reflector's rendered thread count is
+  shipped system-prompt note (implemented: the replay builds the request through the shipped `WorkingMemoryTail`, `StateTailRenderer.Compose` and `TailPlacer`). The real reflector's rendered thread count is
   the only richness difference (S2 shows 12 threads, S1 7; no detail knob). In the working-memory input the replay
   also rebuilds the tool-result and delivery lines the live reflector reads from the event log, point-in-time (only
   events before the point), where the event log has them; otherwise this is reported as a limitation. Discord voice

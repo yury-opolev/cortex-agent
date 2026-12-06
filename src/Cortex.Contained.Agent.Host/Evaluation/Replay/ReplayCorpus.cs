@@ -1,4 +1,5 @@
 using System.Globalization;
+using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Hub;
@@ -63,12 +64,23 @@ public sealed class ReplayCorpusReader
 {
     internal const int PageSize = 500;
     private static readonly ChannelConversationResolver Resolver = new();
-    private readonly IMessageStore store;
+    /// <summary>Rows read per event query (newest first): far more than any session needs.</summary>
+    internal const int EventLimit = 50_000;
 
-    public ReplayCorpusReader(IMessageStore store)
+    private static readonly string[] EventTypesRead = [EventTypes.ToolResult, EventTypes.DeliveryAttempted, EventTypes.MessageSent, EventTypes.InternalNote];
+    private readonly IMessageStore store;
+    private readonly IEventQuery? events;
+
+    /// <param name="events">The event log, for the tool-result and delivery lines of the working-memory input and the origin of proactive rows; null = none (message lines only).</param>
+    public ReplayCorpusReader(IMessageStore store, IEventQuery? events = null)
     {
         this.store = store;
+        this.events = events;
     }
+
+    /// <summary>The events working-memory input needs in [<paramref name="from"/>, <paramref name="to"/>) (tool results, deliveries, message origins), or null without an event log.</summary>
+    public async Task<IReadOnlyList<EventRecord>?> ReadPrivateEventsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
+        this.events is null ? null : await this.events.ListByTypesAsync(EventTypesRead, from, to, EventLimit, cancellationToken).ConfigureAwait(false);
 
     /// <summary>The canonical channel of a stored conversation key (<c>discord-voice-default</c> → <c>discord-voice</c>).</summary>
     public static string CanonicalChannel(string conversationId) => Resolver.ParseConversationId(conversationId).ChannelId;

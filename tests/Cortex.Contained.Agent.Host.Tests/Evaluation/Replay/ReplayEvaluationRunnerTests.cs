@@ -303,6 +303,31 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsync_ConfirmedWithAnotherWorkingMemory_IsRefused_TheSameOneIsReported()
+    {
+        var state = this.store.ReadState()!;
+        state.WorkingMemoryImplementation = ReplayWorkingMemoryImplementations.Prototype;
+        this.store.WriteState(state);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitRefused, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+
+        state.WorkingMemoryImplementation = ReplayWorkingMemoryImplementations.Real;
+        this.store.WriteState(state);
+        Assert.Equal(0, await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None));
+        Assert.Equal(ReplayWorkingMemoryImplementations.Real, this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!.WorkingMemoryImplementation);
+    }
+
+    [Fact]
+    public async Task RunAsync_WithoutAnEventLog_TheLimitationNamesTheSessionsWithMessageLinesOnly()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        var report = this.store.Read<ReplayReport>(ReplayKinds.Report, "report")!;
+        Assert.Equal([SessionId], this.store.ReadState()!.SessionsWithoutEventLines);
+        Assert.Contains(report.Limitations, l => l.StartsWith("1 of 1 sessions have no tool-result or delivery events", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task RunAsync_UnknownCommand_IsRefusedAndLeavesTheStatusAlone()
     {
         var state = this.store.ReadState()!;

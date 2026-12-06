@@ -17,7 +17,7 @@ with the call (name and arguments) and judged on it.
 |---|---|---|---|---|
 | S0 — today | today's 65% compaction rule, older content in the rolling digest | none | today's | after your message |
 | S1 — ambient 16k | 16k tokens, cut in one step to 70% when over | 7 concise threads | + memory topic index and full skills | after your message |
-| S1B — placement | as S1 | as S1 | as S1 | first inside your message |
+| S1B — placement | as S1 | as S1 | as S1 | a separate item ahead of your message |
 | S2 — ambient 64k | 64k tokens | 12 richer threads | + index, skills and memory detail (40k tokens) | after your message |
 
 Matrix: models (default `claude-opus-5.5`, `claude-sonnet-5.5`) × 4 settings = 8 configurations; per model 4
@@ -26,7 +26,38 @@ comparisons: S1 vs S0, S2 vs S0, S2 vs S1, S1B vs S1.
 Working memory is rebuilt by replaying the reflector over every private-channel turn completed before the point
 (cross-channel, time-ordered), with the live update delay: an update is visible only `UpdateLagSeconds` (5) after the
 turn that triggered it, exactly like the single live background consumer. Its block is
-`<working_memory source="your own running notes" updated="…">` in the per-turn tail, separate from `<state_snapshot>`.
+`<working_memory source="your own running notes" updated="…">` in the per-turn tail, ahead of `<state_snapshot>`.
+
+**The replay measures what ships.** S1, S1B and S2 go through the shipped path: the reconstructed version sits behind the
+shipped `WorkingMemoryTail`, so `PromptAssembler` adds the shipped system-prompt note, renders the block with the
+shipped `WorkingMemoryRenderer`, composes it with the snapshot (`StateTailRenderer.Compose`) and places it with the
+shipped `TailPlacer` — after your message, or (S1B) as a separate user item right ahead of it. There is no replay-only
+note or placement.
+
+## Working memory implementation
+
+Working memory is updated by the shipped reflector (`IWorkingMemoryReflector` / `WorkingMemoryReflector`) through
+`ReplayWorkingMemoryReflectorAdapter`, so the replay measures the code that ships. The harness keeps the lag rule, the
+coalescing of the single live consumer and the cache; the adapter maps the harness's exchanges to the reflector's input
+lines through the shipped `WorkingMemoryExchanges` and the threads both ways (the owner's own messages are owner-kind:
+only they create a thread or extend its life, and a thread with no owner message behind it is not rendered).
+
+The input is read like live: your messages and Emma's, the tool-result and first-delivery lines of the event log
+(content-free, only events before the point: each is attached to the next turn of its channel to complete),
+proactive rows whose recorded origin run is outside the private channels left out and proactive rows with no recorded
+origin read as external text. A session whose private channels have no such events in the event log is counted in the
+report's limitations (message lines only). Differences from live, the same for every configuration:
+
+- The real reflector has no detail setting: S2's richer working memory differs from S1 only by its 12 rendered threads
+  (S1: 7).
+- Its model is `WorkingMemoryModel`, else the memory model. If `Agent:WorkingMemory:Model` is set, set
+  `Evaluation:Replay:WorkingMemoryModel` to the same model.
+
+`WorkingMemoryImplementation = prototype` selects the harness's prototype reflector instead (its own prompt with edit
+operations, message lines only; S2 asks it for more detail) for an A/B against the real one; the block is rendered and
+placed the same way for both. The implementation is recorded when you confirm the sessions and shown in the report;
+resuming a run with the other implementation is refused (confirm again to switch). Reports built before the switch to
+the real reflector are not comparable with later ones.
 
 ## The judge
 
@@ -122,6 +153,7 @@ fetched one at a time with the grading grant, `Cache-Control: no-store`, and nev
 | `Models` | `claude-opus-5.5`, `claude-sonnet-5.5` | Candidate models (each with its default thinking); a configured list replaces the defaults |
 | `JudgeModel` | `claude-opus-5.5` | Pairwise judge and hygiene check |
 | `WorkingMemoryModel` | the memory model | Model of the working-memory reflector |
+| `WorkingMemoryImplementation` | `real` | `real` (the shipped reflector) or `prototype` (A/B) |
 | `UpdateLagSeconds` | 5 | An update is visible this long after its turn completed |
 | `SessionGapMinutes` | 60 | A silence this long splits a conversation into sessions |
 | `PauseMinutes` | 5 | A point after this much silence is a "first reply after a pause" (cold cache) |

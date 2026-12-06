@@ -98,6 +98,12 @@ public sealed class ReplayRunState
     /// <summary>The command of the latest job (<c>run</c> or <c>simulate</c>); a simulation never makes a completed run stopped.</summary>
     public string? LastCommand { get; set; }
 
+    /// <summary>The working-memory implementation the run was confirmed with (<see cref="ReplayWorkingMemoryImplementations"/>); null for runs confirmed before it was recorded.</summary>
+    public string? WorkingMemoryImplementation { get; set; }
+
+    /// <summary>Sessions whose private channels have no tool-result or delivery events in the event log (their working-memory input has message lines only).</summary>
+    public List<string> SessionsWithoutEventLines { get; set; } = [];
+
     public DateTimeOffset? StartedAt { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }

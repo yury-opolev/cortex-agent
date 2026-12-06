@@ -101,6 +101,14 @@ public sealed class ReplayEvaluationApiTests : IDisposable
     }
 
     [Fact]
+    public async Task Confirm_RecordsTheWorkingMemoryImplementation()
+    {
+        await ConfirmAsync(this.Api());
+
+        Assert.Equal(ReplayWorkingMemoryImplementations.Real, this.store.ReadState()!.WorkingMemoryImplementation);
+    }
+
+    [Fact]
     public async Task Start_BeforeConfirm_IsRefused_AfterConfirm_StartsTheJob()
     {
         var api = this.Api();
