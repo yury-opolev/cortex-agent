@@ -114,7 +114,7 @@ public sealed partial class MessageStore : IWorkingMemoryStore
                     SELECT m.Id, m.UserId, m.ChannelId, m.Role, m.Content, m.Timestamp, m.MessageId, m.Category, m.ToolCalls,
                            CASE WHEN m.Category = 3
                                 THEN (SELECT json_extract(e.Payload, '$.origin') FROM Events e
-                                      WHERE e.MessageRowId = m.Id AND e.Type = 'message_sent' ORDER BY e.Seq LIMIT 1)
+                                      WHERE e.MessageRowId = m.Id AND e.Type IN ('message_sent', 'internal_note') ORDER BY e.Seq LIMIT 1)
                            END AS Origin
                     FROM Messages m
                     WHERE m.Id > @after AND m.Id <= @max AND m.Timestamp >= @notBefore

@@ -438,7 +438,9 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyReleaser>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyEventRecorder>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.NotifyMetrics>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Outbound.Governance.IMuteRuleStore>(),
+        // Where a queued item came from decides how its digest is read by working memory (the guild boundary).
+        isPrivateOrigin: origin => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(origin));
 });
 builder.Services.AddHostedService(sp =>
 {

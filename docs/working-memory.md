@@ -37,7 +37,9 @@ cap on a thread's text.
 **Guild boundary.** A `send_message` from a guild turn to a private channel is stored under the target channel, so each
 message-sent event records the origin channel of its run. Such rows from a non-private origin are excluded from the
 reflector input; rows with no recorded origin (older rows) are labelled external, not as Emma's own words. Timers and
-scheduled tasks created in the guild never trigger an update.
+scheduled tasks created in the guild never trigger an update. Quiet-hours notifications follow the same rule: the digest
+release groups queued items by the origin of the run that queued them, so a digest of guild-derived items is never attributed to
+a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded).
 
 ## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
 

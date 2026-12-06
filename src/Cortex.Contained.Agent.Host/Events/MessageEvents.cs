@@ -34,9 +34,10 @@ public static class MessageEvents
         };
 
         var payload = Describe(row.Role, row.Category, row.Content);
-        if (type == EventTypes.MessageSent && run?.ChannelId is { } origin)
+        if (type is EventTypes.MessageSent or EventTypes.InternalNote && row.Role == "assistant" && run?.ChannelId is { } origin)
         {
-            // Where the run that produced this text came from (a proactive send is stored under its target channel).
+            // Where the run that produced this text came from (a proactive send is stored under its target channel; a queued
+            // notification is a Deferred row that becomes Proactive when its digest is sent).
             payload["origin"] = origin;
         }
 

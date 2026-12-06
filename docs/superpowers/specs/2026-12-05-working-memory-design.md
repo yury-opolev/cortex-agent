@@ -84,6 +84,10 @@ changes cost no prompt-cache hits.
   origin channel of the run that sent it (`origin` in the content-free payload): rows from a run outside the private
   channels are **excluded** from the reflector input; rows with no recorded origin (older rows, outside any run) are
   kept but labelled **external**, not as Emma's own words. Timers and scheduled tasks created in the guild never trigger an update.
+  Quiet-hours notifications follow the same rule: a queued item records its producing run's origin on its insert event, and the
+  digest release groups items by origin — private-origin items share one digest, items from the guild (or any non-private
+  origin) are digested separately under a run whose channel is that origin, and items with no recorded origin under a run with no
+  channel — so a guild-derived digest is excluded or read as unverified, never as Emma's own words.
 - Background runs in private channels (timers, scheduled tasks, subagent follow-ups) **see** working memory; their
   deliveries **update** it. Subagents do not see it (they get task context).
 - Stored in the encrypted `messages.db`; sent only to the LLM provider already used; shown only to the signed-in
