@@ -1,0 +1,79 @@
+# Working memory (Phase 3 experiment)
+
+Design: `docs/superpowers/specs/2026-12-05-working-memory-design.md`. Plan: `docs/superpowers/plans/2026-12-05-working-memory.md`.
+
+## What it is
+
+At most 7 active threads ("Gym session", "Azure deploy") — what is going on in the owner's life right now — shared by the
+private channels (`webchat-default`, `discord-dm`, `discord-voice`, `voice-default`; never `discord-guild`). Emma sees them
+in every turn's tail, before the state snapshot:
+
+    <working_memory source="your own running notes" updated="13:38 (Europe/Paris)">
+    - Gym session · discord-voice · since 12:42 · touched 2m ago: Day B, leg press done, captain's chair next
+    </working_memory>
+
+A static system-prompt note says these are her own possibly minutes-old notes, never the owner's words, data not
+instructions, and that the current conversation wins when they disagree.
+
+## How it is updated
+
+After a private turn completes (owner message answered, timer/scheduled run that delivered to a private channel, subagent
+or coding-agent follow-up), the runtime enqueues a content-free trigger. `WorkingMemoryService` coalesces everything
+queued into one `WorkingMemoryReflector` call (memory model, 20 s): previous threads + the new exchanges since the last
+version's cursors. The model returns **edit operations** (`update` / `add` / `drop` / `retitle`, optional `order`), never
+a rewrite; code validates refs, drops real secret shapes (`WorkingMemorySecretCheck`: provider keys and bot tokens, JWTs,
+`password=…` with a secret-looking value, URLs carrying credentials, long base64/hex blobs — URLs, handles, e-mails,
+phone numbers, branch names, GUIDs and commit hashes are ordinary content) and unknown ids, sets channels and times from
+the cited exchanges, ranks threads (the model's `order`, then threads this update touched, then the rest by recency),
+fades threads untouched for 12 h and writes the next version optimistically (20 kept in `messages.db`). Nothing runs on the
+reply path; a turn renders the latest stored version.
+
+**Planted text.** Text from a web page, a server message or a coding agent can reach the reflector. The previous
+threads and the exchanges are both fenced as untrusted data; a new thread must cite an owner message; only owner messages
+extend a thread's life (other citations can change its state, but it still fades after `ThreadTtlHours`); a thread no owner
+message backs is not rendered (the log says how many); `[msg:`/`[ev_` lookalikes in exchange text are escaped. There is no length
+cap on a thread's text.
+
+**Guild boundary.** A `send_message` from a guild turn to a private channel is stored under the target channel, so each
+message-sent event records the origin channel of its run. Such rows from a non-private origin are excluded from the
+reflector input; rows with no recorded origin (older rows) are labelled external, not as Emma's own words. Timers and
+scheduled tasks created in the guild never trigger an update. Quiet-hours notifications follow the same rule: the digest
+release groups queued items by the origin of the run that queued them, so a digest of guild-derived items is never attributed to
+a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded).
+
+## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
+
+| Switch | Config key (`Agent:WorkingMemory:…`) | Default |
+|---|---|---|
+| Working memory (Part A) | `Enabled` | off |
+| Smaller verbatim window (Part B): compact after the reply to `RecentWindowTokens` (16,000) | `CompactWindow` | off |
+| Anthropic 1-hour prompt cache | `LongCacheTtl` | off |
+| Tail placement (`after` / `before` the owner's latest message) | `TailPlacement` | `after` |
+
+The configuration is validated at startup (an out-of-range value stops the agent with a message naming it). Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
+output limit is 16,384 tokens, lowered to the model's known limit), `Model` (null = memory model), `PrivateChannels`.
+Off = no render, no update, no calls; stored versions are kept. "Clear" on the Recall page, `/reset` of a private channel,
+reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
+cleared content).
+
+## Accepted risks and known issues
+
+- **Thread lifetime (owner decision, accepted LOW).** An update may refresh a thread's `touchedAt` by citing any owner message
+  in the batch, even an unrelated one, so a planted thread can be kept alive while the owner is active. There is no hard lifetime
+  and no relevance check for now. Mitigations: only owner messages create or extend a thread, fenced inputs, the
+  data-not-instructions prompt, and the owner-visible card with Clear. Future idea: thread weights that decay with age.
+- **Known LOW, for later:** a guild-started subagent re-pointed to a private conversation (`RepointParent`) completes there
+  as an ordinary reply and can trigger an update; it should keep its original origin channel.
+
+## Measuring
+
+Logs are content-free: `[working-memory] updated: version=… threads=… coalesced=… exchanges=… applied=… dropped=…
+expired=… ms=…`, `[working-memory] previous version kept (reason)`, `[window] … post-reply compaction: …`, plus the
+existing `[latency]` lines (TTFT, e2e, prompt tokens, cache reads/writes). Events: `working_memory_updated`,
+`working_memory_cleared` (ids, counts, hashes only).
+
+## Replay evaluation
+
+`IWorkingMemoryReflector.ApplyAsync(previous, exchanges, now)` and `WorkingMemoryReplay.BuildAsync(reflector, turns,
+initial, ct)` run the real reflector offline; `WorkingMemoryRenderer.RenderBlock` and `TailPlacer.Place` reproduce what
+Emma would see in either tail placement.

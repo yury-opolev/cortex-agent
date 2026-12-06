@@ -266,6 +266,9 @@ public sealed partial class MessageStore
                 this.FaultInjector?.Invoke("after-purge-delete");
                 var (deletedEvents, spillFiles) = await this.DeleteEventsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
                 await this.DeleteOverlappingDigestsAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
+
+                // Working memory may hold anything said in the purged range: clear it all (D9/D10); the next turns rebuild it.
+                await this.ClearWorkingMemoryCoreAsync(transaction, "purge", request.Now, cancellationToken).ConfigureAwait(false);
                 await this.DeleteOutboxRowsForPurgeAsync(transaction, request.Scope, cancellationToken).ConfigureAwait(false);
                 await this.DeleteNotifyRowsForPurgeAsync(transaction, cancellationToken).ConfigureAwait(false);
                 await this.DeleteRuleRowsForPurgeAsync(transaction, cancellationToken).ConfigureAwait(false);

@@ -84,6 +84,38 @@ public sealed partial class MessageStore : INotifyQueueStore
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<long, string>> GetNotificationOriginsAsync(IReadOnlyList<long> messageRowIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(messageRowIds);
+        var origins = new Dictionary<long, string>();
+        if (messageRowIds.Count == 0)
+        {
+            return origins;
+        }
+
+        await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT MessageRowId, json_extract(Payload, '$.origin')
+            FROM Events
+            WHERE MessageRowId IN (SELECT value FROM json_each(@ids)) AND Type IN ('message_sent', 'internal_note')
+            ORDER BY Seq;
+            """;
+        cmd.Parameters.AddWithValue("@ids", System.Text.Json.JsonSerializer.Serialize(messageRowIds));
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var rowId = reader.GetInt64(0);
+            if (!reader.IsDBNull(1) && !origins.ContainsKey(rowId))
+            {
+                origins[rowId] = reader.GetString(1);
+            }
+        }
+
+        return origins;
+    }
+
+    /// <inheritdoc />
     public async Task<int> CountQueuedNotificationsAsync(CancellationToken cancellationToken)
     {
         await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);

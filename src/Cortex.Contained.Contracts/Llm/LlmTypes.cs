@@ -62,6 +62,21 @@ public sealed record LlmCompletionRequest
     /// different model would silently change the result (evaluation labelling).
     /// </summary>
     public bool PinnedProvider { get; init; }
+
+    /// <summary>The value of <see cref="PromptCacheTtl"/> that asks for Anthropic's 1-hour prompt cache.</summary>
+    public const string OneHourCacheTtl = "1h";
+
+    /// <summary>
+    /// Prompt-cache lifetime for providers with explicit cache breakpoints: <see cref="OneHourCacheTtl"/>, or null for the
+    /// provider default (5 minutes). Providers without explicit breakpoints ignore it.
+    /// </summary>
+    public string? PromptCacheTtl { get; init; }
+
+    /// <summary>
+    /// When true, <see cref="MaxTokens"/> is lowered to the target model's known output limit before the call (a request
+    /// that asks for more than the model allows would be rejected). Unknown limits leave it unchanged.
+    /// </summary>
+    public bool ClampMaxTokensToModel { get; init; }
 }
 
 /// <summary>

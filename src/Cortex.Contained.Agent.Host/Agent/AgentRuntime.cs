@@ -106,6 +106,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// </summary>
     private readonly ConcurrentDictionary<string, Task> sessionLoops = new();
 
+    /// <summary>Part B compactions running on a conversation's lane; an arriving message for it cancels its entry.</summary>
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> windowCompactions = new(StringComparer.Ordinal);
+
     /// <summary>Messages currently inside <see cref="ProcessQueuedMessageAsync"/> (nightly consolidation busy signal).</summary>
     private int turnsInFlight;
 
@@ -149,6 +152,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly History.HistoryToolsSwitch? historyTools;
     private readonly OwnerClock? ownerClock;
     private readonly Context.Digest.IConversationDigestStore digests;
+    private readonly WorkingMemory.IWorkingMemoryRuntime? workingMemory;
 
     /// <summary>
     /// Safety-net round limit. The real termination signals are: model stops calling tools,
@@ -237,8 +241,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.ReplyOutcomeRecorder? replyOutcomes = null,
         Func<bool>? notificationsGoverned = null,
         Events.Grounding.EvidenceCapture? evidenceCapture = null,
-        Events.SubagentEvidenceIndex? subagentEvidence = null)
+        Events.SubagentEvidenceIndex? subagentEvidence = null,
+        WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
+        WorkingMemory.WorkingMemoryTail? workingMemoryTail = null)
     {
+        this.workingMemory = workingMemory;
         this.subagentEvidence = subagentEvidence;
         this.evidenceCapture = evidenceCapture;
         this.replyRuleOptions = replyRuleOptions;
@@ -321,7 +328,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             this.digests,
             notifyNote: () => this.notificationsGoverned?.Invoke() == true,
             groundingNote: () => this.evidenceCapture?.Enabled == true,
-            memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true);
+            memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true,
+            workingMemory: workingMemoryTail);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -466,6 +474,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 session.EnqueuePending(message);
                 this.messageArrived?.Invoke();
 
+                // A reply never waits for Part B: cancel the lane's post-reply compaction (history stays untouched).
+                if (this.windowCompactions.TryGetValue(message.ConversationId, out var compacting))
+                {
+                    CancelQuietly(compacting);
+                }
+
                 // Ensure a processing loop is running for this session
                 this.EnsureSessionLoop(session, cancellationToken);
             }
@@ -563,6 +577,18 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             finally
             {
                 Interlocked.Decrement(ref this.turnsInFlight);
+            }
+
+            // Part B: on this conversation's own lane, after the reply — never in the middle of a turn.
+            try
+            {
+                await this.CompactRecentWindowAsync(session, cancellationToken).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031
+            catch (Exception ex) when (ex is not OperationCanceledException)
+#pragma warning restore CA1031
+            {
+                this.LogConsumerMessageError(session.ConversationId, "recent-window", ex.GetType().Name);
             }
         }
     }
@@ -827,6 +853,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                     });
                 }
             }
+
+            // Working memory: a content-free trigger; the update runs in the background, never on the reply path.
+            this.NotifyWorkingMemory(message, turn);
         }
         catch (OperationCanceledException)
         {
@@ -896,7 +925,30 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// True when the turn already put something into this conversation's history itself, via a
     /// proactive send. Recording <paramref name="FinalText"/> as well would duplicate it.
     /// </param>
-    private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation);
+    /// <param name="ProactiveChannels">Channels the turn sent to with <c>send_message</c> (a background run "finished with a delivery").</param>
+    private readonly record struct TurnOutcome(string? FinalText, bool DeliveredToConversation, IReadOnlyList<string> ProactiveChannels);
+
+    /// <summary>Enqueues a working-memory update for a completed private turn (spec A3.1).</summary>
+    private void NotifyWorkingMemory(AgentMessage message, TurnOutcome turn)
+    {
+        if (this.workingMemory is not { } memory || !memory.Options.Enabled)
+        {
+            return;
+        }
+
+        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel);
+        if (channelId is null)
+        {
+            return;
+        }
+
+        memory.OnTurnCompleted(new WorkingMemory.WorkingMemoryTrigger(
+            message.ConversationId, channelId, message.CorrelationId, this.ownerClock?.UtcNow ?? DateTimeOffset.UtcNow));
+        this.LogWorkingMemoryTriggered(message.ConversationId, message.CorrelationId);
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "[working-memory] {ConversationId} corr={CorrelationId} turn completed; update queued")]
+    private partial void LogWorkingMemoryTriggered(string conversationId, string correlationId);
 
     /// <summary>
     /// Records what a composer run (a fired timer) did, in the live conversation.
@@ -1026,6 +1078,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ConversationId = session.ConversationId,
                 Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
                 ReasoningEffort = this.reasoningEffort,
+                PromptCacheTtl = this.workingMemory?.Options.LongCacheTtl == true ? LlmCompletionRequest.OneHourCacheTtl : null,
             };
 
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
@@ -1184,7 +1237,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             Uptime = DateTimeOffset.UtcNow,
         }).ConfigureAwait(false);
 
-        return new TurnOutcome(finalText, deliveredToConversation);
+        return new TurnOutcome(finalText, deliveredToConversation, [.. turnContext.ProactiveMessages.Collected.Select(p => p.ChannelId)]);
     }
 
     /// <summary>Records the outcome of a directed turn (an empty final text sends nothing).</summary>
@@ -1892,6 +1945,83 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         return await this.compaction.CompactForMaintenanceAsync(session, minSegmentMessages, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Test seam: runs right after a Part B compaction registered itself for cancellation, before the pending-message re-check.</summary>
+    internal Action<AgentSession>? AfterWindowCompactionRegistered { get; set; }
+
+    /// <summary>
+    /// Part B: when <see cref="WorkingMemory.WorkingMemoryOptions.CompactWindow"/> is on and the conversation's history is
+    /// over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (one step: the newest whole turns up to about half of the budget stay verbatim, at least the newest turn; nothing runs unless
+    /// the evictable part is at least half the budget, so the cached history prefix stays stable between cuts).
+    /// With Part A on it first waits for a pending working-memory update, so nothing evicted exists only in a
+    /// not-yet-updated working memory. Returns null when nothing ran; an arriving message cancels it.
+    /// </summary>
+    internal async Task<MaintenanceCompactionOutcome?> CompactRecentWindowAsync(AgentSession session, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (this.workingMemory is not { } memory)
+        {
+            return null;
+        }
+
+        var options = memory.Options;
+        if (!options.CompactWindow || !RecentWindowPolicy.IsOverBudget(session, options.RecentWindowTokens))
+        {
+            return null;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        this.windowCompactions[session.ConversationId] = cts;
+        try
+        {
+            this.AfterWindowCompactionRegistered?.Invoke(session);
+
+            // Registered first, checked second: the consumer enqueues a message before it looks for a registration, so
+            // either this check sees the message or the consumer sees the registration and cancels — never neither.
+            if (session.IsGenerating || session.PendingMessageCount > 0)
+            {
+                return null;
+            }
+
+            if (options.Enabled
+                && memory.HasPendingUpdates
+                && !await memory.WaitForIdleAsync(RecentWindowPolicy.WorkingMemoryLagWait, cts.Token).ConfigureAwait(false))
+            {
+                this.LogRecentWindowDeferred(session.ConversationId);
+                return null;
+            }
+
+            var outcome = await this.compaction.CompactForRecentWindowAsync(session, options.RecentWindowTokens, cts.Token).ConfigureAwait(false);
+            this.LogRecentWindowCompacted(session.ConversationId, outcome, session.MessageCount);
+            return outcome;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return MaintenanceCompactionOutcome.Cancelled;
+        }
+        finally
+        {
+            this.windowCompactions.TryRemove(new KeyValuePair<string, CancellationTokenSource>(session.ConversationId, cts));
+        }
+    }
+
+    private static void CancelQuietly(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The compaction finished and disposed its source meanwhile.
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[window] {ConversationId} post-reply compaction: {Outcome}, messages now {MessageCount}")]
+    private partial void LogRecentWindowCompacted(string conversationId, MaintenanceCompactionOutcome outcome, int messageCount);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[window] {ConversationId} post-reply compaction deferred: working-memory update still pending")]
+    private partial void LogRecentWindowDeferred(string conversationId);
+
     // ── Conversation compaction helper (pure; used by CompactionOrchestrator + tests) ──
 
     /// <summary>
@@ -2126,6 +2256,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             this.LogDigestDeleted(channelId, "reset");
         }
 
+        // Working memory is shared by the private channels: a reset of any of them clears it (D10).
+        if (this.workingMemory is { } memory && memory.IsPrivateChannel(ConversationResolver.ParseConversationId(channelId).ChannelId))
+        {
+            await memory.ClearAsync("reset", cancellationToken).ConfigureAwait(false);
+        }
+
         this.LogSessionReset(channelId);
     }
 
@@ -2153,6 +2289,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         if (deletedDigests > 0)
         {
             this.LogDigestDeleted("*", "reset_all");
+        }
+
+        if (this.workingMemory is not null)
+        {
+            await this.workingMemory.ClearAsync("reset_all", cancellationToken).ConfigureAwait(false);
         }
 
         this.LogAllSessionsReset();

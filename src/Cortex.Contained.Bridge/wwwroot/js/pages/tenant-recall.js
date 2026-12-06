@@ -58,15 +58,60 @@ function tenantRecallPage() {
         reviewBusy: false,
         showBulkDeleteModal: false,
 
+        // ── Working memory ("On Emma's mind") ────────────────────
+        workingMemory: null,
+        workingMemoryError: "",
+        clearingWorkingMemory: false,
+
         async init() {
-            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill()]);
-            this.statusTimer = setInterval(() => this.loadStatus(), 5000);
+            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill(), this.loadWorkingMemory()]);
+            this.statusTimer = setInterval(() => { this.loadStatus(); this.loadWorkingMemory(); }, 5000);
             await this.refreshPreview();
         },
 
         destroy() {
             if (this.statusTimer) clearInterval(this.statusTimer);
             this.stopSourceBackfillPolling();
+        },
+
+        // ── Working memory ───────────────────────────────────────
+        workingMemoryBase() {
+            return `/api/tenants/${encodeURIComponent(this.tenantId)}/working-memory`;
+        },
+
+        async loadWorkingMemory() {
+            try {
+                this.workingMemory = await api.get(this.workingMemoryBase());
+                this.workingMemoryError = "";
+            } catch (e) {
+                this.workingMemoryError = "Working memory unavailable: " + e.message;
+            }
+        },
+
+        workingMemoryAge(t) {
+            const minutes = Math.max(0, Math.round((Date.now() - new Date(t.touchedAt).getTime()) / 60000));
+            const age = minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+            return `touched ${age} ago`;
+        },
+
+        workingMemoryUpdatedText() {
+            const wm = this.workingMemory;
+            return wm && wm.updatedAt ? `version ${wm.version} · ${new Date(wm.updatedAt).toLocaleString()}` : "";
+        },
+
+        async clearWorkingMemory() {
+            if (!(await Alpine.store("confirm").ask({ title: "Clear working memory", message: "Delete everything on Emma's mind? The next turns rebuild it from new conversation.", confirmText: "Clear" }))) {
+                return;
+            }
+            this.clearingWorkingMemory = true;
+            try {
+                await api.post(`${this.workingMemoryBase()}/clear`);
+                Alpine.store("toast").success("Working memory cleared");
+                await this.loadWorkingMemory();
+            } catch (e) {
+                Alpine.store("toast").error(e.message);
+            }
+            this.clearingWorkingMemory = false;
         },
 
         // ── Settings ─────────────────────────────────────────────

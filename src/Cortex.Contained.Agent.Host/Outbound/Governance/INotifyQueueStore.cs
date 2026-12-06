@@ -14,6 +14,12 @@ public interface INotifyQueueStore
     /// <summary>The row with <paramref name="idempotencyKey"/>, or null.</summary>
     Task<NotifyQueueRow?> GetNotificationByKeyAsync(string idempotencyKey, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The origin channel recorded on the insert event of each message row (the channel of the run that queued it); rows
+    /// stored outside a run, or before origins were recorded, are absent.
+    /// </summary>
+    Task<IReadOnlyDictionary<long, string>> GetNotificationOriginsAsync(IReadOnlyList<long> messageRowIds, CancellationToken cancellationToken);
+
     /// <summary>Queued rows, oldest first.</summary>
     Task<IReadOnlyList<NotifyQueueRow>> ListQueuedNotificationsAsync(int limit, CancellationToken cancellationToken);
 

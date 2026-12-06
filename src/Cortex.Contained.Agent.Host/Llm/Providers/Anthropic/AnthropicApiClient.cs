@@ -42,7 +42,8 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         using var httpClient = this.httpClientFactory.CreateClient("llm-direct");
         httpClient.BaseAddress = new Uri(GetAnthropicBaseUrl(provider));
 
-        var (system, messages) = BuildAnthropicMessages(request.Messages);
+        var cacheTtl = EffectiveCacheTtl(provider.Credential.Api, request.PromptCacheTtl);
+        var (system, messages) = BuildAnthropicMessages(request.Messages, cacheTtl);
 
         // Guard: Anthropic requires at least one non-system message.
         if (messages.Count == 0)
@@ -63,14 +64,14 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         {
             Model     = request.Model,
             Messages  = messages,
-            System    = BuildAnthropicSystemBlocks(system),
+            System    = BuildAnthropicSystemBlocks(system, cacheTtl),
             MaxTokens = request.MaxTokens > 0 ? request.MaxTokens : 32000,
             OutputConfig = effort is null ? null : new AnthropicOutputConfig { Effort = effort },
         };
 
         if (request.Tools is { Count: > 0 })
         {
-            body.Tools = BuildAnthropicTools(request.Tools);
+            body.Tools = BuildAnthropicTools(request.Tools, cacheTtl);
         }
 
         // Ensure the access token is fresh before building the request headers
@@ -85,7 +86,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         {
             Content = new StringContent(requestJson, Encoding.UTF8, "application/json"),
         };
-        AddAnthropicHeaders(httpRequest, provider, effort);
+        AddAnthropicHeaders(httpRequest, provider, effort, cacheTtl);
 
         using var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
 
@@ -133,7 +134,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
                     Content = new StringContent(
                         JsonSerializer.Serialize(body, ProviderClientHelpers.JsonOptions), Encoding.UTF8, "application/json"),
                 };
-                AddAnthropicHeaders(retryRequest, provider, effort);
+                AddAnthropicHeaders(retryRequest, provider, effort, cacheTtl);
 
                 using var retryResponse = await retryHttpClient.SendAsync(
                     retryRequest, cancellationToken).ConfigureAwait(false);
@@ -221,7 +222,8 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         using var httpClient = this.httpClientFactory.CreateClient("llm-direct");
         httpClient.BaseAddress = new Uri(GetAnthropicBaseUrl(provider));
 
-        var (system, messages) = BuildAnthropicMessages(request.Messages);
+        var cacheTtl = EffectiveCacheTtl(provider.Credential.Api, request.PromptCacheTtl);
+        var (system, messages) = BuildAnthropicMessages(request.Messages, cacheTtl);
 
         // Guard: Anthropic requires at least one non-system message.
         if (messages.Count == 0)
@@ -242,7 +244,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         {
             Model     = request.Model,
             Messages  = messages,
-            System    = BuildAnthropicSystemBlocks(system),
+            System    = BuildAnthropicSystemBlocks(system, cacheTtl),
             MaxTokens = request.MaxTokens > 0 ? request.MaxTokens : 32000,
             OutputConfig = effort is null ? null : new AnthropicOutputConfig { Effort = effort },
             Stream    = true,
@@ -250,7 +252,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
 
         if (request.Tools is { Count: > 0 })
         {
-            body.Tools = BuildAnthropicTools(request.Tools);
+            body.Tools = BuildAnthropicTools(request.Tools, cacheTtl);
         }
 
         // Ensure the access token is fresh before building the request headers
@@ -265,7 +267,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         {
             Content = new StringContent(requestJson, Encoding.UTF8, "application/json"),
         };
-        AddAnthropicHeaders(httpRequest, provider, effort);
+        AddAnthropicHeaders(httpRequest, provider, effort, cacheTtl);
 
         HttpResponseMessage? response = null;
         string? httpError = null;
@@ -332,7 +334,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
                     Content = new StringContent(
                         JsonSerializer.Serialize(body, ProviderClientHelpers.JsonOptions), Encoding.UTF8, "application/json"),
                 };
-                AddAnthropicHeaders(retryRequest, provider, effort);
+                AddAnthropicHeaders(retryRequest, provider, effort, cacheTtl);
                 retryRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
                 HttpResponseMessage? retryResponse = null;
@@ -563,7 +565,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
     /// Builds Anthropic system prompt as content blocks with cache_control on the last block.
     /// Returns null if system is empty (Anthropic requires non-empty system).
     /// </summary>
-    private static List<AnthropicSystemBlock>? BuildAnthropicSystemBlocks(string? system)
+    internal static List<AnthropicSystemBlock>? BuildAnthropicSystemBlocks(string? system, string? cacheTtl = null)
     {
         if (string.IsNullOrEmpty(system))
         {
@@ -575,7 +577,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
             new AnthropicSystemBlock
             {
                 Text = system,
-                CacheControl = new AnthropicCacheControl(),
+                CacheControl = AnthropicCacheControl.For(cacheTtl),
             },
         ];
     }
@@ -584,7 +586,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
     /// Builds Anthropic tool definitions with cache_control on the last tool.
     /// This ensures the system prompt + all tool schemas form a cacheable prefix.
     /// </summary>
-    private static List<AnthropicTool> BuildAnthropicTools(IReadOnlyList<LlmToolDefinition> tools)
+    internal static List<AnthropicTool> BuildAnthropicTools(IReadOnlyList<LlmToolDefinition> tools, string? cacheTtl = null)
     {
         var result = new List<AnthropicTool>(tools.Count);
         for (var i = 0; i < tools.Count; i++)
@@ -601,7 +603,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
             // (system + all tools) is cached as a unit
             if (i == tools.Count - 1)
             {
-                tool.CacheControl = new AnthropicCacheControl();
+                tool.CacheControl = AnthropicCacheControl.For(cacheTtl);
             }
 
             result.Add(tool);
@@ -633,7 +635,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
             : "v1/messages";
     }
 
-    private static void AddAnthropicHeaders(HttpRequestMessage request, ProviderState provider, string? effort)
+    private static void AddAnthropicHeaders(HttpRequestMessage request, ProviderState provider, string? effort, string? cacheTtl = null)
     {
         // Anthropic OAuth requires HTTP/2 for Claude 4 models
         request.Version = System.Net.HttpVersion.Version20;
@@ -666,8 +668,8 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
             // Matches opencode's opencode-anthropic-auth plugin behavior.
             var token = provider.CurrentAccessToken ?? string.Empty;
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            request.Headers.Add("anthropic-beta", WithEffortBeta(
-                "oauth-2025-04-20,interleaved-thinking-2025-05-14,claude-code-20250219,fine-grained-tool-streaming-2025-05-14", effort));
+            request.Headers.Add("anthropic-beta", WithBetas(
+                "oauth-2025-04-20,interleaved-thinking-2025-05-14,claude-code-20250219,fine-grained-tool-streaming-2025-05-14", effort, cacheTtl));
             request.Headers.Add("user-agent", "claude-cli/2.1.2 (external, cli)");
 
             // NOTE: ?beta=true is appended at request construction site, not here.
@@ -676,28 +678,49 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
         else
         {
             // Static API key: standard x-api-key header
-            request.Headers.Add("anthropic-beta", WithEffortBeta(
-                "claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14", effort));
+            request.Headers.Add("anthropic-beta", WithBetas(
+                "claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14", effort, cacheTtl));
             request.Headers.Add("x-api-key", provider.Credential.ApiKey ?? string.Empty);
         }
     }
 
+    /// <summary>The beta that enables a <c>ttl</c> on <c>cache_control</c>.</summary>
+    internal const string ExtendedCacheTtlBeta = "extended-cache-ttl-2025-04-11";
+
     /// <summary>
-    /// Appends the effort beta gate to an <c>anthropic-beta</c> list when an effort was resolved.
-    /// The <c>output_config.effort</c> parameter is rejected without it.
+    /// Appends the effort beta gate (the <c>output_config.effort</c> parameter is rejected without it) and, with a cache
+    /// TTL, the extended-cache-TTL beta to an <c>anthropic-beta</c> list.
     /// </summary>
-    private static string WithEffortBeta(string betas, string? effort)
-        => effort is null ? betas : $"{betas},{LlmReasoningEffort.AnthropicBetaHeader}";
+    internal static string WithBetas(string betas, string? effort, string? cacheTtl)
+    {
+        var result = effort is null ? betas : $"{betas},{LlmReasoningEffort.AnthropicBetaHeader}";
+        return cacheTtl is null ? result : $"{result},{ExtendedCacheTtlBeta}";
+    }
+
+    /// <summary>The TTL to send: only the 1-hour value, and never on the GitHub Copilot Messages surface (left on 5 minutes).</summary>
+    internal static string? EffectiveCacheTtl(string? credentialApi, string? requested) =>
+        string.Equals(credentialApi, "github-copilot-api", StringComparison.Ordinal)
+            ? null
+            : AnthropicCacheControl.For(requested).Ttl;
 
     internal static (string? System, List<AnthropicMessage> Messages) BuildAnthropicMessages(
-        IReadOnlyList<LlmMessage> messages)
+        IReadOnlyList<LlmMessage> messages, string? cacheTtl = null)
     {
         string? system = null;
         var result = new List<AnthropicMessage>();
 
-        // Third cache breakpoint (after the system block and the last tool): when the request ends with
-        // the per-call state tail, the block just before it closes the stable history prefix.
-        var tailIndex = messages.Count > 0 && messages[^1].MessageType == LlmMessageType.StateTail ? messages.Count - 1 : -1;
+        // Third cache breakpoint (after the system block and the last tool): the block just before the per-call tail
+        // closes the stable history prefix — whether the tail ends the request or precedes the owner's latest message.
+        var tailIndex = -1;
+        for (var i = messages.Count - 1; i >= 0; i--)
+        {
+            if (messages[i].MessageType == LlmMessageType.StateTail)
+            {
+                tailIndex = i;
+                break;
+            }
+        }
+
         AnthropicContentBlock? historyBreakpoint = null;
 
         for (var index = 0; index < messages.Count; index++)
@@ -854,7 +877,7 @@ internal sealed partial class AnthropicApiClient : IProviderApiClient
 
         if (historyBreakpoint is not null)
         {
-            historyBreakpoint.CacheControl = new AnthropicCacheControl();
+            historyBreakpoint.CacheControl = AnthropicCacheControl.For(cacheTtl);
         }
 
         return (system, result);

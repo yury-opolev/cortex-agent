@@ -1220,6 +1220,7 @@ app.MapMemoryEndpoints(cortexConfigPath);
 app.MapRecallEndpoints();
 app.MapNotifyEndpoints();
 app.MapConsolidationEndpoints();
+app.MapWorkingMemoryEndpoints();
 
 // --- Storage page API (encryption at rest: status, preview, enable, recovery kit export/restore) ---
 Cortex.Contained.Bridge.Storage.StorageEndpoints.MapStorageEndpoints(app, cortexDataDir);
