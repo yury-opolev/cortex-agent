@@ -128,6 +128,7 @@ internal sealed class ReplaySimulator
         var window = input.Start.Window.ToList();
         var memory = input.Start.WorkingMemory ?? ReplayWorkingMemoryState.Empty;
         var transcript = new List<string>();
+        IReadOnlyList<ReplayExchange> pending = [];
         var turns = new List<ReplaySimulatedTurn>();
         var at = input.First.At;
         var stop = ReplaySimulationStops.TurnLimit;
@@ -190,8 +191,15 @@ internal sealed class ReplaySimulator
             if (profile is not null)
             {
                 // No lag: the next simulated message comes a minute later, long after a background update would have finished.
-                memory = await this.memory.ApplyAsync(
-                    memory, [new ReplayExchange(session.ConversationId, session.ChannelId, replyAt, ownerRow, [replyRow])], replyAt, profile, cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<ReplayExchange> exchanges = [.. pending, new ReplayExchange(session.ConversationId, session.ChannelId, replyAt, ownerRow, [replyRow])];
+                memory = await this.memory.ApplyAsync(memory, exchanges, replyAt, profile, cancellationToken).ConfigureAwait(false);
+                if (memory.LastFailure is "llm_error" or "timeout")
+                {
+                    throw new ReplayTransientFailureException("A working-memory update failed (" + memory.LastFailure + ") during a simulation: the run stopped; simulate again to retry it.");
+                }
+
+                // A rejected update leaves its turns unread, like live: they are input of the next one.
+                pending = memory.LastFailure is null ? [] : exchanges;
             }
 
             at = replyAt;

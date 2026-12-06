@@ -43,15 +43,25 @@ public sealed class ReplayWorkingMemoryTimeline
         while (cursor.Applied < cursor.Batches.Count && cursor.Batches[cursor.Applied].FinishedAt <= at)
         {
             var batch = cursor.Batches[cursor.Applied];
+            var input = cursor.Carried.Count == 0 ? batch.Exchanges : [.. cursor.Carried, .. batch.Exchanges];
             var cacheKey = key + "|" + batch.Exchanges[^1].Refs[^1];
             var next = this.store.Read<ReplayWorkingMemoryState>(ReplayKinds.WorkingMemory, cacheKey);
             if (next is null)
             {
-                next = await this.memory.ApplyAsync(cursor.State, batch.Exchanges, batch.FinishedAt, profile, cancellationToken).ConfigureAwait(false);
+                next = await this.memory.ApplyAsync(cursor.State, input, batch.FinishedAt, profile, cancellationToken).ConfigureAwait(false);
+
+                // A provider failure or timeout is not a result: stop, resumable, so Resume retries this update. Nothing is cached.
+                if (next.LastFailure is "llm_error" or "timeout")
+                {
+                    throw new ReplayTransientFailureException($"A working-memory update failed ({next.LastFailure}) after {input.Count} turns: the run stopped; resume to retry it.");
+                }
+
                 this.store.Write(ReplayKinds.WorkingMemory, cacheKey, next);
                 this.Updates++;
             }
 
+            // Like live, where an update that kept the previous version leaves its rows unread: those turns are input of the next update.
+            cursor.Carried = next.LastFailure is null ? [] : input;
             cursor.State = next;
             cursor.Applied++;
         }
@@ -90,5 +100,7 @@ public sealed class ReplayWorkingMemoryTimeline
         public ReplayWorkingMemoryState State { get; set; } = ReplayWorkingMemoryState.Empty;
 
         public int Applied { get; set; }
+
+        public IReadOnlyList<ReplayExchange> Carried { get; set; } = [];
     }
 }

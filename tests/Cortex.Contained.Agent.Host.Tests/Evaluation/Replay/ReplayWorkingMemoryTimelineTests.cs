@@ -33,6 +33,29 @@ public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
     private ReplayWorkingMemoryTimeline Timeline() =>
         new(this.memory, new ReplayRunStore(this.dir, () => EvalProtection.Plaintext), TimeSpan.FromSeconds(5));
 
+    // Three turns far apart: three batches. The second update fails with `reason` the first time it is attempted.
+    private static IReadOnlyList<ReplayExchange> ThreeTurns() =>
+        ReplayExchangeBuilder.Build(
+            [
+                Owner(1, "discord-dm", T0.AddMinutes(-30), "a"), Emma(2, "discord-dm", T0.AddMinutes(-30).AddSeconds(1), "b"),
+                Owner(3, "discord-dm", T0.AddMinutes(-20), "c"), Emma(4, "discord-dm", T0.AddMinutes(-20).AddSeconds(1), "d"),
+                Owner(5, "discord-dm", T0.AddMinutes(-10), "e"), Emma(6, "discord-dm", T0.AddMinutes(-10).AddSeconds(1), "f"),
+            ],
+            Private);
+
+    private void SecondCallFails(string reason)
+    {
+        var calls = 0;
+        this.memory.ApplyAsync(Arg.Any<ReplayWorkingMemoryState>(), Arg.Any<IReadOnlyList<ReplayExchange>>(), Arg.Any<DateTimeOffset>(), Arg.Any<ReplayWorkingMemoryProfile>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var previous = call.ArgAt<ReplayWorkingMemoryState>(0);
+                return Task.FromResult(++calls == 2
+                    ? previous with { LastFailure = reason }
+                    : new ReplayWorkingMemoryState(previous.Version + 1, call.ArgAt<DateTimeOffset>(2), previous.Threads));
+            });
+    }
+
     private List<IReadOnlyList<ReplayExchange>> Calls() =>
         [.. this.memory.ReceivedCalls().Select(c => (IReadOnlyList<ReplayExchange>)c.GetArguments()[1]!)];
 
@@ -168,5 +191,44 @@ public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
 
         Assert.Equal(1, state.Version);
         Assert.Empty(this.Calls());
+    }
+
+    [Theory]
+    [InlineData("invalid_output")]
+    [InlineData("runaway")]
+    public async Task StateAtAsync_ARejectedUpdate_IsCached_ButItsTurnsCarryIntoTheNextUpdate(string reason)
+    {
+        var exchanges = ThreeTurns();
+        this.SecondCallFails(reason);
+
+        var state = await this.Timeline().StateAtAsync("s|S1", exchanges, T0, Profile, CancellationToken.None);
+
+        var calls = this.Calls();
+        Assert.Equal(3, calls.Count);
+        Assert.Equal([["msg:1", "msg:2"], ["msg:3", "msg:4"], ["msg:3", "msg:4", "msg:5", "msg:6"]], calls.Select(c => c.SelectMany(e => e.Refs).ToArray()).ToArray());
+        Assert.Equal((2, null), (state.Version, state.LastFailure));
+
+        this.memory.ClearReceivedCalls();
+        await this.Timeline().StateAtAsync("s|S1", exchanges, T0, Profile, CancellationToken.None);
+        Assert.Empty(this.Calls());
+    }
+
+    [Theory]
+    [InlineData("llm_error")]
+    [InlineData("timeout")]
+    public async Task StateAtAsync_ATransientFailure_StopsResumably_NothingCached_ResumeRetriesThatUpdate(string reason)
+    {
+        var exchanges = ThreeTurns();
+        this.SecondCallFails(reason);
+
+        await Assert.ThrowsAsync<ReplayTransientFailureException>(() => this.Timeline().StateAtAsync("s|S1", exchanges, T0, Profile, CancellationToken.None));
+
+        Assert.Equal(2, this.Calls().Count);
+        this.memory.ClearReceivedCalls();
+        var resumed = await this.Timeline().StateAtAsync("s|S1", exchanges, T0, Profile, CancellationToken.None);
+
+        var calls = this.Calls();
+        Assert.Equal([["msg:3", "msg:4"], ["msg:5", "msg:6"]], calls.Select(c => c.SelectMany(e => e.Refs).ToArray()).ToArray());
+        Assert.Equal(3, resumed.Version);
     }
 }

@@ -10610,6 +10610,13 @@ feature is stricter than the version this task was written for; the replay follo
 - **Tests.** The adapter tests cite owner messages (an add citing only Emma is dropped), cover event lines and unverified
   proactive rows, and compare with `WorkingMemoryReplay.BuildAsync`; the renderer, request-builder, exchange-builder,
   corpus, runner and API tests assert the shipped block, order, insertion and note.
+**Final review fixes.** (1) `Evaluation:Replay` is bound **without** `.Validate(...)` (`ReplayRegistration.AddReplayOptions`) and
+nothing reads the options while a hub is activated (`ReplaySessionFinder` takes a `Func<TimeSpan>` gap); `ReplayOptions.Validate()`
+still guards every place the replay acts, `Status()` shows the error as its message (no configurations/comparisons) and `Find`/`Pair`
+return without throwing. `WorkingMemoryImplementation` is parsed case-insensitively (`EffectiveWorkingMemoryImplementation`).
+(2) `ReplayWorkingMemoryTimeline` (and the simulator) carry the turns of a rejected update (`invalid_output`, `runaway`) into the
+next update's input — the rejected result is still cached — and treat `llm_error`/`timeout` as a resumable stop
+(`ReplayTransientFailureException`, nothing cached; Resume retries the update).
 ---
 
 ## Self-review of Tasks 15–18

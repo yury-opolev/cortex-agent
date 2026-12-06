@@ -285,6 +285,22 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Simulate_AWorkingMemoryProviderFailure_StopsResumably_AndLeavesTheRunCompleted()
+    {
+        await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);
+        var answer = this.llm.Complete;
+        this.llm.Complete = request => (request.Messages[0].Content ?? string.Empty).Contains("keep an assistant's working memory", StringComparison.Ordinal)
+            ? new LlmCompletionResult { Success = false, ErrorCode = "500" }
+            : answer(request);
+
+        var exit = await this.Runner().RunAsync(Run(new StringWriter(), "simulate", SessionId), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        Assert.Equal(ReplayRunStatuses.Completed, this.store.ReadState()!.Status);
+        Assert.Equal(["S0@claude-opus-5.5"], this.store.ReadAll<ReplaySimulation>(ReplayKinds.Simulations).Select(s => s.ConfigurationId));
+    }
+
+    [Fact]
     public async Task Simulate_Cancelled_IsNonDestructive()
     {
         await this.Runner().RunAsync(Run(new StringWriter()), CancellationToken.None);

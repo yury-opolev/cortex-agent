@@ -53,6 +53,10 @@ report's limitations (message lines only). Differences from live, the same for e
 - Its model is `WorkingMemoryModel`, else the memory model. If `Agent:WorkingMemory:Model` is set, set
   `Evaluation:Replay:WorkingMemoryModel` to the same model.
 
+Like live, an update the reflector rejects (invalid or runaway output) keeps the previous version and **leaves its turns
+unread**: they are input of the next update (the result is cached, so a resume sees the same states). A provider failure
+or timeout is not a result: the run stops (resumable, exit code 4) and Resume retries that update; nothing is cached.
+
 `WorkingMemoryImplementation = prototype` selects the harness's prototype reflector instead (its own prompt with edit
 operations, message lines only; S2 asks it for more detail) for an A/B against the real one; the block is rendered and
 placed the same way for both. The implementation is recorded when you confirm the sessions and shown in the report;
@@ -148,12 +152,16 @@ fetched one at a time with the grading grant, `Cache-Control: no-store`, and nev
 
 ## Configuration (`Evaluation:Replay`)
 
+The section is not validated at startup: an invalid setting (for example a duplicate model, `discord-guild` among the
+private channels, or an unknown `WorkingMemoryImplementation`) never affects the rest of the agent. The card shows the
+error as its status message and every replay action (find, confirm, start, resume, simulate, calibration) refuses with it.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `Models` | `claude-opus-5.5`, `claude-sonnet-5.5` | Candidate models (each with its default thinking); a configured list replaces the defaults |
 | `JudgeModel` | `claude-opus-5.5` | Pairwise judge and hygiene check |
 | `WorkingMemoryModel` | the memory model | Model of the working-memory reflector |
-| `WorkingMemoryImplementation` | `real` | `real` (the shipped reflector) or `prototype` (A/B) |
+| `WorkingMemoryImplementation` | `real` | `real` (the shipped reflector) or `prototype` (A/B); case-insensitive |
 | `UpdateLagSeconds` | 5 | An update is visible this long after its turn completed |
 | `SessionGapMinutes` | 60 | A silence this long splits a conversation into sessions |
 | `PauseMinutes` | 5 | A point after this much silence is a "first reply after a pause" (cold cache) |
