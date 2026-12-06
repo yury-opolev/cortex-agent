@@ -55,6 +55,7 @@ public sealed partial class ReplayEvaluationApi
     {
         var state = this.store.ReadState() ?? new ReplayRunState();
         var options = this.options();
+        var invalid = options.Validate();
         var job = this.jobs.List().FirstOrDefault(j => j.Tool == Tool);
         var items = this.Calibration();
         var report = this.store.Read<ReplayReport>(ReplayKinds.Report, "report");
@@ -70,9 +71,9 @@ public sealed partial class ReplayEvaluationApi
             Status = status,
             RunId = state.RunId.Length == 0 ? null : state.RunId,
             Phase = state.Phase,
-            Message = orphanedSimulation ? "The simulation is not running any more (agent restart?); simulate again to finish it. Finished simulations are kept."
+            Message = invalid ?? (orphanedSimulation ? "The simulation is not running any more (agent restart?); simulate again to finish it. Finished simulations are kept."
                 : orphaned ? "The run is not running any more (agent restart?); Resume continues where it stopped."
-                : state.Message,
+                : state.Message),
             JobState = job?.State,
             Candidates = [.. (this.store.Read<List<ReplaySession>>(ReplayKinds.Sessions, "candidates") ?? []).Select(s => new ReplaySessionDto(s.Id, s.Type, s.ConversationId, s.ChannelId, s.From, s.To, s.OwnerMessages, s.Messages))],
             Selected = state.SessionIds,
@@ -84,10 +85,10 @@ public sealed partial class ReplayEvaluationApi
             HygieneChecked = state.HygieneChecked,
             Judged = state.Judged,
             KnowledgeLaterTouched = state.KnowledgeLaterTouched,
-            Models = [.. options.EffectiveModels],
+            Models = invalid is null ? [.. options.EffectiveModels] : [],
             JudgeModel = options.JudgeModel,
-            Configurations = [.. ReplayMatrix.Configurations(options).Select(c => c.Id)],
-            Comparisons = [.. ReplayMatrix.Comparisons(options).Select(c => c.Id)],
+            Configurations = invalid is null ? [.. ReplayMatrix.Configurations(options).Select(c => c.Id)] : [],
+            Comparisons = invalid is null ? [.. ReplayMatrix.Comparisons(options).Select(c => c.Id)] : [],
             PointIds = [.. (this.store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? []).Select(p => p.Id)],
             Calibration = new ReplayCalibrationProgressDto(items.Count, items.Count(i => i.OwnerOutcome is not null), state.CalibrationSubmitted),
             ReportJson = report is null ? null : JsonSerializer.Serialize(report, Json),
@@ -97,6 +98,11 @@ public sealed partial class ReplayEvaluationApi
     public async Task<ReplayEvaluationDto> FindAsync(ReplayFindRequestDto request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (this.options().Validate() is not null)
+        {
+            return this.Status();
+        }
+
         var queries = request.Queries
             .Where(q => ReplaySessionTypes.All.Contains(q.Type, StringComparer.Ordinal) && q.To > q.From)
             .Select(q => new ReplaySessionQuery(q.Type, string.IsNullOrWhiteSpace(q.ConversationId) ? null : q.ConversationId.Trim(), q.From, q.To, string.IsNullOrWhiteSpace(q.Topic) ? null : q.Topic.Trim()))
@@ -175,6 +181,11 @@ public sealed partial class ReplayEvaluationApi
     {
         ArgumentNullException.ThrowIfNull(request);
         var options = this.options();
+        if (options.Validate() is { } invalid)
+        {
+            return new ReplayPairDto { Exists = false, Message = invalid };
+        }
+
         var state = this.store.ReadState() ?? new ReplayRunState();
         var items = this.Calibration();
         if (request.Index is { } index)
@@ -357,7 +368,7 @@ public sealed partial class ReplayEvaluationApi
             Points = numbered.Count,
             BudgetUsd = command.BudgetUsd is > 0 ? command.BudgetUsd.Value : options.BudgetUsd,
             Estimate = estimate,
-            WorkingMemoryImplementation = options.WorkingMemoryImplementation,
+            WorkingMemoryImplementation = options.EffectiveWorkingMemoryImplementation,
             UpdatedAt = now,
         };
         this.store.WriteState(state);

@@ -6,7 +6,10 @@ using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Llm;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using static Cortex.Contained.Agent.Host.Tests.Evaluation.Replay.ReplayFixtures;
 
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Replay;
@@ -175,5 +178,41 @@ public sealed class ReplayWorkingMemoryReflectorAdapterTests
         Assert.IsType<ReplayWorkingMemoryReflectorAdapter>(real);
         Assert.IsType<PrototypeReplayWorkingMemory>(prototype);
         Assert.NotNull(new ReplayOptions { WorkingMemoryImplementation = "other" }.Validate());
+    }
+
+    [Theory]
+    [InlineData("Real", "real")]
+    [InlineData("PROTOTYPE", "prototype")]
+    public void Implementation_IsCaseInsensitive(string configured, string expected)
+    {
+        var options = new ReplayOptions { WorkingMemoryImplementation = configured };
+
+        Assert.Null(options.Validate());
+        Assert.Equal(expected, options.EffectiveWorkingMemoryImplementation);
+        Assert.IsType(
+            expected == "real" ? typeof(ReplayWorkingMemoryReflectorAdapter) : typeof(PrototypeReplayWorkingMemory),
+            ReplayRegistration.WorkingMemory(options, this.models, TimeZoneInfo.Utc, NullLogger<WorkingMemoryReflector>.Instance)(this.llm));
+    }
+
+    [Fact]
+    public void AddReplayOptions_InvalidConfiguration_IsReadableWithoutThrowing_AndFailsItsOwnValidation()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Evaluation:Replay:WorkingMemoryImplementation"] = "Real",
+                ["Evaluation:Replay:PrivateChannels:0"] = "discord-guild",
+                ["Evaluation:Replay:Models:0"] = "m",
+                ["Evaluation:Replay:Models:1"] = "m",
+                ["Evaluation:Replay:S2MaxThreads"] = "1",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        ReplayRegistration.AddReplayOptions(services, configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var options = provider.GetRequiredService<IOptionsMonitor<ReplayOptions>>().CurrentValue;
+
+        Assert.NotNull(options.Validate());
     }
 }

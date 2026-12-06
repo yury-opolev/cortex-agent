@@ -67,6 +67,10 @@ public sealed class ReplayOptions
     /// <summary>Which reflector updates working memory: <c>real</c> (the shipped one) or <c>prototype</c> (A/B).</summary>
     public string WorkingMemoryImplementation { get; set; } = ReplayWorkingMemoryImplementations.Real;
 
+    /// <summary><see cref="WorkingMemoryImplementation"/> as the canonical lower-case constant (configuration is case-insensitive); an unknown value stays as it is, for <see cref="Validate"/>.</summary>
+    public string EffectiveWorkingMemoryImplementation =>
+        ReplayWorkingMemoryImplementations.All.FirstOrDefault(i => string.Equals(i, this.WorkingMemoryImplementation?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? this.WorkingMemoryImplementation;
+
     /// <summary>Plays the owner in closed-loop simulations; null = <see cref="JudgeModel"/>.</summary>
     public string? SimulatorModel { get; set; }
 
@@ -174,7 +178,7 @@ public sealed class ReplayOptions
             return "Evaluation:Replay thread counts, MaxPoints, MaxAttempts and CalibrationPairs must be positive (S2MaxThreads >= S1MaxThreads).";
         }
 
-        if (!ReplayWorkingMemoryImplementations.All.Contains(this.WorkingMemoryImplementation, StringComparer.Ordinal))
+        if (!ReplayWorkingMemoryImplementations.All.Contains(this.EffectiveWorkingMemoryImplementation, StringComparer.Ordinal))
         {
             return "Evaluation:Replay:WorkingMemoryImplementation must be real or prototype.";
         }

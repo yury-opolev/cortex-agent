@@ -47,7 +47,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
 
     private ReplayEvaluationApi Api() => this.ApiWith(this.jobs);
 
-    private ReplayEvaluationApi ApiWith(EvaluationJobService service)
+    private ReplayEvaluationApi ApiWith(EvaluationJobService service, Func<ReplayOptions>? options = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -59,7 +59,7 @@ public sealed class ReplayEvaluationApiTests : IDisposable
             service,
             corpus,
             new ReplaySessionFinder(corpus, (_, _, _, _) => Task.FromResult<IReadOnlyList<ReplayTopicHit>>([]), TimeSpan.FromMinutes(60)),
-            () => new ReplayOptions { Models = ["claude-opus-5.5"] },
+            options ?? (() => new ReplayOptions { Models = ["claude-opus-5.5"] }),
             models,
             TimeZoneInfo.Utc,
             new FakeTimeProvider(T0.AddDays(1)),
@@ -98,6 +98,43 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         var json = JsonSerializer.Serialize(run);
         Assert.DoesNotContain("hello", json, StringComparison.Ordinal);
         Assert.DoesNotContain("zq", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Construction_NeverReadsTheOptions_AndInvalidOnesNeverBreakTheReadOnlyCalls()
+    {
+        var reads = 0;
+        var invalid = new ReplayOptions { Models = ["claude-opus-5.5", "claude-opus-5.5"], PrivateChannels = ["discord-guild"], WorkingMemoryImplementation = "bogus", S2MaxThreads = 1 };
+        var api = this.ApiWith(this.jobs, () =>
+        {
+            reads++;
+            return invalid;
+        });
+
+        Assert.Equal(0, reads);
+        var status = api.Status();
+        Assert.NotNull(status.Message);
+        Assert.Contains("Evaluation:Replay", status.Message, StringComparison.Ordinal);
+        Assert.False(api.Pair(new ReplayPairRequestDto { Index = 0 }).Exists);
+    }
+
+    [Fact]
+    public async Task InvalidOptions_EveryReplayActionRefusesWithTheValidationError_FindDoesNotThrow()
+    {
+        var api = this.ApiWith(this.jobs, () => new ReplayOptions { WorkingMemoryImplementation = "bogus" });
+
+        var found = await api.FindAsync(new ReplayFindRequestDto { Queries = [new ReplaySessionQueryDto("ai-topics", Dm, T0.AddHours(-1), T0.AddHours(1), null)] }, CancellationToken.None);
+        Assert.Contains("WorkingMemoryImplementation", found.Message, StringComparison.Ordinal);
+        Assert.Empty(found.Candidates);
+
+        foreach (var action in new[] { ReplayActions.Confirm, ReplayActions.Start, ReplayActions.Resume, ReplayActions.Simulate, ReplayActions.SubmitCalibration })
+        {
+            var result = await api.ControlAsync(new ReplayCommandDto { Action = action }, CancellationToken.None);
+            Assert.False(result.Ok);
+            Assert.Contains("WorkingMemoryImplementation", result.Error, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(0, this.jobRuns);
     }
 
     [Fact]

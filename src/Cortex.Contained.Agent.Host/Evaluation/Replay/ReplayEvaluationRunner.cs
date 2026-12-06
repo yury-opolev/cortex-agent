@@ -195,7 +195,7 @@ internal sealed partial class ReplayEvaluationRunner
 
         // Versions cached by one implementation must never feed a resume with the other.
         if (state.WorkingMemoryImplementation is { } confirmedWith
-            && !string.Equals(confirmedWith, ctx.Options.WorkingMemoryImplementation, StringComparison.Ordinal))
+            && !string.Equals(confirmedWith, ctx.Options.EffectiveWorkingMemoryImplementation, StringComparison.Ordinal))
         {
             await run.Output.WriteLineAsync(
                 "error: this run was confirmed with the " + confirmedWith + " working memory; set Evaluation:Replay:WorkingMemoryImplementation back or confirm the sessions again.").ConfigureAwait(false);

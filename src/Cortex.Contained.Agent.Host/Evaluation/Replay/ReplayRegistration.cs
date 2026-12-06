@@ -18,14 +18,21 @@ namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
 /// <summary>DI wiring of the replay evaluation (called from <see cref="EvaluationRegistration.AddEvaluation"/>).</summary>
 internal static class ReplayRegistration
 {
+    /// <summary>
+    /// Binds <c>Evaluation:Replay</c> WITHOUT validating it: nothing may read the options while a hub is activated, and an
+    /// invalid setting must never break the Bridge-to-agent calls that have nothing to do with the replay. Every place
+    /// where the replay acts calls <see cref="ReplayOptions.Validate"/> and refuses with its message.
+    /// </summary>
+    internal static void AddReplayOptions(IServiceCollection services, IConfiguration configuration) =>
+        services.AddOptions<ReplayOptions>().Bind(configuration.GetSection(ReplayOptions.SectionName));
+
     public static void AddReplay(IServiceCollection services, StorageEncryptionContext encryption, IConfiguration configuration)
     {
         // The list options (Models, PrivateChannels) start empty and fall back to their defaults through
         // ReplayOptions.Effective*: binding appends to a pre-filled list, so a configured list could never replace the
         // defaults (or narrow the private channels). A bad configuration is rejected when the options are first read.
-        services.AddOptions<ReplayOptions>()
-            .Bind(configuration.GetSection(ReplayOptions.SectionName))
-            .Validate(o => o.Validate() is null, "Evaluation:Replay is invalid (see ReplayOptions.Validate).");
+        AddReplayOptions(services, configuration);
+
         services.AddSingleton(sp => new ReplayRunStore(
             Path.Combine(encryption.Layout.EvaluationDirectory, "replay"),
             EvaluationJobService.ProtectionFor(encryption, sp.GetRequiredService<StorageKeyRing>())));
@@ -39,7 +46,7 @@ internal static class ReplayRegistration
                 sp.GetRequiredService<ReplayRunStore>(),
                 sp.GetRequiredService<EvaluationJobService>(),
                 corpus,
-                new ReplaySessionFinder(corpus, TopicSearch(sp), TimeSpan.FromMinutes(options.CurrentValue.SessionGapMinutes)),
+                new ReplaySessionFinder(corpus, TopicSearch(sp), () => TimeSpan.FromMinutes(Math.Max(1, options.CurrentValue.SessionGapMinutes))),
                 () => options.CurrentValue,
                 sp.GetRequiredService<IModelProvider>(),
                 sp.GetRequiredService<OwnerClock>().Zone,
@@ -107,7 +114,7 @@ internal static class ReplayRegistration
     /// <summary>The working-memory seam: the shipped reflector by default, the prototype for an A/B (<see cref="ReplayOptions.WorkingMemoryImplementation"/>).</summary>
     internal static Func<ILlmClient, IReplayWorkingMemory> WorkingMemory(ReplayOptions options, IModelProvider models, TimeZoneInfo zone, ILogger<WorkingMemoryReflector> logger)
     {
-        if (string.Equals(options.WorkingMemoryImplementation, ReplayWorkingMemoryImplementations.Prototype, StringComparison.Ordinal))
+        if (string.Equals(options.EffectiveWorkingMemoryImplementation, ReplayWorkingMemoryImplementations.Prototype, StringComparison.Ordinal))
         {
             return llm => new PrototypeReplayWorkingMemory(llm, options.WorkingMemoryModel ?? models.MemoryModel, zone);
         }

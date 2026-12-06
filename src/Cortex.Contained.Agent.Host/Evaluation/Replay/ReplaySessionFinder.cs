@@ -16,18 +16,25 @@ public sealed class ReplaySessionFinder
 
     private readonly ReplayCorpusReader corpus;
     private readonly ReplayTopicSearch search;
-    private readonly TimeSpan gap;
+    private readonly Func<TimeSpan> gapSource;
 
     public ReplaySessionFinder(ReplayCorpusReader corpus, ReplayTopicSearch search, TimeSpan gap)
+        : this(corpus, search, () => gap)
+    {
+    }
+
+    /// <param name="gapSource">Read when a search runs, never at construction (the options may be invalid).</param>
+    public ReplaySessionFinder(ReplayCorpusReader corpus, ReplayTopicSearch search, Func<TimeSpan> gapSource)
     {
         this.corpus = corpus;
         this.search = search;
-        this.gap = gap;
+        this.gapSource = gapSource;
     }
 
     public async Task<IReadOnlyList<ReplaySession>> FindAsync(IReadOnlyList<ReplaySessionQuery> queries, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(queries);
+        var gap = this.gapSource();
         var found = new Dictionary<string, ReplaySession>(StringComparer.Ordinal);
         foreach (var query in queries)
         {
@@ -36,7 +43,7 @@ public sealed class ReplaySessionFinder
                 if (query.ConversationId is not null)
                 {
                     var messages = await this.corpus.ReadAsync(query.ConversationId, query.From, query.To, cancellationToken).ConfigureAwait(false);
-                    Add(found, Sessions(query.Type, messages, this.gap));
+                    Add(found, Sessions(query.Type, messages, gap));
                 }
 
                 continue;
@@ -50,7 +57,7 @@ public sealed class ReplaySessionFinder
                 }
 
                 var around = await this.corpus.ReadAsync(hit.ConversationId, hit.From - HitContext, hit.To + HitContext, cancellationToken).ConfigureAwait(false);
-                Add(found, Sessions(query.Type, around, this.gap).Where(s => s.From <= hit.To && s.To >= hit.From));
+                Add(found, Sessions(query.Type, around, gap).Where(s => s.From <= hit.To && s.To >= hit.From));
             }
         }
 
