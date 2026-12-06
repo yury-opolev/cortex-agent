@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent.Context;
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.Tools;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Llm;
 using Cortex.Contained.Contracts.SystemPrompt;
@@ -14,8 +15,9 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// static notes), <c>[1]</c> the conversation digest when one exists (<see cref="DigestRenderer"/>; read by
 /// primary key on every build, with no cache, so a purge or reset is seen at once), then the conversation
 /// history (prepared and stamped copies), then — when a
-/// <see cref="StateSnapshotBuilder"/> is wired and enabled — the per-call state tail
-/// (<see cref="StateTailRenderer"/>), the only part that changes on every call.
+/// <see cref="StateSnapshotBuilder"/> or <see cref="WorkingMemoryTail"/> is wired and enabled — the per-call tail
+/// (<c>&lt;working_memory&gt;</c> then <c>&lt;state_snapshot&gt;</c>, <see cref="StateTailRenderer.Compose"/>), the only part that
+/// changes on every call, after or before the owner's latest message (<see cref="TailPlacer"/>).
 /// <para>
 /// Personality is read through a delegate supplied by <see cref="AgentRuntime"/> (which still owns
 /// personality file read/write to back the public personality API), avoiding a back-reference.
@@ -37,6 +39,7 @@ internal sealed partial class PromptAssembler
     private readonly Func<bool>? notifyNote;
     private readonly Func<bool>? groundingNote;
     private readonly Func<bool>? memoryNote;
+    private readonly WorkingMemoryTail? workingMemory;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -62,8 +65,10 @@ internal sealed partial class PromptAssembler
         IConversationDigestStore? digests = null,
         Func<bool>? notifyNote = null,
         Func<bool>? groundingNote = null,
-        Func<bool>? memoryNote = null)
+        Func<bool>? memoryNote = null,
+        WorkingMemoryTail? workingMemory = null)
     {
+        this.workingMemory = workingMemory;
         this.memoryNote = memoryNote;
         this.digests = digests;
         this.notifyNote = notifyNote;
@@ -154,6 +159,13 @@ internal sealed partial class PromptAssembler
             systemPrompt += StateTailRenderer.SystemPromptNote;
         }
 
+        // Static, so the cached prefix changes only when the owner switches Part A on or off.
+        var workingMemory = this.workingMemory is { IsEnabled: true } active ? active : null;
+        if (workingMemory is not null)
+        {
+            systemPrompt += WorkingMemoryRenderer.SystemPromptNote;
+        }
+
         if (!string.IsNullOrWhiteSpace(session.SystemPromptSuffix))
         {
             systemPrompt = systemPrompt + "\n\n" + session.SystemPromptSuffix;
@@ -177,15 +189,19 @@ internal sealed partial class PromptAssembler
         }
 
         // Rendered before trimming so its tokens are reserved: trimming never pushes the tail out.
-        LlmMessage? stateTail = null;
+        var tailClock = this.ownerClock ?? UtcClock;
+        StateSnapshot? snapshot = null;
         if (snapshots is not null)
         {
-            var clock = this.ownerClock ?? UtcClock;
-            var snapshot = await snapshots.BuildAsync(
-                new StateContext(session.ConversationId, channelId, isVoice, clock.UtcNow, clock),
+            snapshot = await snapshots.BuildAsync(
+                new StateContext(session.ConversationId, channelId, isVoice, tailClock.UtcNow, tailClock),
                 ct).ConfigureAwait(false);
-            stateTail = StateTailRenderer.Render(snapshot, clock);
         }
+
+        var workingMemoryBlock = workingMemory is null
+            ? null
+            : await workingMemory.RenderAsync(session.ConversationId, channelId, tailClock.UtcNow, tailClock.Zone, ct).ConfigureAwait(false);
+        var stateTail = StateTailRenderer.Compose(snapshot, workingMemoryBlock, tailClock, tailClock.UtcNow);
 
         LlmMessage? digestMessage = null;
         if (this.digests is not null
@@ -225,7 +241,7 @@ internal sealed partial class PromptAssembler
 
         if (stateTail is not null)
         {
-            prepared.Add(stateTail);
+            TailPlacer.Place(prepared, stateTail, this.workingMemory?.Placement ?? TailPlacement.After);
         }
 
         // Diagnostic: log all message roles to trace "must end with user message" errors

@@ -3,6 +3,7 @@ using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Outbound;
 using Cortex.Contained.Agent.Host.Outbound.Governance;
 using Cortex.Contained.Agent.Host.Tests.Outbound;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -18,7 +19,7 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
     public NotifyReleaserTests()
     {
         this.events = new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance);
-        this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events, mutes: this.h.Store);
+        this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events, mutes: this.h.Store, isPrivateOrigin: origin => origin is "discord-dm" or "webchat-default");
         this.h.Store.OutboxObserver = new NotifyDigestRequeuer(this.h.Store, this.h.Time, NullLogger<NotifyDigestRequeuer>.Instance);
     }
 
@@ -30,10 +31,10 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
 
     private void At(DateTimeOffset instant) => this.h.Time.SetUtcNow(instant);
 
-    private async Task<OutboxResult> QueueAsync(string key, string text, string channel = "discord-dm")
+    private async Task<OutboxResult> QueueAsync(string key, string text, string channel = "discord-dm", string? origin = null, bool inRun = true)
     {
         var governed = new GovernedOutbox(this.h.Outbox, this.h.Store, this.h.Store, () => this.settings, () => true, this.h.Time, NotifyTestKit.Paris, _ => false, NullLogger<GovernedOutbox>.Instance, this.events);
-        using var run = RunScope.Begin(new RunProvenance("run_" + key, AuthorKinds.ScheduledTask, "t1", channel, "scheduled task t1 (\"weather\")"));
+        using var run = inRun ? RunScope.Begin(new RunProvenance("run_" + key, AuthorKinds.ScheduledTask, "t1", origin ?? channel, "scheduled task t1 (\"weather\")")) : null;
         var result = await governed.SendAsync(OutboxHarness.Proactive(key, text, channel), CancellationToken.None);
         Assert.Equal("queued", result.Governance);
         return result;
@@ -59,6 +60,49 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
         var item = await this.h.Store.GetNotificationAsync(rain.QueueId!, CancellationToken.None);
         Assert.Equal(NotifyQueueStates.Digested, item!.State);
         Assert.Equal(result.DigestOutboxId, item.DigestOutboxId);
+    }
+
+    private async Task<WorkingMemoryInputRows> ReflectorInputAsync() =>
+        await this.h.Store.ReadWorkingMemoryInputAsync(
+            new WorkingMemoryInputQuery(0, 0, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), ["webchat-default", "discord-dm", "discord-voice", "voice-default"], 400),
+            CancellationToken.None);
+
+    [Fact]
+    public async Task Release_GuildOriginItem_GetsItsOwnDigestThatTheReflectorNeverReads()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        var privateItem = await this.QueueAsync("k1", "Rain from 07:00");
+        var guildItem = await this.QueueAsync("k2", "text derived from server chatter", channel: "discord-dm", origin: "discord-guild");
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        var result = await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(2, result.Digested);
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+        var input = await this.ReflectorInputAsync();
+        var texts = input.Messages.Select(m => m.Content).ToList();
+        Assert.DoesNotContain(texts, t => t.Contains("server chatter", StringComparison.Ordinal));
+        Assert.Contains(texts, t => t.Contains("Rain from 07:00", StringComparison.Ordinal));
+        Assert.DoesNotContain(input.Messages, m => m.Id == guildItem.MessageRowId);
+        Assert.Contains(input.Messages, m => m.Id == privateItem.MessageRowId);
+        Assert.Empty(input.UnverifiedMessageIds);
+    }
+
+    [Fact]
+    public async Task Release_UnknownOriginItem_IsDigestedSeparatelyAndReadAsUnverifiedNotAsEmmasWords()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "Rain from 07:00");
+        await this.QueueAsync("k2", "queued outside any run", inRun: false);
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        Assert.Equal(2, this.h.Transport.Sent.Count);
+        var input = await this.ReflectorInputAsync();
+        var unverified = input.Messages.Where(m => input.UnverifiedMessageIds.Contains(m.Id)).Select(m => m.Content).ToList();
+        Assert.Contains(unverified, t => t.Contains("queued outside any run", StringComparison.Ordinal));
+        Assert.DoesNotContain(unverified, t => t.Contains("Rain from 07:00", StringComparison.Ordinal));
     }
 
     [Fact]

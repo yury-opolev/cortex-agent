@@ -8,17 +8,19 @@ Every main-agent LLM call (`PromptAssembler.BuildPromptAsync`, once per tool rou
 [0] system  : static system prompt (personality, self-notes, skills, channel, voice, coding relay, static notes)   byte-stable
 [1] user    : conversation digest (MessageType.CompactionSummary)                                                    Part B: changes only on compaction
 [2..n] ...  : verbatim recent window (session history, OwnerClock-stamped copies)                                    append-only prefix
-[n+1] user  : per-turn state tail (MessageType.StateTail), never stored in history                                   changes every call
+[n+1] user  : per-turn tail (MessageType.StateTail): <working_memory> then <state_snapshot>, never stored                 changes every call
+              (TailPlacement=before: placed just before the owner's latest message instead of last)
 ```
 
 Slot `[1]` is the rolling digest (see below); it exists once the first compaction has evicted turns.
 
 ## State tail
 
-- A **user-role** message, always the **last** item of the request. It is added after `ContextManager.PrepareMessagesAsync` and the `OwnerClock` stamping. It is never in session history, the session snapshot, `messages.db`, the extraction buffer or the event log.
+- A **user-role** message, the **last** item of the request (or, with `Agent:WorkingMemory:TailPlacement=before`, immediately before the owner's latest message — see `TailPlacer`). It is added after `ContextManager.PrepareMessagesAsync` and the `OwnerClock` stamping. It is never in session history, the session snapshot, `messages.db`, the extraction buffer or the event log.
 - It is not a trailing system message: `AnthropicApiClient.BuildAnthropicMessages` folds every system message into the single (cached) system string and `OpenAiResponsesRequestMapper` folds them into `instructions`, which would put volatile bytes back into the cached prefix. A user-role tail works on every client (it merges into the trailing user turn on Anthropic, after the `tool_result` blocks).
 - **Token reserve:** the tail is rendered first and its tokens are added to the response reserve passed to `PrepareMessagesAsync`, so trimming never pushes it out.
-- **Anthropic history breakpoint:** when the last `LlmMessage` is a `StateTail`, `cache_control: ephemeral` goes on the last content block that precedes it. That is the third breakpoint, after the system block and the last tool. OpenAI, Copilot-OpenAI and Ollama cache by prefix automatically.
+- **Anthropic history breakpoint:** `cache_control: ephemeral` goes on the last content block that precedes the `StateTail` message, wherever it is (after or before the owner's latest message). That is the third breakpoint, after the system block and the last tool. With `LongCacheTtl` the three breakpoints carry `ttl: "1h"` (not on the GitHub Copilot Messages surface). OpenAI, Copilot-OpenAI and Ollama cache by prefix automatically.
+- **Working memory:** when Part A is on and the channel is private, the tail starts with a `<working_memory …>` block (`WorkingMemoryTail`, never trimmed, outside `StateSnapshot:MaxChars`); see `docs/working-memory.md`.
 - **Framing:**
   ```
   <state_snapshot source="system" as_of="Sunday 29 November 2026, 14:40 (Europe/Paris, UTC+01:00)">

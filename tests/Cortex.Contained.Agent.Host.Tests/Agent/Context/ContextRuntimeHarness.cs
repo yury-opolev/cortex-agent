@@ -27,7 +27,9 @@ internal static class ContextRuntimeHarness
         IReadOnlyList<IAgentTool>? tools = null,
         OwnerClock? clock = null,
         StateSnapshotBuilder? stateSnapshots = null,
-        IConversationDigestStore? digests = null)
+        IConversationDigestStore? digests = null,
+        Cortex.Contained.Agent.Host.WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
+        Cortex.Contained.Agent.Host.WorkingMemory.WorkingMemoryTail? workingMemoryTail = null)
     {
         var activeChannelStore = new ActiveChannelStore();
         var toolRegistry = new ToolRegistry(tools ?? [], activeChannelStore, NullLogger<ToolRegistry>.Instance);
@@ -48,7 +50,9 @@ internal static class ContextRuntimeHarness
             messageStore: Substitute.For<IMessageStore>(),
             ownerClock: clock,
             stateSnapshots: stateSnapshots,
-            digests: digests);
+            digests: digests,
+            workingMemory: workingMemory,
+            workingMemoryTail: workingMemoryTail);
     }
 
     public static AgentMessage UserMessage(string conversationId, string text, DateTimeOffset? at = null) => new()

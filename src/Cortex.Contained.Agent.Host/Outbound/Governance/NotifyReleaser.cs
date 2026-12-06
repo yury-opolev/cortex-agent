@@ -37,6 +37,7 @@ public sealed partial class NotifyReleaser : IDisposable
     private readonly NotifyEventRecorder? events;
     private readonly NotifyMetrics? metrics;
     private readonly IMuteRuleStore? mutes;
+    private readonly Func<string?, bool>? isPrivateOrigin;
     private readonly SemaphoreSlim gate = new(1, 1);
     private DateTimeOffset lastPrune = DateTimeOffset.MinValue;
 
@@ -51,8 +52,10 @@ public sealed partial class NotifyReleaser : IDisposable
         ILogger<NotifyReleaser> logger,
         NotifyEventRecorder? events = null,
         NotifyMetrics? metrics = null,
-        IMuteRuleStore? mutes = null)
+        IMuteRuleStore? mutes = null,
+        Func<string?, bool>? isPrivateOrigin = null)
     {
+        this.isPrivateOrigin = isPrivateOrigin;
         this.queue = queue;
         this.outboxStore = outboxStore;
         this.outbox = outbox;
@@ -170,9 +173,35 @@ public sealed partial class NotifyReleaser : IDisposable
             return new NotifyReleaseResult(0, expired, null);
         }
 
-        var digest = NotifyDigestComposer.Compose(items, new NotifyDigestLimits(current.DigestItemChars, current.DigestMaxChars), this.zone);
         var channel = await this.PickChannelAsync(current, included, cancellationToken).ConfigureAwait(false);
-        using var run = RunScope.Begin(new RunProvenance(EventIds.NewRunId(), AuthorKinds.System, null, channel, DigestRunLabel));
+        var digested = 0;
+        string? firstDigestId = null;
+        foreach (var group in await this.GroupByOriginAsync(items, included, channel, cancellationToken).ConfigureAwait(false))
+        {
+            var digestId = await this.SendDigestAsync(current, group, channel, cancellationToken).ConfigureAwait(false);
+            if (digestId is not null)
+            {
+                digested += group.Rows.Count;
+                firstDigestId ??= digestId;
+            }
+        }
+
+        if (digested > 0)
+        {
+            this.LogDigested(firstDigestId!, digested, expired);
+            this.metrics?.Digest(digested);
+        }
+
+        this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted - digested));
+        return new NotifyReleaseResult(digested, expired, firstDigestId);
+    }
+
+    /// <summary>One digest of a group; the digest id when it reached the owner, else null (the items stay queued).</summary>
+    private async Task<string?> SendDigestAsync(NotifySettings current, NotifyDigestGroup group, string channel, CancellationToken cancellationToken)
+    {
+        var (items, included, runChannel) = group;
+        var digest = NotifyDigestComposer.Compose(items, new NotifyDigestLimits(current.DigestItemChars, current.DigestMaxChars), this.zone);
+        using var run = RunScope.Begin(new RunProvenance(EventIds.NewRunId(), AuthorKinds.System, null, runChannel, DigestRunLabel));
         var sent = await this.outbox.SendAsync(
             new OutboundRequest
             {
@@ -191,21 +220,68 @@ public sealed partial class NotifyReleaser : IDisposable
         {
             // Pending (retry), sending, failed or suppressed: nothing reached the owner, so the items stay queued for the next tick.
             this.LogDigestNotSent(digestId, sent.State.ToWire(), included.Count);
-            this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted));
-            return new NotifyReleaseResult(0, expired, null);
+            return null;
         }
 
-        await this.queue.MarkNotificationsDigestedAsync(included.ConvertAll(row => row.Id), digestId, now, CancellationToken.None).ConfigureAwait(false);
+        await this.queue.MarkNotificationsDigestedAsync(included.ConvertAll(row => row.Id), digestId, this.time.GetUtcNow(), CancellationToken.None).ConfigureAwait(false);
         if (this.events is not null)
         {
             await this.events.DigestedAsync(digestId, channel, included, CancellationToken.None).ConfigureAwait(false);
         }
 
-        this.LogDigested(digestId, included.Count, expired);
-        this.metrics?.Digest(included.Count);
-        this.metrics?.QueueDepth(Math.Max(0, queuedRows.Count - expired - muted - included.Count));
-        return new NotifyReleaseResult(included.Count, expired, digestId);
+        return digestId;
     }
+
+    /// <summary>
+    /// Splits the due items by where the run that queued them came from, so a digest is never attributed to a channel it did not
+    /// come from: items from a private channel go together (the run channel is the delivery channel, as before); items from
+    /// anywhere else get their own digest whose run channel is that origin (several origins, or none recorded: null), which
+    /// working memory excludes or reads as unverified. Without a private check everything is one digest.
+    /// </summary>
+    private async Task<List<NotifyDigestGroup>> GroupByOriginAsync(List<QueuedNotification> items, List<NotifyQueueRow> included, string channel, CancellationToken cancellationToken)
+    {
+        if (this.isPrivateOrigin is not { } isPrivate)
+        {
+            return [new NotifyDigestGroup(items, included, channel)];
+        }
+
+        var origins = await this.queue.GetNotificationOriginsAsync(included.ConvertAll(row => row.MessageRowId), cancellationToken).ConfigureAwait(false);
+        var privateItems = new List<QueuedNotification>();
+        var privateRows = new List<NotifyQueueRow>();
+        var otherItems = new List<QueuedNotification>();
+        var otherRows = new List<NotifyQueueRow>();
+        var otherOrigins = new HashSet<string?>(StringComparer.Ordinal);
+        for (var i = 0; i < included.Count; i++)
+        {
+            var origin = origins.GetValueOrDefault(included[i].MessageRowId);
+            if (origin is not null && isPrivate(origin))
+            {
+                privateItems.Add(items[i]);
+                privateRows.Add(included[i]);
+            }
+            else
+            {
+                otherItems.Add(items[i]);
+                otherRows.Add(included[i]);
+                otherOrigins.Add(origin);
+            }
+        }
+
+        var groups = new List<NotifyDigestGroup>(2);
+        if (privateRows.Count > 0)
+        {
+            groups.Add(new NotifyDigestGroup(privateItems, privateRows, channel));
+        }
+
+        if (otherRows.Count > 0)
+        {
+            groups.Add(new NotifyDigestGroup(otherItems, otherRows, otherOrigins.Count == 1 ? otherOrigins.First() : null));
+        }
+
+        return groups;
+    }
+
+    private sealed record NotifyDigestGroup(List<QueuedNotification> Items, List<NotifyQueueRow> Rows, string? RunChannel);
 
     private async Task<string> FreeDigestKeyAsync(List<NotifyQueueRow> rows, CancellationToken cancellationToken)
     {
