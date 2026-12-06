@@ -56,6 +56,15 @@ Off = no render, no update, no calls; stored versions are kept. "Clear" on the R
 reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
 cleared content).
 
+## Accepted risks and known issues
+
+- **Thread lifetime (owner decision, accepted LOW).** An update may refresh a thread's `touchedAt` by citing any owner message
+  in the batch, even an unrelated one, so a planted thread can be kept alive while the owner is active. There is no hard lifetime
+  and no relevance check for now. Mitigations: only owner messages create or extend a thread, fenced inputs, the
+  data-not-instructions prompt, and the owner-visible card with Clear. Future idea: thread weights that decay with age.
+- **Known LOW, for later:** a guild-started subagent re-pointed to a private conversation (`RepointParent`) completes there
+  as an ordinary reply and can trigger an update; it should keep its original origin channel.
+
 ## Measuring
 
 Logs are content-free: `[working-memory] updated: version=… threads=… coalesced=… exchanges=… applied=… dropped=…

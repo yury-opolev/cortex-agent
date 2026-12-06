@@ -213,6 +213,16 @@ setting; removing the code is a later, separate change.
 | Latency | update off the reply path; Part B compaction after the reply |
 | Losing detail with a smaller window (Part B) | digest + evidence stubs + history search; Part B separately switchable |
 
+**Accepted risks and known issues (owner decisions, 2026-12-06)**
+
+- **Thread lifetime (accepted LOW).** An update may refresh a thread's `touchedAt` by citing *any* owner message in the batch,
+  even an unrelated one, so a planted thread can be kept alive while the owner is active. There is no hard lifetime and no
+  relevance check for now (the owner rejected a hard limit). Mitigations: the owner-ref rule (only owner messages create or
+  extend a thread), fencing of the inputs, the data-not-instructions prompt, and owner visibility with Clear in the Bridge.
+  Future idea (owner): thread weights that decay with age.
+- **Known LOW, not yet fixed:** `TransferSessionTool.RepointParent` — a guild-started subagent moved to a private
+  conversation completes there as an ordinary reply and can trigger an update; it should keep its original origin channel.
+
 ## Testing
 
 - Reflector: coalescing several queued turns into one call; previous threads passed; edit ops applied (update, add,
