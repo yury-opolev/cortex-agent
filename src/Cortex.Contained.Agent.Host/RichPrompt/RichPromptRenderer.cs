@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Context;
 
 namespace Cortex.Contained.Agent.Host.RichPrompt;
@@ -87,13 +88,17 @@ public static class RichPromptRenderer
         foreach (var skill in skills)
         {
             builder.Append("### ").Append(PromptText.Flatten(skill.Name));
-            if (skill.Trusted)
+            switch (skill.Trust)
             {
-                builder.Append('\n').Append(Neutralise(skill.Content.Trim())).Append("\n\n");
-            }
-            else
-            {
-                builder.Append(" (not included: written outside your private chats)\n\n");
+                case SkillTrust.Included:
+                    builder.Append('\n').Append(Neutralise(skill.Content.Trim())).Append("\n\n");
+                    break;
+                case SkillTrust.Rejected:
+                    builder.Append(" (not included: failed the safety check)\n\n");
+                    break;
+                default:
+                    builder.Append(" (not included: safety check pending)\n\n");
+                    break;
             }
         }
 

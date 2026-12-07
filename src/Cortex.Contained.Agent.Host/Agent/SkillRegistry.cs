@@ -98,7 +98,7 @@ public sealed class SkillRegistry
 
     /// <summary>
     /// Reads the full text of every skill with valid frontmatter by its folder (not by the frontmatter name), with whether
-    /// its last write is trusted (<see cref="SkillProvenance"/>); sorted by name like <see cref="GetSkillsSummary"/>.
+    /// its trust (<see cref="SkillProvenance.Assess"/>); sorted by name like <see cref="GetSkillsSummary"/>.
     /// </summary>
     public IReadOnlyList<SkillDocument> ReadSkillDocuments()
     {
@@ -122,7 +122,8 @@ public sealed class SkillRegistry
                 continue;
             }
 
-            documents.Add(new SkillDocument(Path.GetFileName(dir), name, File.ReadAllText(skillFile), SkillProvenance.IsTrusted(dir)));
+            var content = File.ReadAllText(skillFile);
+            documents.Add(new SkillDocument(Path.GetFileName(dir), name, content, SkillProvenance.Assess(dir, content), dir));
         }
 
         documents.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.Ordinal));
@@ -229,5 +230,5 @@ public sealed class SkillRegistry
 /// <summary>A discovered skill's metadata.</summary>
 public sealed record SkillEntry(string Name, string Description, string RelativePath);
 
-/// <summary>A skill's full text read from its folder, with whether its last write came from a private chat or is baseline.</summary>
-public sealed record SkillDocument(string DirectoryName, string Name, string Content, bool Trusted);
+/// <summary>A skill's full text read from its folder, with whether it may enter the rich system prompt (<see cref="SkillProvenance"/>).</summary>
+public sealed record SkillDocument(string DirectoryName, string Name, string Content, SkillTrust Trust, string DirectoryPath);

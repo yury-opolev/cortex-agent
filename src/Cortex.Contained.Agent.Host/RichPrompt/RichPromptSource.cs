@@ -9,8 +9,12 @@ public interface IRichPromptSource
     /// <summary>Every non-quarantined memory's topic and title, in the memory listing's order (most recently updated first).</summary>
     Task<IReadOnlyList<RichPromptMemory>> ListMemoriesAsync(CancellationToken cancellationToken);
 
-    /// <summary>Every readable skill with its full text, by name.</summary>
-    IReadOnlyList<RichPromptSkill> ListSkills();
+    /// <summary>
+    /// Every readable skill, by name: the full text of those that may enter the prompt, only the name (and why) of the rest.
+    /// With <paramref name="vetPending"/>, skills whose safety check is pending (failed earlier, or their text changed since
+    /// it) are checked again now, concurrently; a failed check leaves them pending.
+    /// </summary>
+    Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -25,13 +29,22 @@ public sealed class RichPromptSource : IRichPromptSource
     private readonly IMemoryManagementService management;
     private readonly Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined;
     private readonly SkillRegistry? skills;
+    private readonly ISkillVetter? vetter;
+    private readonly TimeProvider time;
 
-    /// <summary>Creates the source.</summary>
-    public RichPromptSource(IMemoryManagementService management, Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined, SkillRegistry? skills)
+    /// <summary>Creates the source; <paramref name="vetter"/> (optional) re-checks pending skills.</summary>
+    public RichPromptSource(
+        IMemoryManagementService management,
+        Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined,
+        SkillRegistry? skills,
+        ISkillVetter? vetter = null,
+        TimeProvider? time = null)
     {
         this.management = management;
         this.quarantined = quarantined;
         this.skills = skills;
+        this.vetter = vetter;
+        this.time = time ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
@@ -68,9 +81,21 @@ public sealed class RichPromptSource : IRichPromptSource
         return memories;
     }
 
-    /// <summary>Every skill by folder: the full text of those last written in a private chat (or baseline), only the name of the rest; by name.</summary>
-    public IReadOnlyList<RichPromptSkill> ListSkills() =>
-        this.skills is null
-            ? []
-            : [.. this.skills.ReadSkillDocuments().Select(d => new RichPromptSkill(d.Name, d.Trusted ? d.Content : string.Empty, d.Trusted))];
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken)
+    {
+        if (this.skills is null)
+        {
+            return [];
+        }
+
+        var documents = this.skills.ReadSkillDocuments();
+        var trusts = await Task.WhenAll(documents.Select(document => this.TrustAsync(document, vetPending, cancellationToken))).ConfigureAwait(false);
+        return [.. documents.Select((document, i) => new RichPromptSkill(document.Name, trusts[i] == SkillTrust.Included ? document.Content : string.Empty, trusts[i]))];
+    }
+
+    private async Task<SkillTrust> TrustAsync(SkillDocument document, bool vetPending, CancellationToken cancellationToken) =>
+        document.Trust == SkillTrust.Pending && vetPending && this.vetter is not null
+            ? await SkillProvenance.VetAndRecordAsync(document.DirectoryPath, document.Content, this.vetter, this.time, cancellationToken).ConfigureAwait(false)
+            : document.Trust;
 }

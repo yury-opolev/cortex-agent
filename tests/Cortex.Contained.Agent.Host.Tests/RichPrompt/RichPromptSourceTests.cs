@@ -64,11 +64,11 @@ public sealed class RichPromptSourceTests : IDisposable
     }
 
     [Fact]
-    public void ListSkills_ReadsTheFullText()
+    public async Task ListSkillsAsync_ReadsTheFullText()
     {
         var source = new RichPromptSource(Pages(0), _ => Hidden(), new SkillRegistry(this.skillsRoot));
 
-        var skill = Assert.Single(source.ListSkills());
+        var skill = Assert.Single(await source.ListSkillsAsync(vetPending: true, CancellationToken.None));
 
         Assert.Equal(new RichPromptSkill("focus", "---\nname: focus\ndescription: Deep work\n---\nTurn off notifications.\n"), skill);
     }

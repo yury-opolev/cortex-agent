@@ -53,7 +53,7 @@ public sealed partial class RichPromptSnapshot : IDisposable
                 }
 
                 var started = this.time.GetTimestamp();
-                var content = await this.BuildAsync(cancellationToken).ConfigureAwait(false);
+                var content = await this.BuildAsync(vetPending: attempt == 0, cancellationToken).ConfigureAwait(false);
                 if (this.generation.Current != expected)
                 {
                     // Invalidated during the build: the result may still hold a title that was just deleted.
@@ -89,10 +89,10 @@ public sealed partial class RichPromptSnapshot : IDisposable
     private RichPromptContent? Fresh() =>
         Volatile.Read(ref this.cached) is { } entry && entry.Generation == this.generation.Current ? entry.Content : null;
 
-    private async Task<RichPromptContent> BuildAsync(CancellationToken cancellationToken)
+    private async Task<RichPromptContent> BuildAsync(bool vetPending, CancellationToken cancellationToken)
     {
         var memories = await this.source.ListMemoriesAsync(cancellationToken).ConfigureAwait(false);
-        var skills = this.source.ListSkills();
+        var skills = await this.source.ListSkillsAsync(vetPending, cancellationToken).ConfigureAwait(false);
         var asOf = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(this.time.GetUtcNow(), this.zone).DateTime);
         return new RichPromptContent(
             RichPromptRenderer.RenderTitles(memories, asOf),

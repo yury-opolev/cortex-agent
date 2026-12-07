@@ -80,13 +80,21 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
   earlier (not owner instructions, to follow only where they fit the request) and, inside a `<skills_reference>` fence
   (`<`/`>` neutralised), the full `SKILL.md` of every **trusted** skill. It replaces
   `## What you have notes about` while on. Memory off → skills only. Nothing is cut.
-- **Skills are the owner's folder.** `file_write`, `file_edit` and `file_delete` refuse anything under `skills/` on a turn
-  whose channel is not private (guild, unknown or none — scheduled and subagent runs without a private channel included);
-  the check is on the resolved path, so `./skills/…` and `skills/../skills/…` are caught. Every allowed write records its
-  origin in `skills/<name>/.origin` (`private` or `other`); a skill with no record is the owner's baseline. A skill whose
-  record is not `private` is listed by name only (`### name (not included: written outside your private chats)`), without
-  its text. Not covered: `run_command` can still write files (shell commands are not parsed; guild-tools follow-up), and
-  consolidation rule writes keep a skill's existing origin.
+- **Skills from any channel, vetted before they enter the prompt.** `file_write`, `file_edit` and `file_delete` work on
+  `skills/` from every channel. Every write under a skill folder records its origin in `skills/<name>/.origin` (JSON:
+  `origin` `private`|`other`, `contentSha256` of `SKILL.md`, `vetting` `approved`|`rejected`|`pending`, `rules`, `vettedAt`);
+  that file itself can be written, edited or deleted by no turn (the one remaining refusal, so provenance cannot be forged).
+  A skill with no record is the owner's baseline; one last written in a private chat is `private` (a private *edit* of a
+  skill from another origin keeps it `other` and re-checks it). After a write from outside the private chats the tool runs
+  the **safety check** (`SkillVetter`, one call on the consolidation/memory model: the document is fenced as data; unsafe =
+  exfiltration, override, hidden instructions, secrets, scope, impersonation → `{"verdict","rules"}`); unparseable, failed or
+  oversized (> 100,000 characters) → `pending`, never approved. In the prompt: baseline, `private`, or `other` + `approved`
+  **for the current text** (hash match) → full text; `rejected` → `### name (not included: failed the safety check)`;
+  `pending` or text changed since the check → `### name (not included: safety check pending)`. Each snapshot build re-checks
+  pending skills once (failures stay pending), so a skill written while the model was down appears after the next refresh.
+  Not covered: `run_command` can still write files (shell commands are not parsed; guild-tools follow-up). A change made
+  outside the file tools (that, or a consolidation rule write) leaves the record as it was, so a skill that is `other` goes
+  back to pending (its hash no longer matches) while a `private` or baseline one stays included.
 - **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
   step ran (any outcome), a memory was deleted or its shown title changed, the memory index was cleared (memory reset,
   reset-all, import, quarantine delete, dependent-memory erasure), a history purge, a skill file write (`file_write` to

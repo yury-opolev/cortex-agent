@@ -10,8 +10,8 @@ namespace Cortex.Contained.Agent.Host.RichPrompt;
 /// <param name="Title">Its title or stand-in (<see cref="RichPromptText.Title"/>).</param>
 public sealed record RichPromptMemory(string Topic, string Title);
 
-/// <summary>A skill and the full text of its <c>SKILL.md</c> (never logged); an untrusted skill (last written outside the private chats) carries no text.</summary>
-public sealed record RichPromptSkill(string Name, string Content, bool Trusted = true);
+/// <summary>A skill and the full text of its <c>SKILL.md</c> (never logged); a skill that is not <see cref="SkillTrust.Included"/> carries no text.</summary>
+public sealed record RichPromptSkill(string Name, string Content, SkillTrust Trust = SkillTrust.Included);
 
 /// <summary>
 /// The rules of the replay evaluation's "large system prompt" (settings S1/S2, <c>ReplayKnowledgeBuilder</c>), shared by

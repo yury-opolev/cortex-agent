@@ -1,40 +1,67 @@
+using Cortex.Contained.Agent.Host.Agent;
+
 namespace Cortex.Contained.Agent.Host.Tools;
 
 /// <summary>
-/// Keeps the skills folder the owner's: a turn on a channel that is not private (guild, unknown, none — subagent and
-/// scheduled runs without a private channel included) cannot create, overwrite, edit or delete anything under it, because
-/// skills reach the private system prompt in full (rich system prompt). Compared on the RESOLVED path, so <c>./skills</c>,
-/// <c>skills/../skills</c> and a leading slash are caught. Private writes record their origin
-/// (<see cref="Agent.SkillProvenance"/>). Shell commands (<c>run_command</c>) are not parsed and stay out of scope
-/// (guild-tools follow-up); a skill written that way keeps whatever origin record it had.
+/// Hooks of the file tools into the skills folder. Skills may be written from any channel, but they reach the private
+/// system prompt in full (rich system prompt), so every write under a skill folder records its origin
+/// (<see cref="SkillProvenance"/>) and a write from outside the private chats is sent to the safety check
+/// (<see cref="ISkillVetter"/>) right after it; the record is pending until then and stays pending when the check fails.
+/// The record itself (<c>.origin</c>) cannot be written, edited or deleted through the tools. Paths are compared
+/// resolved, so <c>./skills</c>, <c>skills/../skills</c> and a leading slash are caught. Shell commands
+/// (<c>run_command</c>) are not parsed and stay out of scope (guild-tools follow-up).
 /// </summary>
 internal sealed class SkillWriteGuard
 {
     private readonly string skillsRoot;
     private readonly Func<string?, bool> isPrivateChannel;
+    private readonly ISkillVetter? vetter;
+    private readonly TimeProvider time;
 
-    public SkillWriteGuard(string skillsRoot, Func<string?, bool> isPrivateChannel)
+    public SkillWriteGuard(string skillsRoot, Func<string?, bool> isPrivateChannel, ISkillVetter? vetter = null, TimeProvider? time = null)
     {
         this.skillsRoot = Path.GetFullPath(skillsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         this.isPrivateChannel = isPrivateChannel;
+        this.vetter = vetter;
+        this.time = time ?? TimeProvider.System;
     }
 
-    /// <summary>A refusal message when <paramref name="resolvedPath"/> is the skills folder or under it and the turn is not private; else null.</summary>
-    public string? Refuse(string resolvedPath, string? channelId) =>
-        this.IsUnderSkills(resolvedPath) && !this.isPrivateChannel(channelId)
-            ? "Refused: skills can only be changed from your private chats, not from this channel."
+    /// <summary>A refusal message when <paramref name="resolvedPath"/> is, or lies inside, a provenance record under the skills folder; else null.</summary>
+    public string? Refuse(string resolvedPath) =>
+        this.RelativeSegments(resolvedPath).Any(segment => string.Equals(segment, SkillProvenance.FileName, StringComparison.OrdinalIgnoreCase))
+            ? $"Refused: {SkillProvenance.FileName} is maintained by the system."
             : null;
 
-    /// <summary>Records the origin of a write under an existing skill folder (no-op elsewhere).</summary>
-    public void Record(string resolvedPath, string? channelId)
+    /// <summary>
+    /// Records the origin of a write under an existing skill folder (no-op elsewhere). A private write is private, except that
+    /// a private <paramref name="isEdit"/> of a skill from another origin leaves it there (the rest of its text is not the
+    /// owner's); anything else is recorded as pending and vetted now.
+    /// </summary>
+    public async Task RecordAsync(string resolvedPath, string? channelId, bool isEdit, CancellationToken cancellationToken)
     {
-        if (this.SkillDirectory(resolvedPath) is { } directory && Directory.Exists(directory))
+        if (this.SkillDirectory(resolvedPath) is not { } directory || !Directory.Exists(directory))
         {
-            Agent.SkillProvenance.Record(directory, this.isPrivateChannel(channelId));
+            return;
+        }
+
+        var skillFile = Path.Combine(directory, "SKILL.md");
+        var content = File.Exists(skillFile) ? File.ReadAllText(skillFile) : null;
+        var sha = content is null ? null : SkillProvenance.Sha256(content);
+        var existing = SkillProvenance.Read(directory);
+        if (this.isPrivateChannel(channelId) && !(isEdit && existing is not null && !string.Equals(existing.Origin, SkillProvenance.PrivateOrigin, StringComparison.Ordinal)))
+        {
+            SkillProvenance.WritePrivate(directory, sha);
+            return;
+        }
+
+        SkillProvenance.WriteOther(directory, sha, null, this.time.GetUtcNow());
+        if (content is not null)
+        {
+            await SkillProvenance.VetAndRecordAsync(directory, content, this.vetter, this.time, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Removes the sidecar of an otherwise empty skill folder so it can be deleted.</summary>
+    /// <summary>Removes the record of an otherwise empty skill folder so it can be deleted.</summary>
     public void ForgetIfOnlySidecar(string resolvedDirectory)
     {
         if (this.SkillDirectory(resolvedDirectory) is not { } directory
@@ -45,28 +72,23 @@ internal sealed class SkillWriteGuard
         }
 
         var entries = Directory.GetFileSystemEntries(directory);
-        if (entries.Length == 1 && string.Equals(Path.GetFileName(entries[0]), Agent.SkillProvenance.FileName, StringComparison.Ordinal))
+        if (entries.Length == 1 && string.Equals(Path.GetFileName(entries[0]), SkillProvenance.FileName, StringComparison.Ordinal))
         {
             File.Delete(entries[0]);
         }
     }
 
-    private bool IsUnderSkills(string resolvedPath)
+    private string[] RelativeSegments(string resolvedPath)
     {
         var full = Path.GetFullPath(resolvedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return string.Equals(full, this.skillsRoot, StringComparison.OrdinalIgnoreCase)
-            || full.StartsWith(this.skillsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private string? SkillDirectory(string resolvedPath)
-    {
-        if (!this.IsUnderSkills(resolvedPath))
+        if (!full.StartsWith(this.skillsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
-            return null;
+            return [];
         }
 
-        var relative = Path.GetFullPath(resolvedPath)[this.skillsRoot.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var first = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
-        return first.Length == 0 ? null : Path.Combine(this.skillsRoot, first);
+        return full[(this.skillsRoot.Length + 1)..].Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
+
+    private string? SkillDirectory(string resolvedPath) =>
+        this.RelativeSegments(resolvedPath) is [var first, ..] && first.Length > 0 ? Path.Combine(this.skillsRoot, first) : null;
 }

@@ -50,7 +50,7 @@ internal sealed class FileDeleteTool : IAgentTool
 
             var userPath = pathElement.GetString() ?? string.Empty;
             var resolved = SandboxPathResolver.ResolveAndVerify(this.sandboxRoot, userPath);
-            if (this.skillGuard?.Refuse(resolved, context.ChannelId) is { } refusal)
+            if (this.skillGuard?.Refuse(resolved) is { } refusal)
             {
                 return Task.FromResult(AgentToolResult.Fail(refusal));
             }

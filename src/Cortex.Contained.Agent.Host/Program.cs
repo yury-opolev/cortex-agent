@@ -575,9 +575,17 @@ var skillRegistry = new Cortex.Contained.Agent.Host.Agent.SkillRegistry(Path.Com
 builder.Services.AddSingleton(skillRegistry);
 
 // --- Agent Tools ---
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Agent.SkillVetter(
+    sp.GetRequiredService<Cortex.Contained.Contracts.Llm.ILlmClient>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Agent.SkillVetter>>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.SkillVetter>());
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Tools.SkillWriteGuard(
     Path.Combine(sandboxRoot, "skills"),
-    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId)));
+    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(),
+    sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IAgentTool>(new FileReadTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(sp => new FileWriteTool(sandboxRoot, skillRegistry, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
 builder.Services.AddSingleton<IAgentTool>(sp => new FileEditTool(sandboxRoot, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
@@ -1535,7 +1543,9 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.RichPrompt.IRichPrompt
     return new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSource(
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
         ct => quarantine.GetQuarantinedIdsAsync(ct),
-        skillRegistry);
+        skillRegistry,
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(),
+        sp.GetRequiredService<TimeProvider>());
 });
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.IRichPromptSource>(),

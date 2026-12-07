@@ -86,7 +86,7 @@ internal sealed class FileEditTool : IAgentTool
             }
 
             var resolved = SandboxPathResolver.ResolveAndVerify(this.sandboxRoot, userPath);
-            if (this.skillGuard?.Refuse(resolved, context.ChannelId) is { } refusal)
+            if (this.skillGuard?.Refuse(resolved) is { } refusal)
             {
                 return AgentToolResult.Fail(refusal);
             }
@@ -119,7 +119,10 @@ internal sealed class FileEditTool : IAgentTool
             }
 
             await File.WriteAllTextAsync(resolved, updatedContent, cancellationToken).ConfigureAwait(false);
-            this.skillGuard?.Record(resolved, context.ChannelId);
+            if (this.skillGuard is not null)
+            {
+                await this.skillGuard.RecordAsync(resolved, context.ChannelId, isEdit: true, cancellationToken).ConfigureAwait(false);
+            }
 
             return AgentToolResult.Ok($"Replaced {replacementCount} occurrence(s) in {userPath}");
         }

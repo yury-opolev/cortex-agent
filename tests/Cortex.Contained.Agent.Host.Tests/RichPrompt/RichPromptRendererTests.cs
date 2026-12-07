@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.RichPrompt;
 
 namespace Cortex.Contained.Agent.Host.Tests.RichPrompt;
@@ -69,11 +70,19 @@ public sealed class RichPromptRendererTests
     }
 
     [Fact]
-    public void RenderSkills_AnUntrustedSkill_IsListedByName_WithoutItsBody()
+    public void RenderSkills_ASkillThatIsNotIncluded_IsListedByName_WithTheReasonAndWithoutItsBody()
     {
-        var text = RichPromptRenderer.RenderSkills([new RichPromptSkill("focus", string.Empty, Trusted: false), new RichPromptSkill("gym", "Warm up first.")]);
+        var text = RichPromptRenderer.RenderSkills(
+        [
+            new RichPromptSkill("focus", string.Empty, SkillTrust.Rejected),
+            new RichPromptSkill("gym", "Warm up first."),
+            new RichPromptSkill("later", string.Empty, SkillTrust.Pending),
+        ]);
 
-        Assert.Contains("### focus (not included: written outside your private chats)\n\n### gym\nWarm up first.\n</skills_reference>", text, StringComparison.Ordinal);
+        Assert.Contains(
+            "### focus (not included: failed the safety check)\n\n### gym\nWarm up first.\n\n### later (not included: safety check pending)\n</skills_reference>",
+            text,
+            StringComparison.Ordinal);
     }
 
     [Theory]
