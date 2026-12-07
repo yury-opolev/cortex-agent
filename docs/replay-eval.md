@@ -126,7 +126,7 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
    resumably. A transient failure (provider error, timeout, HTTP 429/5xx, transport) of a digest merge, reply,
    working-memory update, judgement or hygiene check is retried `TransientRetries` (3) times, 5 s, 20 s and 60 s apart
    (a replayed digest merge may take `DigestMergeTimeoutSeconds`, 5 minutes); only then does the run stop, resumably.
-   A rejected request (HTTP 400/413/422) or an invalid answer is never retried. **Resume** (password again, optionally a higher budget)
+   A rejected request (HTTP 400/413/422) or an invalid answer is never retried, in any step. **Resume** (password again, optionally a higher budget)
    continues where it stopped — every finished reply, check and judgement is kept. **Cancel** keeps progress too.
 4. **Calibrate** with the Bridge password (a 15-minute grading grant, as for the evaluation κ sample): choose A, B or
    tie for every pair, then **Submit calibration**.

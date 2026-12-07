@@ -32,7 +32,11 @@ public sealed record WorkingMemoryReflection(
     int Applied,
     IReadOnlyDictionary<string, int> Dropped,
     int Expired,
-    string? FailureReason);
+    string? FailureReason)
+{
+    /// <summary>For a <see cref="WorkingMemoryOutcome.Failed"/> provider call: the provider's label (<c>HTTP 400</c>, <c>transport error</c>), never its text; null otherwise.</summary>
+    public string? FailureStatus { get; init; }
+}
 
 /// <summary>
 /// One working-memory update: previous threads + the new exchanges (time order) at owner time <c>now</c> → the new

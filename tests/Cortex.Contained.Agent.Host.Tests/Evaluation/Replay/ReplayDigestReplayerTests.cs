@@ -43,6 +43,25 @@ public sealed class ReplayDigestReplayerTests : IDisposable
         [new() { Role = "user", Content = "old question", Timestamp = Now.AddHours(-2) }, new() { Role = "assistant", Content = "old answer", Timestamp = Now.AddHours(-2).AddSeconds(5) }];
 
     [Fact]
+    public async Task MergeAsync_ProviderRejectsTheRequest_IsNotRetried_AndTheRunStops()
+    {
+        this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 400 prompt is too long: body" };
+        var delays = new List<TimeSpan>();
+        var retry = new ReplayTransientRetry(3, new ReplayOptions().EffectiveRetryBackoff, (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+        var failure = await Assert.ThrowsAsync<ReplayTransientFailureException>(() => this.Replayer(retry: retry).MergeAsync("k7", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None));
+
+        Assert.Equal("HTTP 400", failure.StatusLabel);
+        Assert.DoesNotContain("body", failure.Message, StringComparison.Ordinal);
+        Assert.Single(this.llm.Requests);
+        Assert.Empty(delays);
+    }
+
+    [Fact]
     public async Task MergeAsync_ProviderFailsOnce_IsRetriedAfterFiveSeconds_AndMerged()
     {
         var failures = 1;

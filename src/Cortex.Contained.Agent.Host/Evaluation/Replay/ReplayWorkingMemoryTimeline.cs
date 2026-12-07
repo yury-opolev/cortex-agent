@@ -57,7 +57,7 @@ public sealed class ReplayWorkingMemoryTimeline
                 {
                     var applied = await this.memory.ApplyAsync(previous, input, batch.FinishedAt, profile, ct).ConfigureAwait(false);
                     return applied.LastFailure is "llm_error" or "timeout"
-                        ? throw new ReplayTransientFailureException($"A working-memory update failed ({applied.LastFailure}) after {input.Count} turns: the run stopped; resume to retry it.")
+                        ? throw new ReplayTransientFailureException($"A working-memory update failed ({applied.LastFailure}) after {input.Count} turns: the run stopped; resume to retry it.") { StatusLabel = applied.FailureStatus }
                         : applied;
                 }, cancellationToken).ConfigureAwait(false);
 

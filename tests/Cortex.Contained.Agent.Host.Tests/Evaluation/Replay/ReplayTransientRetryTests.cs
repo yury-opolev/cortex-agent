@@ -75,6 +75,40 @@ public sealed class ReplayTransientRetryTests
         Assert.Empty(this.delays);
     }
 
+    [Theory]
+    [InlineData("HTTP 400")]
+    [InlineData("HTTP 413")]
+    [InlineData("HTTP 422")]
+    public async Task RunAsync_DataCausedProviderRejection_IsNeverRetried(string label)
+    {
+        var attempts = 0;
+
+        await Assert.ThrowsAsync<LabellingTransportException>(() => this.Retry().RunAsync<int>("judgement", _ =>
+        {
+            attempts++;
+            throw new LabellingTransportException("rejected") { StatusLabel = label };
+        }, CancellationToken.None));
+        await Assert.ThrowsAsync<ReplayTransientFailureException>(() => this.Retry().RunAsync<int>("digest merge", _ =>
+        {
+            attempts++;
+            throw new ReplayTransientFailureException("rejected") { StatusLabel = label };
+        }, CancellationToken.None));
+
+        Assert.Equal(2, attempts);
+        Assert.Empty(this.delays);
+    }
+
+    [Fact]
+    public async Task RunAsync_RetryableStatusLabel_IsStillRetried()
+    {
+        var attempts = 0;
+
+        var result = await this.Retry().RunAsync("judgement", _ => ++attempts == 1 ? throw new LabellingTransportException("busy") { StatusLabel = "HTTP 529" } : Task.FromResult(1), CancellationToken.None);
+
+        Assert.Equal((1, 2), (result, attempts));
+        Assert.Single(this.delays);
+    }
+
     [Fact]
     public async Task RunAsync_CancelledRun_IsNeverRetried()
     {

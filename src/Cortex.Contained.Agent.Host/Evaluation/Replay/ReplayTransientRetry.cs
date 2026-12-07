@@ -54,7 +54,8 @@ internal sealed partial class ReplayTransientRetry
             }
             catch (Exception ex) when (ex is ReplayTransientFailureException or LabellingTransportException
                 && retry < this.retries
-                && !cancellationToken.IsCancellationRequested)
+                && !cancellationToken.IsCancellationRequested
+                && !IsDataCaused(ex))
             {
                 var wait = this.backoff[Math.Min(retry, this.backoff.Count - 1)];
                 this.LogRetry(stage, retry + 1, this.retries, (int)wait.TotalSeconds);
@@ -65,4 +66,16 @@ internal sealed partial class ReplayTransientRetry
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Replay {Stage} failed transiently; retry {Retry}/{Retries} in {DelaySeconds} s")]
     private partial void LogRetry(string stage, int retry, int retries, int delaySeconds);
+
+    // A request the provider rejects (HTTP 400/413/422) would fail the same way again.
+    private static bool IsDataCaused(Exception ex)
+    {
+        var label = ex switch
+        {
+            ReplayTransientFailureException transient => transient.StatusLabel,
+            LabellingTransportException transport => transport.StatusLabel,
+            _ => null,
+        };
+        return label is not null && ReplayGenerator.IsDataCaused(label);
+    }
 }

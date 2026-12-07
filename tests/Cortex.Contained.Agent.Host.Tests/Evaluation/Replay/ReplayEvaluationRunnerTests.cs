@@ -433,6 +433,22 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsync_JudgeProviderRejectsTheRequest_IsNotRetried_AndTheRunStopsResumably()
+    {
+        var answer = this.llm.Complete;
+        this.llm.Complete = request => (request.Messages[0].Content ?? string.Empty).Contains("compare two candidate replies", StringComparison.Ordinal)
+            ? new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 400 bad request" }
+            : answer(request);
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        Assert.Equal(ReplayRunStatuses.Stopped, this.store.ReadState()!.Status);
+        Assert.DoesNotContain(TimeSpan.FromSeconds(5), this.delays);
+        Assert.DoesNotContain(TimeSpan.FromSeconds(20), this.delays);
+    }
+
+    [Fact]
     public async Task RunAsync_DataCausedGenerationFailure_IsStoredAsAnErrorAndTheRunContinues()
     {
         this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 400 prompt is too long" }];

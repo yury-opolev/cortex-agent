@@ -201,7 +201,7 @@ internal sealed class ReplaySimulator
                 {
                     var applied = await this.memory.ApplyAsync(before, exchanges, replyAt, profile, ct).ConfigureAwait(false);
                     return applied.LastFailure is "llm_error" or "timeout"
-                        ? throw new ReplayTransientFailureException("A working-memory update failed (" + applied.LastFailure + ") during a simulation: the run stopped; simulate again to retry it.")
+                        ? throw new ReplayTransientFailureException("A working-memory update failed (" + applied.LastFailure + ") during a simulation: the run stopped; simulate again to retry it.") { StatusLabel = applied.FailureStatus }
                         : applied;
                 }, cancellationToken).ConfigureAwait(false);
 

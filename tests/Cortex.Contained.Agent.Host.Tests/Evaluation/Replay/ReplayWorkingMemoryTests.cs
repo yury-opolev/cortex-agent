@@ -133,6 +133,16 @@ public sealed class ReplayWorkingMemoryTests
     }
 
     [Fact]
+    public async Task ApplyAsync_ProviderRejectsTheRequest_KeepsThePreviousWithTheStatusLabel()
+    {
+        var llm = new ScriptedLlm { Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 422 unprocessable: body" } };
+
+        var next = await new PrototypeReplayWorkingMemory(llm, "m", TimeZoneInfo.Utc).ApplyAsync(Previous, Exchanges, Now, Profile, CancellationToken.None);
+
+        Assert.Equal(("llm_error", "HTTP 422"), (next.LastFailure, next.FailureStatus));
+    }
+
+    [Fact]
     public async Task ApplyAsync_NoExchanges_MakesNoCall()
     {
         var llm = new ScriptedLlm();

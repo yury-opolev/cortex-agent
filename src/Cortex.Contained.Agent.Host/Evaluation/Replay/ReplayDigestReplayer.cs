@@ -68,7 +68,7 @@ internal sealed class ReplayDigestReplayer
                 this.meter.EnsureWithinBudget();
                 if (!string.Equals(result.FailureReason, "invalid_output", StringComparison.Ordinal))
                 {
-                    throw new ReplayTransientFailureException("The digest merge failed (" + (result.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.");
+                    throw new ReplayTransientFailureException("The digest merge failed (" + (result.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.") { StatusLabel = result.FailureStatus };
                 }
             }
 

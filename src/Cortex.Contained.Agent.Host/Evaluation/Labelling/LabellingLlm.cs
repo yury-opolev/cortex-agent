@@ -44,6 +44,9 @@ public sealed class LabellingTransportException : Exception
         : base(message, innerException)
     {
     }
+
+    /// <summary>The label of the last failed attempt (<c>HTTP 529</c>, <c>transport error</c>, …); null when unknown. Never text from the provider.</summary>
+    public string? StatusLabel { get; init; }
 }
 
 /// <summary>
@@ -146,7 +149,7 @@ public sealed partial class LabellingLlm
 
         return transportError is null
             ? null
-            : throw new LabellingTransportException($"The LLM provider kept failing for model '{model}' ({transportError}).");
+            : throw new LabellingTransportException($"The LLM provider kept failing for model '{model}' ({transportError}).") { StatusLabel = transportError };
     }
 
     // "HTTP 429" for an HTTP error, otherwise a generic label: provider messages may carry body text.
