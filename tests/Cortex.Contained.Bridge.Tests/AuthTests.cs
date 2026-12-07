@@ -9,18 +9,21 @@ using System.Text.Encodings.Web;
 
 namespace Cortex.Contained.Bridge.Tests;
 
-public class SessionManagerTests
+public sealed class SessionManagerTests : IDisposable
 {
+    private readonly TempDirectory temp = new("cortex-test");
     private readonly SecretManager _secretManager;
     private readonly SessionManager _sessionManager;
 
     public SessionManagerTests()
     {
         var store = new InMemorySecretStore();
-        var tempDir = Path.Combine(Path.GetTempPath(), "cortex-test-" + Guid.NewGuid().ToString("N"));
+        var tempDir = this.temp.Combine("data");
         _secretManager = new SecretManager(store, NullLogger<SecretManager>.Instance, tempDir);
         _sessionManager = new SessionManager(_secretManager, NullLogger<SessionManager>.Instance);
     }
+
+    public void Dispose() => this.temp.Dispose();
 
     // ── IsPasswordSet ──────────────────────────────────────────
 
@@ -230,17 +233,20 @@ public class SessionManagerTests
     }
 }
 
-public class CortexSessionAuthHandlerTests
+public sealed class CortexSessionAuthHandlerTests : IDisposable
 {
+    private readonly TempDirectory temp = new("cortex-test");
     private readonly SessionManager _sessionManager;
 
     public CortexSessionAuthHandlerTests()
     {
         var store = new InMemorySecretStore();
-        var tempDir = Path.Combine(Path.GetTempPath(), "cortex-test-" + Guid.NewGuid().ToString("N"));
+        var tempDir = this.temp.Combine("data");
         var secretManager = new SecretManager(store, NullLogger<SecretManager>.Instance, tempDir);
         _sessionManager = new SessionManager(secretManager, NullLogger<SessionManager>.Instance);
     }
+
+    public void Dispose() => this.temp.Dispose();
 
     private CortexSessionAuthHandler CreateHandler(HttpContext context)
     {

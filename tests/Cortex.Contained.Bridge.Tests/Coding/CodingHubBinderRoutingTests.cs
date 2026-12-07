@@ -40,9 +40,9 @@ public sealed class GetSessionTenantIdTests : IDisposable
             foldersStore);
     }
 
-    private static CodaSession MakeSession(string sessionId, string tenantId)
+    private CodaSession MakeSession(string sessionId, string tenantId)
     {
-        var workDir = Directory.CreateTempSubdirectory().FullName;
+        var workDir = Directory.CreateDirectory(Path.Combine(this.tempRoot, "work", Guid.NewGuid().ToString("N"))).FullName;
         return new CodaSession(
             sessionId,
             channelId: "chan-1",

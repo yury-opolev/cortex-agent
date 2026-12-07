@@ -2,8 +2,12 @@ using Cortex.Contained.Bridge.Storage;
 
 namespace Cortex.Contained.Bridge.Tests.Storage;
 
-public sealed class JsonFileSettingsStoreTests
+public sealed class JsonFileSettingsStoreTests : IDisposable
 {
+    private readonly TempDirectory temp = new("json-settings-store");
+
+    public void Dispose() => this.temp.Dispose();
+
     private sealed class TestDoc
     {
         public string? Name { get; set; }
@@ -22,9 +26,9 @@ public sealed class JsonFileSettingsStoreTests
         public void Write(TestDoc value) => this.Save(value);
     }
 
-    private static TestStore NewStore(out string path)
+    private TestStore NewStore(out string path)
     {
-        path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.json");
+        path = Path.Combine(this.temp.NewSubdirectory(), "settings.json");
         return new TestStore(path);
     }
 
@@ -84,7 +88,7 @@ public sealed class JsonFileSettingsStoreTests
     [Fact]
     public void Save_creates_parent_directory()
     {
-        var root = Directory.CreateTempSubdirectory().FullName;
+        var root = this.temp.NewSubdirectory();
         var path = Path.Combine(root, "nested", "deeper", "settings.json");
         var store = new TestStore(path);
 
