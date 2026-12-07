@@ -1,5 +1,6 @@
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.MemoryIndex;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,6 +16,7 @@ public sealed class QuarantineReviewServiceTests : IAsyncDisposable
     private readonly MessageStore store;
     private readonly IMemoryCreationTimes times = Substitute.For<IMemoryCreationTimes>();
     private readonly IMemoryManagementService memories = Substitute.For<IMemoryManagementService>();
+    private readonly IMemoryIndexClearer index = Substitute.For<IMemoryIndexClearer>();
     private readonly QuarantineReviewService review;
 
     public QuarantineReviewServiceTests()
@@ -30,7 +32,7 @@ public sealed class QuarantineReviewServiceTests : IAsyncDisposable
             .Returns(call => new MemoryItem { MemoryId = call.Arg<string>(), Content = "content of " + call.Arg<string>() });
         this.memories.DeleteManyAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<IReadOnlyCollection<string>>().Count);
-        this.review = new QuarantineReviewService(new MemoryQuarantine(this.store, this.times, TimeProvider.System), this.memories);
+        this.review = new QuarantineReviewService(new MemoryQuarantine(this.store, this.times, TimeProvider.System), this.memories, this.index);
     }
 
     public async ValueTask DisposeAsync()
@@ -104,6 +106,24 @@ public sealed class QuarantineReviewServiceTests : IAsyncDisposable
         Assert.Equal(["outside"], result.Skipped);
         await this.memories.Received(1).DeleteManyAsync(
             Arg.Is<IReadOnlyCollection<string>>(ids => ids.Count == 2 && ids.Contains("m1") && ids.Contains("m2")), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteAsync_DeletedMemories_ClearTheMemoryIndex()
+    {
+        await this.PurgeAsync();
+
+        await this.review.DeleteAsync(["m1"], CancellationToken.None);
+
+        await this.index.Received(1).ClearAsync(MemoryIndexClearReasons.MemoryDelete, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteAsync_NothingDeleted_DoesNotClearTheMemoryIndex()
+    {
+        await this.review.DeleteAsync(["m1"], CancellationToken.None);
+
+        await this.index.DidNotReceive().ClearAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

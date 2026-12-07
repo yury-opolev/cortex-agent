@@ -22,6 +22,7 @@ public static class MemoryIndexPrompt
         Rules:
         - Keep the previous index's topics, names and order wherever they still fit; add a topic only when new notes need
           one; drop topics no note belongs to any more.
+        - Keywords: every keyword must come from a current title; drop keywords no title supports.
         - Topics and short keywords only: no sentences, no numbers, no dates, no values, no secrets. Name security topics
           generically ("accounts", "devices"); never write passwords, keys or tokens.
         - No digits anywhere: drop version numbers from product names (PS5 → PlayStation, Windows 11 → Windows).

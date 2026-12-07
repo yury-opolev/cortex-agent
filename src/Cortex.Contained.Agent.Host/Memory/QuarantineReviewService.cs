@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.MemoryIndex;
 using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Memory;
@@ -21,11 +22,13 @@ public sealed class QuarantineReviewService
 
     private readonly MemoryQuarantine quarantine;
     private readonly IMemoryManagementService memories;
+    private readonly IMemoryIndexClearer? memoryIndex;
 
-    public QuarantineReviewService(MemoryQuarantine quarantine, IMemoryManagementService memories)
+    public QuarantineReviewService(MemoryQuarantine quarantine, IMemoryManagementService memories, IMemoryIndexClearer? memoryIndex = null)
     {
         this.quarantine = quarantine;
         this.memories = memories;
+        this.memoryIndex = memoryIndex;
     }
 
     /// <summary>Quarantined memories, newest first: one page with content and the purge that quarantined each.</summary>
@@ -91,6 +94,11 @@ public sealed class QuarantineReviewService
                 var delete = requested.Where(quarantined.Contains).ToList();
                 var skipped = requested.Where(id => !quarantined.Contains(id)).ToList();
                 var deleted = delete.Count == 0 ? 0 : await this.memories.DeleteManyAsync(delete, ct).ConfigureAwait(false);
+                if (deleted > 0 && this.memoryIndex is not null)
+                {
+                    // The memory index keeps topic keywords of the deleted memories; the next night rebuilds it from scratch.
+                    await this.memoryIndex.ClearAsync(MemoryIndexClearReasons.MemoryDelete, ct).ConfigureAwait(false);
+                }
                 return new QuarantineDecisionResultDto { Affected = deleted, Skipped = skipped };
             },
             cancellationToken).ConfigureAwait(false);

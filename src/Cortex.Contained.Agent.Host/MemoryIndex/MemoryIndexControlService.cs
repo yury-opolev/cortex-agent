@@ -7,7 +7,7 @@ namespace Cortex.Contained.Agent.Host.MemoryIndex;
 /// Agent-side facade behind <c>IMemoryHub.GetMemoryIndex</c> and the wholesale memory paths that clear the index (keeps
 /// <c>AgentHub</c> thin). Clears are best effort: the memories are already gone, and the next night replaces the index.
 /// </summary>
-public sealed partial class MemoryIndexControlService
+public sealed partial class MemoryIndexControlService : IMemoryIndexClearer
 {
     private readonly IMemoryIndexStore store;
     private readonly TimeProvider time;
@@ -44,7 +44,7 @@ public sealed partial class MemoryIndexControlService
             };
     }
 
-    /// <summary>Clears the index for <paramref name="reason"/> (a <see cref="MemoryIndexClearReasons"/> value); returns the built versions deleted, 0 on failure.</summary>
+    /// <inheritdoc />
     public async Task<int> ClearAsync(string reason, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);

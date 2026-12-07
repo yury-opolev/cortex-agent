@@ -106,7 +106,8 @@ the newest is the live one. A content-free `memory_index_updated` event records 
 character count and SHA-256 of the content.
 
 Deleted (all versions) on: memory disabled (step 1), memory reset (`/reset` of memory, Recall reset, reset-all), and
-import of memories — the next night rebuilds it. A history purge needs no handling (titles are not history).
+import of memories — the next night rebuilds it. A history purge that only quarantines needs no handling (titles are not
+history); one that **deletes** dependent memories, and the Recall quarantine bulk delete, clear the index too (see *Amendments*).
 
 ### In Emma's prompt
 
@@ -168,6 +169,10 @@ cleared).
 - **One retry (D17).** A rejected answer gets one retry whose prompt names the failed rule (never the rejected text), so
   `stepCaps.index` defaults to 2. `index_rejected` is counted only when the retry fails too (`index_retried` and
   `index_retry_<rule>` count the retries).
+- **Erasure (D19).** The index keeps topic keywords of deleted memories (all 7 versions), so it is cleared (reason
+  `history_purge` / `memory_delete`, only when at least one memory was really deleted) by a history purge with dependent
+  memory deletion and by the Recall quarantine bulk delete; the builder prompt also says every keyword must come from a
+  current title and to drop keywords no title supports.
 
 ## How we judge it
 

@@ -80,6 +80,13 @@ public sealed class MemoryIndexPromptTests
     }
 
     [Fact]
+    public void SystemPrompt_RequiresEveryKeywordToComeFromACurrentTitle()
+    {
+        Assert.Contains("every keyword must come from a current title", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
+        Assert.Contains("drop keywords no title supports", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SystemPrompt_AsksForTopicLines_AndTreatsTheInputsAsData()
     {
         Assert.Contains("- topic: keyword, keyword, …", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);

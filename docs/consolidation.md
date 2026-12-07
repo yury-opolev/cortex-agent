@@ -84,7 +84,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the
    encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
    memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
-   `index_conflict`) and the next night rebuilds; a history purge needs nothing (titles are not history). Owner view:
+   `index_conflict`) and the next night rebuilds. A history purge that deletes dependent memories (`dependentMemories=delete`)
+   and the Recall quarantine bulk delete clear it too (the index would keep the deleted memories' keywords); a purge that
+   only quarantines needs nothing. Owner view:
    Recall page → "What Emma knows about".
 5. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
    maintenance compaction on their own lane (aborts if a message is pending); a digest with ≥ 5 merges since its last

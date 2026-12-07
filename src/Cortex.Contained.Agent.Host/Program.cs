@@ -908,7 +908,8 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.Memor
 // --- Recall page (Bridge): settings, status, purge preview, quarantine review ---
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.QuarantineReviewService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>()));
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Recall.RecallControlService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Recall.RecallSettingsStore>(),
     sp.GetRequiredService<IOptionsMonitor<HistoryOptions>>(),
@@ -1493,6 +1494,8 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>(sp =>
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>());
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<IWorkingMemoryStore>(),
     sp.GetRequiredService<IWorkingMemoryRuntime>(),

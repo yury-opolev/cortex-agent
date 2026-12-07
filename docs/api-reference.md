@@ -212,7 +212,7 @@ Update memory settings at runtime. Takes effect immediately (no restart).
 | `KeepQuarantinedMemory(memoryId)` | Keep a quarantined memory |
 | `GetMemoryIndex()` | The memory index (`MemoryIndexViewDto`: `available`, `version`, `content`, `memoryCount`, `builtAt`); empty (`version` 0) when none is built or it was cleared |
 
-`ClearAllMemories`, `ClearAll` and `ImportMemories` (also via `ImportAll`) clear the memory index (event `memory_index_cleared`); the next nightly run rebuilds it.
+`ClearAllMemories`, `ClearAll` and `ImportMemories` (also via `ImportAll`) clear the memory index (event `memory_index_cleared`); so do a history purge that deletes dependent memories and the quarantine bulk delete (`DeleteQuarantinedMemories`) when they delete at least one memory. The next nightly run rebuilds it.
 
 #### `PurgeHistory(HistoryPurgeRequestDto)` -> `HistoryPurgeResultDto`
 

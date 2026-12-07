@@ -27,6 +27,12 @@ public static class MemoryIndexClearReasons
 
     /// <summary>Memories were imported.</summary>
     public const string Import = "import";
+
+    /// <summary>A history purge deleted the memories that depended on the purged messages.</summary>
+    public const string HistoryPurge = "history_purge";
+
+    /// <summary>The owner deleted quarantined memories on the Recall page.</summary>
+    public const string MemoryDelete = "memory_delete";
 }
 
 /// <summary>Outcomes of a <c>memory_index</c> run (metric tag <c>outcome</c>; step counter <c>index_&lt;outcome&gt;</c>).</summary>
