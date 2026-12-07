@@ -3379,6 +3379,19 @@ Produced by the bridge script while planning (99 classes in 98 files). Paths are
 
 The non-test `Harness : IAsyncDisposable` in `SubagentExecutionCoordinatorTests.cs` is a helper used with `await using` and is deliberately not bridged (the script only matches classes named `…Tests`; the guard only flags classes with test methods).
 
+## As implemented
+
+Deviations from the plan text found while implementing (behaviour is as planned):
+
+- **Tasks 3 and 4 (bridge script).** The PowerShell rewrite script was not run; the same two edits per class (add `IAsyncLifetime` to the base list, insert the two explicit members before `DisposeAsync`) were applied with the editor. Result is identical: 91 Agent.Host classes (90 files), 5 Bridge, 1 Voice, 2 WebChat; the guard tests are green in all four projects.
+- **Task 3 measurement.** After the bridge alone, one Agent.Host run left 12 directories (3 voiceprint, 4 subagent-shutdown, 4 subagent-store-tests, 1 todo-store-tests); Task 5 brought it to 0.
+- **Task 7 baseline.** `integration nested` was 9 before the change (plan: 4–5); 0 after.
+- **Task 8.** Step 3 (loaded full run) was run once, not twice; Step 4 (cleanup command for the owner) was left to the owner.
+- **Task 9.** Before the fix `BargeIn_…` failed with "the message after the barge-in was never answered" (the session loop had ended on the cancellation; the Error log is the same cause).
+- **Task 13.** The test's hanging stub returns `new LlmCompletionResult { Success = false }` (`Success` is a required member).
+- **Task 14.** `ReplayWorkingMemoryTimeline` is a public class and `ReplayTransientRetry` is internal, so its constructor became `internal` (CS0051 otherwise); only the replay runner and tests construct it.
+- **Task 15.** The `docs/replay-eval.md` sentences quoted in the plan did not match the file verbatim; the real "provider failures also stop it resumably" and `MaxAttempts` lines were replaced with the planned content. In `ReplaySimulator` the lambda's local is named `attempt` (the plan's `reply` collides with a later local).
+
 ## Self-review
 
 - **Coverage.** Item 1 → Task 1. Item 2 → Tasks 2–8 (all four causes; every prefix the owner listed: `outbox-`/`outbox-store-`/`memory-kw-`/`frozen-run-`/`history-harness-`/`eas-test-`/`msgstore-tests-`/`cortex-scheduler-tests-`/`consolidation-`/`eval-corpus-`/`storage-ready-`/`history-rerank-eval-` are fixed by Task 3 (never disposed) and hardened in Task 5; Bridge and Integration in Tasks 6–7; helper test in Task 2; production code untouched). Item 3a → Task 10. Item 3b → Tasks 11–15 (retry for digest merge, generation, reflector, judge, hygiene; options with validation; docs; longer replay digest timeout with the live default unchanged). Item 4 → Task 9 (capturing logger; real errors stay errors). Item 5 → Tasks 16–19 (origin kept, completion run carries it, no trigger, excluded from the input, replay parity, docs note fixed).
