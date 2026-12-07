@@ -1,5 +1,6 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Tests.Agent.Context;
+using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Llm;
 
@@ -82,6 +83,76 @@ public sealed class WorkingMemoryRuntimeTests
         await this.RunTurnAsync(message);
 
         this.workingMemory.DidNotReceiveWithAnyArgs().OnTurnCompleted(default!);
+    }
+
+    [Fact]
+    public async Task RepointedGuildCompletionArrivingMidTurn_IsNotInjectedIntoThePrivateTurn_AndRunsAsItsOwnTurnWithoutATrigger()
+    {
+        const string completionText = "[subagent sa-1 finished] guild-derived result";
+        var entered = new ManualResetEventSlim(false);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = Substitute.For<IAgentTool>();
+        gate.Name.Returns("wait_gate");
+        gate.Description.Returns("Blocks until the test releases it");
+        gate.ParametersSchema.Returns("""{"type":"object","properties":{}}""");
+        gate.ExecuteAsync(Arg.Any<string>(), Arg.Any<ToolExecutionContext>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                entered.Set();
+                await release.Task.ConfigureAwait(false);
+                return new AgentToolResult { Success = true, Content = "released" };
+            });
+        var calls = 0;
+        this.llm.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                lock (this.requests)
+                {
+                    this.requests.Add(call.Arg<LlmCompletionRequest>());
+                }
+
+                return Interlocked.Increment(ref calls) == 1 ? ContextRuntimeHarness.ToolCall("wait_gate") : ContextRuntimeHarness.Reply("ok");
+            });
+        var channel = new AgentMessageChannel();
+        var owner = ContextRuntimeHarness.UserMessage("discord-dm", "start") with { ChannelId = "discord-dm" };
+        var runtime = ContextRuntimeHarness.Create(this.llm, ContextRuntimeHarness.Sessions(), channel, tools: [gate], workingMemory: this.workingMemory);
+        await runtime.StartProcessingAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(channel.TryEnqueue(owner));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the gate tool never started");
+
+            Assert.True(channel.TryEnqueue(new AgentMessage
+            {
+                ConversationId = "discord-dm",
+                ChannelId = "discord-dm",
+                Text = completionText,
+                Source = AgentMessageSource.SubagentCompletion,
+                SubagentTaskId = "sa-1",
+                OriginChannelId = "discord-guild",
+            }));
+            var session = runtime.GetOrCreateSessionForTest("discord-dm");
+            await ContextRuntimeHarness.WaitUntilAsync(() => session.PendingMessageCount > 0, "the completion never reached the session queue");
+
+            release.SetResult();
+            await ContextRuntimeHarness.WaitUntilAsync(() => Volatile.Read(ref calls) == 3 && runtime.TurnsInFlight == 0, "the completion never ran as its own turn");
+        }
+        finally
+        {
+            release.TrySetResult();
+            await runtime.StopProcessingAsync(CancellationToken.None);
+        }
+
+        List<LlmCompletionRequest> seen;
+        lock (this.requests)
+        {
+            seen = [.. this.requests];
+        }
+
+        Assert.DoesNotContain(seen[1].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
+        Assert.Contains(seen[2].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
+        this.workingMemory.Received(1).OnTurnCompleted(Arg.Is<WorkingMemoryTrigger>(t => t.CorrelationId == owner.CorrelationId));
+        this.workingMemory.ReceivedWithAnyArgs(1).OnTurnCompleted(default!);
     }
 
     [Fact]

@@ -42,7 +42,9 @@ release groups queued items by the origin of the run that queued them, so a dige
 a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded).
 A subagent started in the guild and re-pointed to a private conversation by `transfer_session` keeps the channel it
 started from (`origin_channel`): its completion run records that origin on the reply, never triggers an update, and
-the reply is left out of the reflector input like any other row from a guild run.
+the reply is left out of the reflector input like any other row from a guild run. Such a completion is never injected
+into a private turn that happens to be running when it arrives (the between-rounds drain hands it back): it always runs as
+its own turn, where its origin applies.
 
 ## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
 

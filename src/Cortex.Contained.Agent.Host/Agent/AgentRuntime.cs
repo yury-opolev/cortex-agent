@@ -1527,6 +1527,16 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             foreach (var pending in pendingMessages)
             {
+                // A completion of a subagent that was started in another channel and re-pointed here (transfer_session)
+                // is not part of this conversation's turn: its text may derive from a non-private channel. Hand it back
+                // so it runs as its own turn, where its origin decides whether it may feed working memory.
+                if (pending.OriginChannelId is not null)
+                {
+                    session.EnqueuePending(pending);
+                    this.LogComposerMessageDeferred(session.ConversationId, pending.Source);
+                    continue;
+                }
+
                 // A durable completion notification injected mid-turn is consumed by THIS
                 // turn — track it so the owning turn's final delivery acknowledges it.
                 if (pending.SubagentTaskId is not null)
@@ -2866,7 +2876,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     [LoggerMessage(Level = LogLevel.Information, Message = "Composed timer outcome recorded on {ConversationId} ({Chars} chars)")]
     private partial void LogComposedOutcomeRecorded(string conversationId, int chars);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Deferred {Source} on {ConversationId} to its own composer run instead of injecting it mid-turn")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Deferred {Source} on {ConversationId} to its own run instead of injecting it mid-turn")]
     private partial void LogComposerMessageDeferred(string conversationId, AgentMessageSource source);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice: recorded barge-in truncation for {ConversationId} ({Chars} chars)")]
