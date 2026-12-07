@@ -11,9 +11,12 @@ public static class MemoryIndexSources
 
     /// <summary>The empty marker a clear leaves behind (never rendered or shown).</summary>
     public const string Cleared = "cleared";
+
+    /// <summary>Written by the pruner when a memory was deleted or retitled: keywords no current title supports were dropped (no LLM).</summary>
+    public const string Prune = "prune";
 }
 
-/// <summary>Why the index was cleared (event <c>memory_index_cleared.reason</c>, logs).</summary>
+/// <summary>Why the index was cleared or pruned (event <c>memory_index_cleared.reason</c>, logs).</summary>
 public static class MemoryIndexClearReasons
 {
     /// <summary>Memory is switched off (nightly step).</summary>
@@ -31,10 +34,10 @@ public static class MemoryIndexClearReasons
     /// <summary>A history purge deleted the memories that depended on the purged messages.</summary>
     public const string HistoryPurge = "history_purge";
 
-    /// <summary>The owner deleted quarantined memories on the Recall page, or any memory was deleted (owner, agent tool, consolidation).</summary>
+    /// <summary>The owner deleted quarantined memories on the Recall page (clear), or any single memory was deleted (prune).</summary>
     public const string MemoryDelete = "memory_delete";
 
-    /// <summary>A memory's title (or an untitled memory's first 80 content characters) was edited.</summary>
+    /// <summary>A memory's title (or an untitled memory's first 80 content characters) was edited (prune).</summary>
     public const string MemoryEdit = "memory_edit";
 }
 
@@ -58,6 +61,9 @@ public static class MemoryIndexOutcomes
 
     /// <summary>A clear happened during the build; the build was dropped.</summary>
     public const string Conflict = "conflict";
+
+    /// <summary>A deleted or retitled memory took keywords with it; the stored index was pruned (no LLM).</summary>
+    public const string Pruned = "pruned";
 }
 
 /// <summary>One stored version of the memory index.</summary>

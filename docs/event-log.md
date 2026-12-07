@@ -276,8 +276,8 @@ Author `system`, run id `nightly:{runId}`; payloads are ids, counts and labels o
 | `consolidation_run` | `runId`, `targetDate`, `status` (`completed`, `partial`, `paused`, `skipped_busy`), `steps` (`{name: {status, llmCalls, counts}}`) — one per run, at the end or pause |
 | `memory_invalidated` | `memoryId`, `reason` (`contradicted`, `expired`, `superseded`, `unsupported` from memory_verify), `supersededBy?`, `sources` (the deleted memory's refs), `evidenceRefs` (the survivor's refs; for `unsupported` the owner messages memory_verify cited) |
 | `memory_verified` | `memoryId`, `kind` (`fact`, `rule`), `verdict` (`outdated`, `overstated`, `wrong`), `action` (`updated`, `invalidated`), `refs` (the owner `msg:` refs cited) — one per memory changed by memory_verify |
-| `memory_index_updated` | `version`, `memoryCount`, `words`, `chars`, `sha256`, `source` (`nightly`) — one per stored memory-index version, written by the store in the same transaction (no run id); never the index text |
-| `memory_index_cleared` | `reason` (`memory_disabled`, `memory_reset`, `reset_all`, `import`, `history_purge`, `memory_delete`, `memory_edit`), `deletedVersions`, `markerVersion` — only when built versions were deleted |
+| `memory_index_updated` | `version`, `memoryCount`, `words`, `chars`, `sha256`, `source` (`nightly`, or `prune` when a deleted or retitled memory took keywords with it — written by the deterministic pruner, `memoryCount` then is the current memory count) — one per stored memory-index version, written by the store in the same transaction (no run id); never the index text |
+| `memory_index_cleared` | `reason` (`memory_disabled`, `memory_reset`, `reset_all`, `import`, `history_purge`, `memory_delete`), `deletedVersions`, `markerVersion` — only when built versions were deleted |
 | `rule_proposed` | `proposalId`, `target`, `opCount`, `risk`, `flags` (`skill`, `edit`, `modal`, `fundamental`, `external`) |
 | `rule_proposal_decided` | `proposalId`, `decision` (`applied`, `auto_applied`, `rejected`, `expired`, `stale`), `by` (`owner`, `auto`, `expiry`, `stale`) |
 | `rule_applied` | `proposalId`, `target`, `auto` |

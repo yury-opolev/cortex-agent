@@ -4,22 +4,24 @@ using MemoryMcp.Core.Services;
 namespace Cortex.Contained.Agent.Host.MemoryIndex;
 
 /// <summary>
-/// <see cref="IMemoryService"/> decorator that drops the memory index when a memory is deleted or its (effective) title
-/// changes. The index keeps topic keywords of the memories it was built from, so every deletion or title edit — by the
-/// owner on the hub, by the agent's own tools, by consolidation or compaction — must not leave them behind. Registered
-/// around the real service so all callers are covered; the clear runs after the change succeeded and is best effort
-/// (<see cref="IMemoryIndexClearer"/>), the next nightly build replaces the index anyway.
+/// <see cref="IMemoryService"/> decorator that prunes the memory index when a memory is deleted or its (effective) title
+/// changes. The index keeps topic keywords of the memories it was built from, so a deletion or title edit — by the owner
+/// on the hub, by the agent's own tools, by consolidation or compaction — must not leave them behind; the deterministic
+/// <see cref="IMemoryIndexPruner"/> removes just those keywords (no clear, no LLM), so the agent keeps an index during
+/// the day. Registered around the real service so all callers are covered; the prune runs after the change succeeded and
+/// never fails it (the pruner logs and swallows its own failures). The pruner is resolved lazily: it reads titles through
+/// the memory management service, which itself sits on this decorator.
 /// </summary>
-public sealed class IndexClearingMemoryService : IMemoryService
+public sealed class IndexMaintainingMemoryService : IMemoryService
 {
     private readonly IMemoryService inner;
-    private readonly IMemoryIndexClearer index;
+    private readonly Func<IMemoryIndexPruner> pruner;
 
     /// <summary>Creates the decorator.</summary>
-    public IndexClearingMemoryService(IMemoryService inner, IMemoryIndexClearer index)
+    public IndexMaintainingMemoryService(IMemoryService inner, Func<IMemoryIndexPruner> pruner)
     {
         this.inner = inner;
-        this.index = index;
+        this.pruner = pruner;
     }
 
     /// <inheritdoc />
@@ -49,7 +51,7 @@ public sealed class IndexClearingMemoryService : IMemoryService
         if (before is not null && result is not null
             && !string.Equals(MemoryIndexTitles.For(before.Title, before.Content), MemoryIndexTitles.For(result.Title, result.Content), StringComparison.Ordinal))
         {
-            await this.index.ClearAsync(MemoryIndexClearReasons.MemoryEdit, cancellationToken).ConfigureAwait(false);
+            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryEdit, cancellationToken).ConfigureAwait(false);
         }
 
         return result;
@@ -73,7 +75,7 @@ public sealed class IndexClearingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteAsync(memoryId, cancellationToken).ConfigureAwait(false);
         if (deleted)
         {
-            await this.index.ClearAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
+            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
         }
 
         return deleted;
@@ -85,7 +87,7 @@ public sealed class IndexClearingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteManyAsync(memoryIds, cancellationToken).ConfigureAwait(false);
         if (deleted > 0)
         {
-            await this.index.ClearAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
+            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
         }
 
         return deleted;

@@ -79,7 +79,7 @@ public static class MemoryIndexValidator
         }
 
         var lines = content.Split('\n');
-        if (!lines.All(IsTopicLine))
+        if (!lines.All(MemoryIndexText.IsTopicLine))
         {
             return Rejected(MemoryIndexRules.LineShape);
         }
@@ -96,14 +96,14 @@ public static class MemoryIndexValidator
             return Rejected(MemoryIndexRules.Digits);
         }
 
-        var parsed = lines.Select(ParseLine).ToList();
-        if (parsed.Any(l => WordCount(l.Topic) > MaxWords || l.Keywords.Any(IsTooLong)))
+        var parsed = lines.Select(MemoryIndexText.ParseLine).ToList();
+        if (parsed.Any(l => MemoryIndexText.WordCount(l.Topic) > MaxWords || l.Keywords.Any(IsTooLong)))
         {
             return Rejected(MemoryIndexRules.TooLong);
         }
 
-        var known = TitleForms(titles);
-        return parsed.Any(l => l.Keywords.Any(k => !IsGrounded(k, known)))
+        var known = MemoryIndexText.TitleForms(titles);
+        return parsed.Any(l => l.Keywords.Any(k => !MemoryIndexText.IsGrounded(k, known)))
             ? Rejected(MemoryIndexRules.Ungrounded)
             : new MemoryIndexValidation(null, content);
     }
@@ -121,91 +121,11 @@ public static class MemoryIndexValidator
         return string.Join('\n', lines);
     }
 
-    // "- " + a non-blank topic without a colon + ":" + non-blank keywords.
-    private static bool IsTopicLine(string line)
-    {
-        if (!line.StartsWith("- ", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        var colon = line.IndexOf(':', 2);
-        return colon > 2 && !string.IsNullOrWhiteSpace(line[2..colon]) && !string.IsNullOrWhiteSpace(line[(colon + 1)..]);
-    }
-
     private static MemoryIndexValidation Rejected(string rule) => new(rule, string.Empty);
-
-    // A validated topic line: the topic name and its comma-separated keywords (blank ones dropped).
-    private static (string Topic, List<string> Keywords) ParseLine(string line)
-    {
-        var colon = line.IndexOf(':', 2);
-        var keywords = line[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        return (line[2..colon].Trim(), keywords);
-    }
-
-    private static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 
     // More than five words, or sentence punctuation: a trailing . ! ? or one followed by a space ("Node.js" is fine).
     private static bool IsTooLong(string keyword) =>
-        WordCount(keyword) > MaxWords
+        MemoryIndexText.WordCount(keyword) > MaxWords
         || keyword.EndsWith('.') || keyword.EndsWith('!') || keyword.EndsWith('?')
         || keyword.Contains(". ", StringComparison.Ordinal) || keyword.Contains("! ", StringComparison.Ordinal) || keyword.Contains("? ", StringComparison.Ordinal);
-
-    private static bool IsGrounded(string keyword, HashSet<string> titleForms) =>
-        Words(keyword).All(word => Forms(word).Any(titleForms.Contains));
-
-    private static HashSet<string> TitleForms(IReadOnlyList<MemoryIndexTitle> titles)
-    {
-        var forms = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var title in titles)
-        {
-            foreach (var word in Words(title.Title))
-            {
-                forms.UnionWith(Forms(word));
-            }
-        }
-
-        return forms;
-    }
-
-    // Lower-cased letter/digit runs: "Node.js" → node, js; "cortex-agent" → cortex, agent.
-    private static IEnumerable<string> Words(string text)
-    {
-        var start = -1;
-        for (var i = 0; i < text.Length; i++)
-        {
-            if (char.IsLetterOrDigit(text[i]))
-            {
-                if (start < 0)
-                {
-                    start = i;
-                }
-            }
-            else if (start >= 0)
-            {
-                yield return text[start..i].ToLowerInvariant();
-                start = -1;
-            }
-        }
-
-        if (start >= 0)
-        {
-            yield return text[start..].ToLowerInvariant();
-        }
-    }
-
-    // A word and its simple singular forms (trailing "s" / "es"), so "habits" matches "habit" in either direction.
-    private static IEnumerable<string> Forms(string word)
-    {
-        yield return word;
-        if (word.Length >= 3 && word.EndsWith('s'))
-        {
-            yield return word[..^1];
-        }
-
-        if (word.Length >= 4 && word.EndsWith("es", StringComparison.Ordinal))
-        {
-            yield return word[..^2];
-        }
-    }
 }

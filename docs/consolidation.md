@@ -87,11 +87,16 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the
    encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
    memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
-   `index_conflict`) and the next night rebuilds. Any single memory deletion or title edit clears it as well (a decorator on
-   `IMemoryService`, so the hub, the agent's own tools, consolidation and compaction are all covered; an untitled
-   memory's content edit counts because its stand-in title is its content), and so do a history purge that deletes
+   `index_conflict`) and the next night rebuilds. A single memory deletion or title edit does **not** clear it (consolidation
+   and compaction do both during the day, which would leave the agent without an index): a deterministic **pruner**
+   (no LLM) drops from the stored index the keywords no current title supports — the validator's own grounding rule — and
+   any topic line left without keywords, stores the result as a new version (`source` `prune`, same optimistic versioning;
+   a conflict is dropped) and leaves every other line byte for byte; nothing left → an empty version; no index → nothing
+   (counter outcome `pruned`). It runs from a decorator on `IMemoryService`, so the hub, the agent's own tools,
+   consolidation and compaction are all covered (an untitled memory's content edit counts because its stand-in title is its
+   content); prunes are serialised and a failure never fails the memory operation. A history purge that deletes
    dependent memories (`dependentMemories=delete`)
-   and the Recall quarantine bulk delete (the index would keep the deleted memories' keywords); a purge that
+   and the Recall quarantine bulk delete still clear the index (wholesale paths); a purge that
    only quarantines needs nothing. Owner view:
    Recall page → "What Emma knows about".
 5. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
@@ -152,6 +157,6 @@ model and shown only to the signed-in owner; its events, logs and metrics carry 
 ## Observability
 
 Meter `Cortex.Consolidation`: `consolidation.runs{status}`, `consolidation.step_ms{step}`,
-`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`, `consolidation.memory_verify{verdict,kind}`, `consolidation.verify_blocked{guard}`, `consolidation.memory_index{outcome}` (`built`, `unchanged`, `rejected`, `cleared`, `failed`, `conflict`),
+`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`, `consolidation.memory_verify{verdict,kind}`, `consolidation.verify_blocked{guard}`, `consolidation.memory_index{outcome}` (`built`, `unchanged`, `rejected`, `cleared`, `failed`, `conflict`, `pruned`),
 `consolidation.digests{kind}`, `consolidation.proposals{risk,state}`, `consolidation.ops_dropped{rule}`.
 Events: see [event-log.md](event-log.md#nightly-consolidation).

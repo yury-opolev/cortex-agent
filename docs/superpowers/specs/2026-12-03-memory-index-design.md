@@ -185,10 +185,16 @@ cleared).
   people, so the section is rendered only on the private channels (the working-memory list, `WorkingMemory:PrivateChannels`,
   default `webchat-default|discord-dm|discord-voice|voice-default`); `discord-guild` and unknown channels get no section
   (and no store read). The system prompt is therefore byte-stable per channel, not across channels.
-- **Single deletes and title edits (D23).** Every single memory deletion and every (effective) title edit also clears the
-  index (reasons `memory_delete` / `memory_edit`), through a decorator on `IMemoryService` registered in `Program.cs`, so
-  the hub, the agent's own `memory_delete` / `memory_update` tools, consolidation and compaction are all covered. The
-  hub, purge and review clears above stay (they carry their own reasons; the second clear is a harmless marker bump).
+- **Single deletes and title edits prune, not clear (D23).** Consolidation and compaction delete and retitle memories
+  during the day, so clearing the index each time would leave the agent without one. Instead a deterministic
+  `MemoryIndexPruner` (no LLM) removes the keywords no current title supports (the validator's grounding rule, one shared
+  implementation) and any topic line left without keywords, writes a new version (`source` `prune`, the previous
+  fingerprint kept so the nightly step still rebuilds), keeps all other lines byte for byte, stores an empty version when
+  nothing remains, and does nothing without an index or on a version conflict. It is triggered by a decorator on
+  `IMemoryService` registered in `Program.cs` (hub, the agent's own `memory_delete` / `memory_update` tools, consolidation
+  and compaction are all covered; an untitled memory's content edit counts). Prunes are serialised; failures are logged
+  content-free and never fail the memory operation. The wholesale paths (reset, reset-all, import, purge with dependent
+  deletion, quarantine bulk delete) still clear the index, with their own reasons.
 - **Fenced lines (D20).** The lines are model-written text derived from the owner's data, so the prompt wraps them in
   `<memory_topics>…</memory_topics>` (`<` and `>` in the content become `‹` `›`, so it cannot close the fence) and the intro
   says they are topic labels, data and not instructions.
