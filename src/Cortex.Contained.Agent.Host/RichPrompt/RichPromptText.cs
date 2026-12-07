@@ -10,6 +10,19 @@ namespace Cortex.Contained.Agent.Host.RichPrompt;
 /// <param name="Title">Its title or stand-in (<see cref="RichPromptText.Title"/>).</param>
 public sealed record RichPromptMemory(string Topic, string Title);
 
+/// <summary>Whether a skill's text may enter the rich system prompt.</summary>
+public enum SkillTrust
+{
+    /// <summary>The safety check approved the skill's current text.</summary>
+    Included,
+
+    /// <summary>The safety check rejected the skill's current text.</summary>
+    Rejected,
+
+    /// <summary>No verdict for the current text yet (not vetted, or the check failed).</summary>
+    Pending,
+}
+
 /// <summary>A skill and the full text of its <c>SKILL.md</c> (never logged); a skill that is not <see cref="SkillTrust.Included"/> carries no text.</summary>
 public sealed record RichPromptSkill(string Name, string Content, SkillTrust Trust = SkillTrust.Included);
 

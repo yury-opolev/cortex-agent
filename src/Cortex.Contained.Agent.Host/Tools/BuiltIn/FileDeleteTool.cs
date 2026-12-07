@@ -9,12 +9,10 @@ namespace Cortex.Contained.Agent.Host.Tools.BuiltIn;
 internal sealed class FileDeleteTool : IAgentTool
 {
     private readonly string sandboxRoot;
-    private readonly SkillWriteGuard? skillGuard;
 
-    public FileDeleteTool(string sandboxRoot, SkillWriteGuard? skillGuard = null)
+    public FileDeleteTool(string sandboxRoot)
     {
         this.sandboxRoot = sandboxRoot;
-        this.skillGuard = skillGuard;
     }
 
     public string Name => "file_delete";
@@ -50,10 +48,6 @@ internal sealed class FileDeleteTool : IAgentTool
 
             var userPath = pathElement.GetString() ?? string.Empty;
             var resolved = SandboxPathResolver.ResolveAndVerify(this.sandboxRoot, userPath);
-            if (this.skillGuard?.Refuse(resolved) is { } refusal)
-            {
-                return Task.FromResult(AgentToolResult.Fail(refusal));
-            }
 
             // Don't allow deleting the sandbox root itself
             var rootFull = Path.GetFullPath(this.sandboxRoot);
@@ -71,7 +65,6 @@ internal sealed class FileDeleteTool : IAgentTool
 
             if (Directory.Exists(resolved))
             {
-                this.skillGuard?.ForgetIfOnlySidecar(resolved);
                 if (Directory.EnumerateFileSystemEntries(resolved).Any())
                 {
                     return Task.FromResult(AgentToolResult.Fail($"Directory is not empty: {userPath}. Remove contents first."));

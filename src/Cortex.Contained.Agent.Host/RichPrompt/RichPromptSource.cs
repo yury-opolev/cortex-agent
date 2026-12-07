@@ -10,9 +10,9 @@ public interface IRichPromptSource
     Task<IReadOnlyList<RichPromptMemory>> ListMemoriesAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Every readable skill, by name: the full text of those that may enter the prompt, only the name (and why) of the rest.
-    /// With <paramref name="vetPending"/>, skills whose safety check is pending (failed earlier, or their text changed since
-    /// it) are checked again now, concurrently; a failed check leaves them pending.
+    /// Every readable skill, by name: the full text of those whose current text the safety check approved, only the name (and
+    /// why) of the rest. With <paramref name="vetPending"/>, a skill with no verdict for its current text is checked now,
+    /// one at a time; a failed check leaves it pending.
     /// </summary>
     Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken);
 }
@@ -30,20 +30,23 @@ public sealed class RichPromptSource : IRichPromptSource
     private readonly Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined;
     private readonly SkillRegistry? skills;
     private readonly ISkillVetter? vetter;
+    private readonly SkillVerdictStore? verdicts;
     private readonly TimeProvider time;
 
-    /// <summary>Creates the source; <paramref name="vetter"/> (optional) re-checks pending skills.</summary>
+    /// <summary>Creates the source; without a <paramref name="vetter"/> and <paramref name="verdicts"/> no skill text is included.</summary>
     public RichPromptSource(
         IMemoryManagementService management,
         Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined,
         SkillRegistry? skills,
         ISkillVetter? vetter = null,
+        SkillVerdictStore? verdicts = null,
         TimeProvider? time = null)
     {
         this.management = management;
         this.quarantined = quarantined;
         this.skills = skills;
         this.vetter = vetter;
+        this.verdicts = verdicts;
         this.time = time ?? TimeProvider.System;
     }
 
@@ -89,13 +92,42 @@ public sealed class RichPromptSource : IRichPromptSource
             return [];
         }
 
-        var documents = this.skills.ReadSkillDocuments();
-        var trusts = await Task.WhenAll(documents.Select(document => this.TrustAsync(document, vetPending, cancellationToken))).ConfigureAwait(false);
-        return [.. documents.Select((document, i) => new RichPromptSkill(document.Name, trusts[i] == SkillTrust.Included ? document.Content : string.Empty, trusts[i]))];
+        var listed = new List<RichPromptSkill>();
+        foreach (var skill in RichPromptText.ReadSkills(this.skills))
+        {
+            var sha = SkillVerdictStore.Sha256(skill.Content);
+            var verdict = this.verdicts?.Get(skill.Name, sha);
+            if (verdict is null && vetPending && this.vetter is not null && this.verdicts is not null)
+            {
+                verdict = await this.VetAsync(skill, sha, cancellationToken).ConfigureAwait(false);
+            }
+
+            var trust = verdict?.Verdict switch { "approved" => SkillTrust.Included, "rejected" => SkillTrust.Rejected, _ => SkillTrust.Pending };
+            listed.Add(new RichPromptSkill(skill.Name, trust == SkillTrust.Included ? skill.Content : string.Empty, trust));
+        }
+
+        return listed;
     }
 
-    private async Task<SkillTrust> TrustAsync(SkillDocument document, bool vetPending, CancellationToken cancellationToken) =>
-        document.Trust == SkillTrust.Pending && vetPending && this.vetter is not null
-            ? await SkillProvenance.VetAndRecordAsync(document.DirectoryPath, document.Content, this.vetter, this.time, cancellationToken).ConfigureAwait(false)
-            : document.Trust;
+    private async Task<SkillVerdict?> VetAsync(RichPromptSkill skill, string sha, CancellationToken cancellationToken)
+    {
+        SkillVettingResult result;
+        try
+        {
+            result = await this.vetter!.VetAsync(skill.Name, skill.Content, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        if (result.Status == SkillVettingStatus.Pending)
+        {
+            return null;
+        }
+
+        var verdict = new SkillVerdict(sha, result.Status == SkillVettingStatus.Approved ? "approved" : "rejected", result.Rules, this.time.GetUtcNow());
+        this.verdicts!.Put(skill.Name, verdict);
+        return verdict;
+    }
 }

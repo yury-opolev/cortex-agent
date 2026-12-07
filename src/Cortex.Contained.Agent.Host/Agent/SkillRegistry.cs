@@ -97,40 +97,6 @@ public sealed class SkillRegistry
     }
 
     /// <summary>
-    /// Reads the full text of every skill with valid frontmatter by its folder (not by the frontmatter name), with whether
-    /// its trust (<see cref="SkillProvenance.Assess"/>); sorted by name like <see cref="GetSkillsSummary"/>.
-    /// </summary>
-    public IReadOnlyList<SkillDocument> ReadSkillDocuments()
-    {
-        if (!Directory.Exists(this.skillsRoot))
-        {
-            return [];
-        }
-
-        var documents = new List<SkillDocument>();
-        foreach (var dir in Directory.GetDirectories(this.skillsRoot))
-        {
-            var skillFile = Path.Combine(dir, "SKILL.md");
-            if (!File.Exists(skillFile))
-            {
-                continue;
-            }
-
-            var (name, description) = ParseFrontmatter(skillFile);
-            if (name is null || description is null)
-            {
-                continue;
-            }
-
-            var content = File.ReadAllText(skillFile);
-            documents.Add(new SkillDocument(Path.GetFileName(dir), name, content, SkillProvenance.Assess(dir, content), dir));
-        }
-
-        documents.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.Ordinal));
-        return documents;
-    }
-
-    /// <summary>
     /// Returns relative paths of all <c>skills/{name}/SKILL.md</c> files that exist
     /// but have malformed or missing YAML frontmatter (and would be silently skipped
     /// by <see cref="GetSkillsSummary"/>).
@@ -229,6 +195,3 @@ public sealed class SkillRegistry
 
 /// <summary>A discovered skill's metadata.</summary>
 public sealed record SkillEntry(string Name, string Description, string RelativePath);
-
-/// <summary>A skill's full text read from its folder, with whether it may enter the rich system prompt (<see cref="SkillProvenance"/>).</summary>
-public sealed record SkillDocument(string DirectoryName, string Name, string Content, SkillTrust Trust, string DirectoryPath);

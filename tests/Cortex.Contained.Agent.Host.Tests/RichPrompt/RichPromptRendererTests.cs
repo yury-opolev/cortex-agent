@@ -1,4 +1,3 @@
-using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.RichPrompt;
 
 namespace Cortex.Contained.Agent.Host.Tests.RichPrompt;

@@ -12,6 +12,7 @@ public sealed class RichPromptSourceTests : IDisposable
 {
     private static readonly DateTimeOffset At = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
     private readonly string skillsRoot = Path.Combine(Path.GetTempPath(), "rich-skills-" + Guid.NewGuid().ToString("N"));
+    private readonly string verdicts = Path.Combine(Path.GetTempPath(), "rich-verdicts-" + Guid.NewGuid().ToString("N") + ".json");
 
     public RichPromptSourceTests()
     {
@@ -19,7 +20,18 @@ public sealed class RichPromptSourceTests : IDisposable
         File.WriteAllText(Path.Combine(this.skillsRoot, "focus", "SKILL.md"), "---\nname: focus\ndescription: Deep work\n---\nTurn off notifications.\n");
     }
 
-    public void Dispose() => Directory.Delete(this.skillsRoot, recursive: true);
+    public void Dispose()
+    {
+        Directory.Delete(this.skillsRoot, recursive: true);
+        File.Delete(this.verdicts);
+    }
+
+    private RichPromptSource ApprovingSource(IMemoryManagementService management, SkillRegistry skills)
+    {
+        var vetter = Substitute.For<ISkillVetter>();
+        vetter.VetAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new SkillVettingResult(SkillVettingStatus.Approved, []));
+        return new RichPromptSource(management, _ => Hidden(), skills, vetter, new SkillVerdictStore(this.verdicts, NullLogger<SkillVerdictStore>.Instance), new FakeTimeProvider(At));
+    }
 
     private static MemoryItem Memory(string id, string title, string tag, string content) =>
         new() { MemoryId = id, Title = title, Content = content, Tags = [tag], CreatedAt = At.AddDays(-1), UpdatedAt = At.AddDays(-1) };
@@ -66,7 +78,7 @@ public sealed class RichPromptSourceTests : IDisposable
     [Fact]
     public async Task ListSkillsAsync_ReadsTheFullText()
     {
-        var source = new RichPromptSource(Pages(0), _ => Hidden(), new SkillRegistry(this.skillsRoot));
+        var source = this.ApprovingSource(Pages(0), new SkillRegistry(this.skillsRoot));
 
         var skill = Assert.Single(await source.ListSkillsAsync(vetPending: true, CancellationToken.None));
 
@@ -86,7 +98,7 @@ public sealed class RichPromptSourceTests : IDisposable
         var management = Pages(items.Length, items);
         var skills = new SkillRegistry(this.skillsRoot);
         var replay = (await new ReplayKnowledgeBuilder(management, skills).BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 1_000_000, CancellationToken.None)).Text;
-        using var snapshot = new RichPromptSnapshot(new RichPromptSource(management, _ => Hidden(), skills), new RichPromptGeneration(), new FakeTimeProvider(At), TimeZoneInfo.Utc, NullLogger<RichPromptSnapshot>.Instance);
+        using var snapshot = new RichPromptSnapshot(this.ApprovingSource(management, skills), new RichPromptGeneration(), new FakeTimeProvider(At), TimeZoneInfo.Utc, NullLogger<RichPromptSnapshot>.Instance);
 
         var live = (await snapshot.GetAsync(CancellationToken.None))!.Compose(includeTitles: true);
 

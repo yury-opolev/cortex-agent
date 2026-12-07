@@ -575,22 +575,11 @@ var skillRegistry = new Cortex.Contained.Agent.Host.Agent.SkillRegistry(Path.Com
 builder.Services.AddSingleton(skillRegistry);
 
 // --- Agent Tools ---
-builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Agent.SkillVetter(
-    sp.GetRequiredService<Cortex.Contained.Contracts.Llm.ILlmClient>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
-    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
-    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Agent.SkillVetter>>()));
-builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(sp => sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.SkillVetter>());
-builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Tools.SkillWriteGuard(
-    Path.Combine(sandboxRoot, "skills"),
-    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(),
-    sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IAgentTool>(new FileReadTool(sandboxRoot));
-builder.Services.AddSingleton<IAgentTool>(sp => new FileWriteTool(sandboxRoot, skillRegistry, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
-builder.Services.AddSingleton<IAgentTool>(sp => new FileEditTool(sandboxRoot, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
+builder.Services.AddSingleton<IAgentTool>(new FileWriteTool(sandboxRoot, skillRegistry));
+builder.Services.AddSingleton<IAgentTool>(new FileEditTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new FileListTool(sandboxRoot));
-builder.Services.AddSingleton<IAgentTool>(sp => new FileDeleteTool(sandboxRoot, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
+builder.Services.AddSingleton<IAgentTool>(new FileDeleteTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new FileFindTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new RunCommandTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new GrepTool(sandboxRoot));
@@ -1537,6 +1526,14 @@ builder.Services.AddSingleton(sp =>
     skillRegistry.Changed += (_, _) => generation.Invalidate(Cortex.Contained.Agent.Host.RichPrompt.RichPromptRefreshReasons.SkillChange);
     return generation;
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(sp => new Cortex.Contained.Agent.Host.Agent.SkillVetter(
+    sp.GetRequiredService<Cortex.Contained.Contracts.Llm.ILlmClient>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+    sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Agent.SkillVetter>>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Agent.SkillVerdictStore(
+    Path.Combine(stateRoot, "skill-verdicts.json"),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Agent.SkillVerdictStore>>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.RichPrompt.IRichPromptSource>(sp =>
 {
     var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
@@ -1545,6 +1542,7 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.RichPrompt.IRichPrompt
         ct => quarantine.GetQuarantinedIdsAsync(ct),
         skillRegistry,
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.SkillVerdictStore>(),
         sp.GetRequiredService<TimeProvider>());
 });
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot(

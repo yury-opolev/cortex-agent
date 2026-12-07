@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Context;
 
 namespace Cortex.Contained.Agent.Host.RichPrompt;

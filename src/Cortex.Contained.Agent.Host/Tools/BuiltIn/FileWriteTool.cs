@@ -11,14 +11,12 @@ internal sealed class FileWriteTool : IAgentTool
 {
     private readonly string sandboxRoot;
     private readonly SkillRegistry? skillRegistry;
-    private readonly SkillWriteGuard? skillGuard;
     private const int MaxContentBytes = 10 * 1024 * 1024; // 10 MB
 
-    public FileWriteTool(string sandboxRoot, SkillRegistry? skillRegistry = null, SkillWriteGuard? skillGuard = null)
+    public FileWriteTool(string sandboxRoot, SkillRegistry? skillRegistry = null)
     {
         this.sandboxRoot = sandboxRoot;
         this.skillRegistry = skillRegistry;
-        this.skillGuard = skillGuard;
     }
 
     public string Name => "file_write";
@@ -71,10 +69,6 @@ internal sealed class FileWriteTool : IAgentTool
             }
 
             var resolved = SandboxPathResolver.Resolve(this.sandboxRoot, userPath);
-            if (this.skillGuard?.Refuse(resolved) is { } refusal)
-            {
-                return AgentToolResult.Fail(refusal);
-            }
 
             // Auto-create parent directories
             var dir = Path.GetDirectoryName(resolved);
@@ -84,10 +78,6 @@ internal sealed class FileWriteTool : IAgentTool
             }
 
             await File.WriteAllTextAsync(resolved, content, cancellationToken).ConfigureAwait(false);
-            if (this.skillGuard is not null)
-            {
-                await this.skillGuard.RecordAsync(resolved, context.ChannelId, isEdit: false, cancellationToken).ConfigureAwait(false);
-            }
 
             // Invalidate the skill cache when a skill file is written so the new/updated
             // skill appears in the system prompt on the next LLM call.

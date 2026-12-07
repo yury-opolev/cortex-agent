@@ -9,12 +9,10 @@ namespace Cortex.Contained.Agent.Host.Tools.BuiltIn;
 internal sealed class FileEditTool : IAgentTool
 {
     private readonly string sandboxRoot;
-    private readonly SkillWriteGuard? skillGuard;
 
-    public FileEditTool(string sandboxRoot, SkillWriteGuard? skillGuard = null)
+    public FileEditTool(string sandboxRoot)
     {
         this.sandboxRoot = sandboxRoot;
-        this.skillGuard = skillGuard;
     }
 
     public string Name => "file_edit";
@@ -86,10 +84,6 @@ internal sealed class FileEditTool : IAgentTool
             }
 
             var resolved = SandboxPathResolver.ResolveAndVerify(this.sandboxRoot, userPath);
-            if (this.skillGuard?.Refuse(resolved) is { } refusal)
-            {
-                return AgentToolResult.Fail(refusal);
-            }
 
             if (!File.Exists(resolved))
             {
@@ -119,10 +113,6 @@ internal sealed class FileEditTool : IAgentTool
             }
 
             await File.WriteAllTextAsync(resolved, updatedContent, cancellationToken).ConfigureAwait(false);
-            if (this.skillGuard is not null)
-            {
-                await this.skillGuard.RecordAsync(resolved, context.ChannelId, isEdit: true, cancellationToken).ConfigureAwait(false);
-            }
 
             return AgentToolResult.Ok($"Replaced {replacementCount} occurrence(s) in {userPath}");
         }

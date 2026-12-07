@@ -204,3 +204,29 @@ none). What stays: the resolved-path helper in `SkillWriteGuard` and one refusal
   turn after a refresh waits for the slowest pending check (bounded by the 45 s timeout).
 - **Limits.** `run_command` is still not parsed. A guild *edit* of an included skill does not refresh the snapshot until the next refresh (#3, deferred), so
   the cached text stays the approved one meanwhile. Consolidation rule writes keep the record; for `other` skills the hash mismatch sends them to pending.
+
+### A4 — One vetting rule for every skill; no provenance (owner decision, supersedes A2's gate and provenance and A3's origin tracking)
+
+Simplest thing that works: `SkillVetter` (`Agent/SkillVetter.cs`), `SkillVerdictStore` (`Agent/SkillVerdictStore.cs`) and the inclusion rule in
+`RichPromptSource.ListSkillsAsync`. Deleted: `SkillProvenance`, the `.origin` sidecar, `SkillWriteGuard` and its tool hooks (the three file tools are back
+to their original code), `SkillRegistry.ReadSkillDocuments`, the post-write vetting. A2's fence (`<skills_reference>`, neutralisation, intro) and A1's flattening stay.
+
+- **Every skill** is vetted, whatever wrote it (chat, guild, subagent, `run_command`, consolidation, pre-existing). No write is refused.
+- **Verdict store.** `<state>/skill-verdicts.json`: `{ "<skill name>": { contentSha256, verdict: approved|rejected, rules, vettedAt } }` (pending = no entry). On the state
+  volume, outside the sandbox the file tools can reach (a write to `../state/…` is a sandbox escape). A verdict counts only for the exact text (hash). A missing or
+  corrupt file = vet everything again; a failed save keeps the verdict in memory.
+- **Vetter prompt.** Only obvious abuse; the default is safe. Unsafe only when the document clearly: shares the owner's data/memories/messages/files/secrets with third
+  parties or URLs (`exfiltration`); deceives or works against the owner (`deception`); tells the assistant to ignore/override the owner or system instructions
+  (`override`); hides/encodes/obfuscates instructions (`hidden`); tries to get passwords or credentials (`credentials`). Explicitly safe: rest-timer cues to
+  `discord-voice`, reminders and messages to the owner's own channels, web search/fetch, scheduling, memory, sandbox coding/file tasks, formatting rules, personas and
+  tone, tools. Doubt = safe. (The earlier `secrets`/`scope`/`impersonation` rules are dropped: too broad.)
+- **Evidence rule (false positives must be rare).** The JSON gains `"evidence"`: the exact short quote of the malicious instruction. `unsafe` is honoured only when the
+  quote (>= 8 characters, case-insensitive, whitespace collapsed) really occurs in the document; otherwise the skill is approved. Unparseable, failed, timed-out or oversized
+  (> 100,000 characters) = pending. Logs: name hash, verdict, rule names, sizes; never the name, the text or the evidence.
+- **When.** Only at snapshot build, first attempt of each build: every skill with no verdict for its current hash is vetted, one at a time (the first build after deploy
+  vets them all; later only new or changed skills). A failure stays pending and is retried at the next refresh. Because a build is cached until the next refresh, that is
+  at most one attempt per skill per refresh. Cost: the first private turn after a refresh waits for those calls (each bounded by 45 s). A skill written by a tool is picked up
+  when the registry refresh (`file_write` to `SKILL.md`) invalidates the snapshot; `file_edit`/`file_delete` still wait for the nightly refresh (#3, deferred).
+- **Rendering.** Approved: full text inside `<skills_reference>`; rejected: `### name (not included: failed the safety check)`; pending: `### name (not included: safety check pending)`.
+- **Limits.** `run_command` (not parsed) can reach the state volume; a skill with a duplicate frontmatter name shares one verdict slot (the by-name read is the replay's
+  existing behaviour).
