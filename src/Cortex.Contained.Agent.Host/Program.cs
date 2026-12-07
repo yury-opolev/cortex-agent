@@ -212,7 +212,8 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<HistoryPurgeService>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>()));
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.IEvidenceValueCache>(),
+        richPrompt: sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>()));
 builder.Services.AddSingleton<HistoryHealthReporter>();
 builder.Services.AddHostedService<HistoryProjectorService>();
 builder.Services.AddHostedService<HistoryMaintenanceService>();
@@ -518,7 +519,8 @@ builder.Services.AddMemoryMcpCore(builder.Configuration);
     builder.Services.AddSingleton<IMemoryService>(sp => new Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService(
         (IMemoryService)ActivatorUtilities.CreateInstance(sp, memoryServiceDescriptor.ImplementationType!),
         () => sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexPruner>(),
-        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService>>()));
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService>>(),
+        richPrompt: sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>()));
 }
 
 // --- Encryption at rest of the memory store (memory.db + *.memory.data) under the tenant key (D4) ---
@@ -1131,7 +1133,8 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         () => memorySettings.IsMemoryEnabled,
         sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryIndexStep>>(),
-        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>());
 });
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
 {
@@ -1512,11 +1515,42 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.
     channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>>(),
     sp.GetRequiredService<IStorageState>()));
+
+// --- Rich system prompt (replay setting S1, experiment switch richSystemPrompt): every memory title + the full skills ---
+// One generation counter is invalidated by every change that must reach the prompt (deletes, title edits, index clears,
+// purges, skill writes, the nightly memory_index step, the switch going on); the snapshot is rebuilt lazily on the next turn.
+builder.Services.AddSingleton(sp =>
+{
+    var generation = new Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration(
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>>());
+    skillRegistry.Changed += (_, _) => generation.Invalidate(Cortex.Contained.Agent.Host.RichPrompt.RichPromptRefreshReasons.SkillChange);
+    return generation;
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.RichPrompt.IRichPromptSource>(sp =>
+{
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    return new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSource(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+        ct => quarantine.GetQuarantinedIdsAsync(ct),
+        skillRegistry);
+});
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.IRichPromptSource>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone,
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot>>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichSystemPromptSection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot>(),
+    () => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().RichSystemPrompt,
+    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
+    sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>>(),
-    sp.GetRequiredService<IStorageState>()));
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>()));
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>(sp =>
     sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>());
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
@@ -1525,7 +1559,8 @@ builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<ExperimentSettingsStore>(),
     sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
     sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<IStorageState>()));
+    sp.GetRequiredService<IStorageState>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>()));
 
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(
@@ -1577,7 +1612,8 @@ builder.Services.AddSingleton(sp =>
         subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>(),
         workingMemory: sp.GetRequiredService<IWorkingMemoryRuntime>(),
         workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>(),
-        memoryIndex: sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>()));
+        memoryIndex: sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>(),
+        richPrompt: sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichSystemPromptSection>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
