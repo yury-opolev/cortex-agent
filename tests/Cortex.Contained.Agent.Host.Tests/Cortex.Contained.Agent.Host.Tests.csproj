@@ -14,10 +14,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cortex.Contained.Agent.Host\Cortex.Contained.Agent.Host.csproj" />
     <ProjectReference Include="..\..\src\Cortex.Contained.Contracts\Cortex.Contained.Contracts.csproj" />
+    <ProjectReference Include="..\Cortex.Contained.TestSupport\Cortex.Contained.TestSupport.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Cortex.Contained.TestSupport" />
     <Using Include="NSubstitute" />
     <Using Include="MemoryMcp.Core.Retrieval" />
     <Using Include="MemoryMcp.Core.Evaluation" />
