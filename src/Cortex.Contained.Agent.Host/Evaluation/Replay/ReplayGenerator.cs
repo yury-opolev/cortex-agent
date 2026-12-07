@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Cortex.Contained.Agent.Host.Evaluation.Labelling;
+using Cortex.Contained.Agent.Host.Llm;
 using Cortex.Contained.Contracts.Llm;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
@@ -39,7 +39,7 @@ public sealed record ReplayGeneration(
 /// tokens (fresh, cache read/write, output), time to first token and total time. Provider errors keep only a status
 /// label; a point after a pause starts with a nonce so it misses the prompt cache like a cold cache would.
 /// </summary>
-public sealed partial class ReplayGenerator
+public sealed class ReplayGenerator
 {
     private readonly ILlmClient llm;
     private readonly ReplayCostMeter meter;
@@ -104,11 +104,7 @@ public sealed partial class ReplayGenerator
             : messages;
 
     /// <summary>"HTTP 529" for an HTTP error, otherwise a generic label (provider messages may carry body text).</summary>
-    internal static string ErrorLabel(string error) =>
-        HttpStatus().Match(error) is { Success: true } status ? "HTTP " + status.Groups[1].Value : "transport error";
-
-    [GeneratedRegex(@"\bHTTP (\d{3})\b")]
-    private static partial Regex HttpStatus();
+    internal static string ErrorLabel(string error) => ProviderErrorLabel.From(error);
 
     private async Task<Outcome> StreamOnceAsync(DecisionPoint point, ReplayConfiguration configuration, IReadOnlyList<LlmMessage> messages, IReadOnlyList<LlmToolDefinition> tools, int maxOutputTokens, CancellationToken cancellationToken)
     {

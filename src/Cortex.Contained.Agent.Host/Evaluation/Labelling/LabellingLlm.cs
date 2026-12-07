@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using Cortex.Contained.Agent.Host.Llm;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Contracts.Llm;
 
@@ -58,7 +58,7 @@ public sealed class LabellingTransportException : Exception
 /// A provider that keeps failing is a <see cref="LabellingTransportException"/>, not "no answer".
 /// Prompts and answers are never logged.
 /// </summary>
-public sealed partial class LabellingLlm
+public sealed class LabellingLlm
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -153,11 +153,7 @@ public sealed partial class LabellingLlm
     }
 
     // "HTTP 429" for an HTTP error, otherwise a generic label: provider messages may carry body text.
-    private static string Status(string? error) =>
-        error is not null && HttpStatus().Match(error) is { Success: true } status ? "HTTP " + status.Groups[1].Value : "transport error";
-
-    [GeneratedRegex(@"^HTTP (\d{3})\b")]
-    private static partial Regex HttpStatus();
+    private static string Status(string? error) => ProviderErrorLabel.From(error);
 
     /// <summary>Waits between failed attempts: 2 s, 4 s, 8 s … (×4 for rate limiting), at most 2 minutes.</summary>
     public static TimeSpan Backoff(int attempt, string? error)
