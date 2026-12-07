@@ -26,11 +26,11 @@ public sealed class RichPromptSourceTests : IDisposable
         File.Delete(this.verdicts);
     }
 
-    private RichPromptSource ApprovingSource(IMemoryManagementService management, SkillRegistry skills)
+    private RichPromptSource ApprovingSource(IMemoryManagementService management, SkillRegistry skills, RichPromptGeneration? generation = null)
     {
         var vetter = Substitute.For<ISkillVetter>();
         vetter.VetAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new SkillVettingResult(SkillVettingStatus.Approved, []));
-        return new RichPromptSource(management, _ => Hidden(), skills, vetter, new SkillVerdictStore(this.verdicts, NullLogger<SkillVerdictStore>.Instance), new FakeTimeProvider(At));
+        return new RichPromptSource(management, _ => Hidden(), skills, vetter, new SkillVerdictStore(this.verdicts, NullLogger<SkillVerdictStore>.Instance), new FakeTimeProvider(At), generation);
     }
 
     private static MemoryItem Memory(string id, string title, string tag, string content) =>
@@ -79,8 +79,10 @@ public sealed class RichPromptSourceTests : IDisposable
     public async Task ListSkillsAsync_ReadsTheFullText()
     {
         var source = this.ApprovingSource(Pages(0), new SkillRegistry(this.skillsRoot));
+        await source.ListSkillsAsync(CancellationToken.None);
+        await source.VettingPass;
 
-        var skill = Assert.Single(await source.ListSkillsAsync(vetPending: true, CancellationToken.None));
+        var skill = Assert.Single(await source.ListSkillsAsync(CancellationToken.None));
 
         Assert.Equal(new RichPromptSkill("focus", "---\nname: focus\ndescription: Deep work\n---\nTurn off notifications.\n"), skill);
     }
@@ -98,7 +100,11 @@ public sealed class RichPromptSourceTests : IDisposable
         var management = Pages(items.Length, items);
         var skills = new SkillRegistry(this.skillsRoot);
         var replay = (await new ReplayKnowledgeBuilder(management, skills).BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 1_000_000, CancellationToken.None)).Text;
-        using var snapshot = new RichPromptSnapshot(this.ApprovingSource(management, skills), new RichPromptGeneration(), new FakeTimeProvider(At), TimeZoneInfo.Utc, NullLogger<RichPromptSnapshot>.Instance);
+        var generation = new RichPromptGeneration();
+        var source = this.ApprovingSource(management, skills, generation);
+        using var snapshot = new RichPromptSnapshot(source, generation, new FakeTimeProvider(At), TimeZoneInfo.Utc, NullLogger<RichPromptSnapshot>.Instance);
+        await snapshot.GetAsync(CancellationToken.None);
+        await source.VettingPass;
 
         var live = (await snapshot.GetAsync(CancellationToken.None))!.Compose(includeTitles: true);
 

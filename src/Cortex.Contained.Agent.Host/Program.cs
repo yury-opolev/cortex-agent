@@ -1543,7 +1543,10 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.RichPrompt.IRichPrompt
         skillRegistry,
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.ISkillVetter>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.SkillVerdictStore>(),
-        sp.GetRequiredService<TimeProvider>());
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.RichPrompt.RichPromptSource>>(),
+        sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping);
 });
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.IRichPromptSource>(),

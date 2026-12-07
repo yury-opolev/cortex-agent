@@ -1,5 +1,6 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.RichPrompt;
 
@@ -10,18 +11,18 @@ public interface IRichPromptSource
     Task<IReadOnlyList<RichPromptMemory>> ListMemoriesAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Every readable skill, by name: the full text of those whose current text the safety check approved, only the name (and
-    /// why) of the rest. With <paramref name="vetPending"/>, a skill with no verdict for its current text is checked now,
-    /// one at a time; a failed check leaves it pending.
+    /// Every readable skill, by name, at once: the full text of those whose current text the safety check approved, only the
+    /// name (and why) of the rest. Skills with no verdict for their current text are vetted by one background pass (never
+    /// awaited; at most one at a time, sequential), which invalidates the snapshot when it stored a verdict.
     /// </summary>
-    Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
 /// <see cref="IRichPromptSource"/> over the memory management listing (read-only; the replay read the same listing) and
 /// the skill registry. Quarantined memories are left out (D10 of the history locator), like the memory index's titles.
 /// </summary>
-public sealed class RichPromptSource : IRichPromptSource
+public sealed partial class RichPromptSource : IRichPromptSource
 {
     /// <summary>Memories per listing page (the replay's page size).</summary>
     internal const int PageSize = 200;
@@ -32,15 +33,25 @@ public sealed class RichPromptSource : IRichPromptSource
     private readonly ISkillVetter? vetter;
     private readonly SkillVerdictStore? verdicts;
     private readonly TimeProvider time;
+    private readonly RichPromptGeneration? generation;
+    private readonly CancellationToken shutdown;
+    private readonly ILogger<RichPromptSource> logger;
+    private int running;
 
-    /// <summary>Creates the source; without a <paramref name="vetter"/> and <paramref name="verdicts"/> no skill text is included.</summary>
+    /// <summary>
+    /// Creates the source; without a <paramref name="vetter"/> and <paramref name="verdicts"/> no skill text is included.
+    /// <paramref name="generation"/> is invalidated when a vetting pass stored a verdict; <paramref name="shutdown"/> stops a pass.
+    /// </summary>
     public RichPromptSource(
         IMemoryManagementService management,
         Func<CancellationToken, Task<IReadOnlySet<string>>> quarantined,
         SkillRegistry? skills,
         ISkillVetter? vetter = null,
         SkillVerdictStore? verdicts = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        RichPromptGeneration? generation = null,
+        ILogger<RichPromptSource>? logger = null,
+        CancellationToken shutdown = default)
     {
         this.management = management;
         this.quarantined = quarantined;
@@ -48,7 +59,13 @@ public sealed class RichPromptSource : IRichPromptSource
         this.vetter = vetter;
         this.verdicts = verdicts;
         this.time = time ?? TimeProvider.System;
+        this.generation = generation;
+        this.shutdown = shutdown;
+        this.logger = logger ?? NullLogger<RichPromptSource>.Instance;
     }
+
+    /// <summary>The latest vetting pass (completed when none runs); for tests.</summary>
+    internal Task VettingPass { get; private set; } = Task.CompletedTask;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<RichPromptMemory>> ListMemoriesAsync(CancellationToken cancellationToken)
@@ -85,31 +102,69 @@ public sealed class RichPromptSource : IRichPromptSource
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(CancellationToken cancellationToken)
     {
-        if (this.skills is null)
-        {
-            return [];
-        }
-
         var listed = new List<RichPromptSkill>();
+        var needed = new List<(RichPromptSkill Skill, string Sha)>();
         foreach (var skill in RichPromptText.ReadSkills(this.skills))
         {
             var sha = SkillVerdictStore.Sha256(skill.Content);
             var verdict = this.verdicts?.Get(skill.Name, sha);
-            if (verdict is null && vetPending && this.vetter is not null && this.verdicts is not null)
+            if (verdict is null)
             {
-                verdict = await this.VetAsync(skill, sha, cancellationToken).ConfigureAwait(false);
+                needed.Add((skill, sha));
             }
 
             var trust = verdict?.Verdict switch { "approved" => SkillTrust.Included, "rejected" => SkillTrust.Rejected, _ => SkillTrust.Pending };
             listed.Add(new RichPromptSkill(skill.Name, trust == SkillTrust.Included ? skill.Content : string.Empty, trust));
         }
 
-        return listed;
+        // Never waited for: a turn must not be delayed by vetting. One pass at a time; its results arrive through an invalidation.
+        if (needed.Count > 0 && this.vetter is not null && this.verdicts is not null && Interlocked.CompareExchange(ref this.running, 1, 0) == 0)
+        {
+            this.VettingPass = Task.Run(() => this.VetPassAsync(needed), CancellationToken.None);
+        }
+
+        return Task.FromResult<IReadOnlyList<RichPromptSkill>>(listed);
     }
 
-    private async Task<SkillVerdict?> VetAsync(RichPromptSkill skill, string sha, CancellationToken cancellationToken)
+    private async Task VetPassAsync(List<(RichPromptSkill Skill, string Sha)> needed)
+    {
+        var stored = 0;
+        try
+        {
+            foreach (var (skill, sha) in needed)
+            {
+                if (await this.VetAsync(skill, sha, this.shutdown).ConfigureAwait(false))
+                {
+                    stored++;
+                }
+            }
+
+            if (stored > 0)
+            {
+                this.generation?.Invalidate(RichPromptRefreshReasons.SkillVetted);
+            }
+
+            var total = needed.Count;
+            this.LogPass(stored, total);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutting down: the skills stay pending for the next start.
+        }
+        catch (Exception ex)
+        {
+            var errorType = ex.GetType().Name;
+            this.LogPassFailed(errorType);
+        }
+        finally
+        {
+            Volatile.Write(ref this.running, 0);
+        }
+    }
+
+    private async Task<bool> VetAsync(RichPromptSkill skill, string sha, CancellationToken cancellationToken)
     {
         SkillVettingResult result;
         try
@@ -118,16 +173,21 @@ public sealed class RichPromptSource : IRichPromptSource
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return false;
         }
 
         if (result.Status == SkillVettingStatus.Pending)
         {
-            return null;
+            return false;
         }
 
-        var verdict = new SkillVerdict(sha, result.Status == SkillVettingStatus.Approved ? "approved" : "rejected", result.Rules, this.time.GetUtcNow());
-        this.verdicts!.Put(skill.Name, verdict);
-        return verdict;
+        this.verdicts!.Put(skill.Name, new SkillVerdict(sha, result.Status == SkillVettingStatus.Approved ? "approved" : "rejected", result.Rules, this.time.GetUtcNow()));
+        return true;
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[rich-prompt] skill vetting pass: {Stored} of {Total} skills got a verdict")]
+    private partial void LogPass(int stored, int total);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "[rich-prompt] skill vetting pass failed: {ErrorType}; the skills stay pending")]
+    private partial void LogPassFailed(string errorType);
 }

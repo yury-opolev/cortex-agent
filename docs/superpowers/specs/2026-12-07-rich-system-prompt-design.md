@@ -230,3 +230,11 @@ to their original code), `SkillRegistry.ReadSkillDocuments`, the post-write vett
 - **Rendering.** Approved: full text inside `<skills_reference>`; rejected: `### name (not included: failed the safety check)`; pending: `### name (not included: safety check pending)`.
 - **Limits.** `run_command` (not parsed) can reach the state volume; a skill with a duplicate frontmatter name shares one verdict slot (the by-name read is the replay's
   existing behaviour).
+
+### A5 — Vetting runs in the background and never delays a turn (owner decision, replaces A4's "When"/"Cost")
+
+Voice sessions cannot wait for LLM calls. `RichPromptSource.ListSkillsAsync(ct)` returns at once: skills with no verdict for their current text are `pending`. When any
+need vetting it starts ONE background pass (`Interlocked` single flight; concurrent builds start none) that vets them sequentially and, when it stored at least one verdict,
+calls `RichPromptGeneration.Invalidate("skill_vetted")` so the next turn rebuilds with the results. The pass uses the host's `ApplicationStopping` token (a stop leaves the
+skills pending); failures are logged by error type only and leave the skills pending; the next build starts a new pass (a pass that stored nothing does not invalidate, so there
+is no loop). `vetPending` is gone from `IRichPromptSource`.

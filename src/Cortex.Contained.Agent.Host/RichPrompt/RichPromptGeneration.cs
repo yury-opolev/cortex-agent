@@ -22,6 +22,9 @@ public static class RichPromptRefreshReasons
 
     /// <summary>The owner switched the rich system prompt on.</summary>
     public const string SwitchOn = "switch_on";
+
+    /// <summary>A background vetting pass stored a skill verdict.</summary>
+    public const string SkillVetted = "skill_vetted";
 }
 
 /// <summary>

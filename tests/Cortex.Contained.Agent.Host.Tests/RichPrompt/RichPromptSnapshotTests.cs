@@ -69,7 +69,6 @@ public sealed class RichPromptSnapshotTests : IDisposable
 
         Assert.DoesNotContain("Gym plan", content!.Titles, StringComparison.Ordinal);
         Assert.Equal(2, this.source.ListCalls);
-        Assert.Equal([true, false], this.source.VetRequests);
     }
 
     [Fact]

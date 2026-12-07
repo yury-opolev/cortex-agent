@@ -11,8 +11,6 @@ internal sealed class FakeRichPromptSource : IRichPromptSource
 
     public int ListCalls { get; private set; }
 
-    public List<bool> VetRequests { get; } = [];
-
     public Action? OnList { get; set; }
 
     public Exception? Failure { get; set; }
@@ -30,9 +28,8 @@ internal sealed class FakeRichPromptSource : IRichPromptSource
         return Task.FromResult(copy);
     }
 
-    public Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(bool vetPending, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<RichPromptSkill>> ListSkillsAsync(CancellationToken cancellationToken)
     {
-        this.VetRequests.Add(vetPending);
         IReadOnlyList<RichPromptSkill> copy = [.. this.Skills];
         return Task.FromResult(copy);
     }

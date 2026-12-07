@@ -88,9 +88,11 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
   obfuscated instructions, fishing for credentials. Normal behaviour (rest-timer cues to `discord-voice`, messages to the
   owner's own channels, web lookups, scheduling, memory, sandbox file/coding tasks, formatting, personas) is safe, and doubt
   means safe. `unsafe` counts only with an `evidence` quote (at least 8 characters) that really appears in the document;
-  without one the skill is approved. Unparseable, failed or oversized (> 100,000 characters) = pending. Each snapshot build
-  vets, one at a time, every skill with no verdict for its current text (so the first build after deploy vets them all
-  once; later only new or changed ones; a failure stays pending and is retried at the next refresh). In the prompt:
+  without one the skill is approved. Unparseable, failed or oversized (> 100,000 characters) = pending. Vetting never delays
+  a turn: a build shows every skill with no verdict for its current text as pending and starts ONE background pass (single
+  flight, sequential, stopped at shutdown) that vets them; when it stored a verdict it invalidates the snapshot, so the next
+  turn includes the approved skills (the first build after deploy starts the pass for all existing skills; later only new or
+  changed ones; a failure stays pending and the next build retries). In the prompt:
   approved → full text; `rejected` → `### name (not included: failed the safety check)`; pending →
   `### name (not included: safety check pending)`. Logs carry a name hash, the verdict, rule names and sizes only.
   Not covered: `run_command` can still reach the state volume (shell commands are not parsed; guild-tools follow-up).- **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
