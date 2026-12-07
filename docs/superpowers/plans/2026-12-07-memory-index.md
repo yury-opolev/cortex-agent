@@ -2116,6 +2116,8 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
 Run: `dotnet test tests/Cortex.Contained.Agent.Host.Tests --filter "FullyQualifiedName~MemoryIndexStepTests"`
 Expected: PASS (17 tests).
 
+> **As implemented:** in `MemoryIndexStepTests` the `Store` helper is typed `MessageStore` (not `IMemoryIndexStore`): CA1859 is an error in this build. It is still passed to the step as `IMemoryIndexStore`.
+
 - [ ] **Step 5: Commit**
 
 ```powershell

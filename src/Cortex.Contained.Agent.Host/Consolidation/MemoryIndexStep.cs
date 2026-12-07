@@ -1,0 +1,147 @@
+using Cortex.Contained.Agent.Host.MemoryIndex;
+
+namespace Cortex.Contained.Agent.Host.Consolidation;
+
+/// <summary>
+/// (c3) Memory index (Phase 3): one call groups the titles of every non-quarantined memory into a compact topic map
+/// (<c>- topic: keyword, …</c>) that the prompt shows on every turn, so the agent knows when a memory search is worth doing.
+/// Memory disabled → the index is cleared without a call; an unchanged set of (id, title) pairs (SHA-256 fingerprint) → no
+/// call; zero memories → an empty index without a call. Code validates the output (<see cref="MemoryIndexValidator"/>) and
+/// keeps the previous index on any failure; nothing is truncated. Writes are optimistic, so a reset during the call drops
+/// the build. Logs, counters and metrics carry counts, versions and rule names only.
+/// </summary>
+public sealed partial class MemoryIndexStep : IConsolidationStep
+{
+    private const string CounterPrefix = "index_";
+
+    private readonly IMemoryIndexSource source;
+    private readonly IMemoryIndexStore store;
+    private readonly ConsolidationLlm llm;
+    private readonly Func<bool> memoryEnabled;
+    private readonly Func<ConsolidationOptions> options;
+    private readonly ILogger<MemoryIndexStep> logger;
+    private readonly ConsolidationMetrics? metrics;
+
+    /// <summary>Creates the step.</summary>
+    public MemoryIndexStep(
+        IMemoryIndexSource source,
+        IMemoryIndexStore store,
+        ConsolidationLlm llm,
+        Func<bool> memoryEnabled,
+        Func<ConsolidationOptions> options,
+        ILogger<MemoryIndexStep> logger,
+        ConsolidationMetrics? metrics = null)
+    {
+        this.source = source;
+        this.store = store;
+        this.llm = llm;
+        this.memoryEnabled = memoryEnabled;
+        this.options = options;
+        this.logger = logger;
+        this.metrics = metrics;
+    }
+
+    /// <inheritdoc />
+    public string Name => ConsolidationSteps.Index;
+
+    /// <inheritdoc />
+    public async Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var counts = new StepCounts();
+        var latest = await this.store.GetLatestMemoryIndexAsync(cancellationToken).ConfigureAwait(false);
+        if (!this.memoryEnabled())
+        {
+            counts.Add("skipped_memory_disabled");
+            if (latest is { IsMarker: false })
+            {
+                var deleted = await this.store.ClearMemoryIndexAsync(MemoryIndexClearReasons.MemoryDisabled, context.Clock.UtcNow, cancellationToken).ConfigureAwait(false);
+                this.Count(counts, MemoryIndexOutcomes.Cleared);
+                this.LogCleared(deleted);
+            }
+
+            return StepResult.Done(counts.Snapshot());
+        }
+
+        var titles = await this.source.ListTitlesAsync(cancellationToken).ConfigureAwait(false);
+        counts.Add("memories", titles.Count);
+        var fingerprint = MemoryIndexTitles.Fingerprint(titles);
+        var current = latest is { IsMarker: false } ? latest : null;
+        if (current is not null && string.Equals(current.Fingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            this.Count(counts, MemoryIndexOutcomes.Unchanged);
+            this.LogUnchanged(current.Version, titles.Count);
+            return StepResult.Done(counts.Snapshot());
+        }
+
+        var expected = latest?.Version ?? 0;
+        if (titles.Count == 0)
+        {
+            counts.Add("index_empty");
+            await this.WriteAsync(new MemoryIndexVersion(expected + 1, string.Empty, fingerprint, 0, context.Clock.UtcNow, MemoryIndexSources.Nightly), expected, counts, cancellationToken).ConfigureAwait(false);
+            return StepResult.Done(counts.Snapshot());
+        }
+
+        var userPrompt = MemoryIndexPrompt.BuildUserPrompt(current?.Content ?? string.Empty, titles);
+        var result = await this.llm.CompleteAsync(this.Name, MemoryIndexPrompt.SystemPrompt, userPrompt, context, MemoryIndexPrompt.MaxOutputTokens, cancellationToken).ConfigureAwait(false);
+        if (result.ShouldStop)
+        {
+            return StepResult.Stopped(result.StopStatus, null, counts.Snapshot());
+        }
+
+        if (!result.IsOk)
+        {
+            this.Count(counts, MemoryIndexOutcomes.Failed);
+            return StepResult.Done(counts.Snapshot());
+        }
+
+        var output = result.Content!;
+        var validation = MemoryIndexValidator.Validate(output, titles.Count, this.options().MemoryIndexRunawayChars, result.FinishReason);
+        if (!validation.IsValid)
+        {
+            var rule = validation.Rule!;
+            this.Count(counts, MemoryIndexOutcomes.Rejected);
+            counts.Add(CounterPrefix + MemoryIndexOutcomes.Rejected + "_" + rule);
+            this.LogRejected(rule, output.Length, expected);
+            return StepResult.Done(counts.Snapshot());
+        }
+
+        await this.WriteAsync(new MemoryIndexVersion(expected + 1, validation.Content, fingerprint, titles.Count, context.Clock.UtcNow, MemoryIndexSources.Nightly), expected, counts, cancellationToken).ConfigureAwait(false);
+        return StepResult.Done(counts.Snapshot());
+    }
+
+    private async Task WriteAsync(MemoryIndexVersion version, int expected, StepCounts counts, CancellationToken cancellationToken)
+    {
+        if (!await this.store.TryWriteMemoryIndexAsync(version, expected, cancellationToken).ConfigureAwait(false))
+        {
+            this.Count(counts, MemoryIndexOutcomes.Conflict);
+            this.LogConflict(expected);
+            return;
+        }
+
+        this.Count(counts, MemoryIndexOutcomes.Built);
+        var lines = version.Content.Length == 0 ? 0 : version.Content.Split('\n').Length;
+        this.LogBuilt(version.Version, version.MemoryCount, lines, version.Content.Length);
+    }
+
+    private void Count(StepCounts counts, string outcome)
+    {
+        counts.Add(CounterPrefix + outcome);
+        this.metrics?.MemoryIndex(outcome);
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory index v{Version} built from {MemoryCount} memories: {Lines} topic line(s), {Chars} chars")]
+    private partial void LogBuilt(int version, int memoryCount, int lines, int chars);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory index v{Version} unchanged ({MemoryCount} memories, same titles)")]
+    private partial void LogUnchanged(int version, int memoryCount);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "[consolidation] memory index output rejected by rule {Rule} ({Chars} chars); v{Version} kept")]
+    private partial void LogRejected(string rule, int chars, int version);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory index build dropped: cleared during the call (expected v{Expected})")]
+    private partial void LogConflict(int expected);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory disabled: memory index cleared ({Deleted} version(s))")]
+    private partial void LogCleared(int deleted);
+}

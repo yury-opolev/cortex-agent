@@ -19,6 +19,7 @@ public sealed class ConsolidationMetrics : IDisposable
     private readonly Counter<long> opsDropped;
     private readonly Counter<long> memoryVerify;
     private readonly Counter<long> verifyBlocked;
+    private readonly Counter<long> memoryIndex;
 
     /// <summary>Creates the instruments.</summary>
     public ConsolidationMetrics()
@@ -33,6 +34,7 @@ public sealed class ConsolidationMetrics : IDisposable
         this.opsDropped = this.meter.CreateCounter<long>("consolidation.ops_dropped");
         this.memoryVerify = this.meter.CreateCounter<long>("consolidation.memory_verify");
         this.verifyBlocked = this.meter.CreateCounter<long>("consolidation.verify_blocked");
+        this.memoryIndex = this.meter.CreateCounter<long>("consolidation.memory_index");
     }
 
     /// <summary>A run ended with <paramref name="status"/>.</summary>
@@ -66,6 +68,9 @@ public sealed class ConsolidationMetrics : IDisposable
 
     /// <summary>A verify change was refused by <paramref name="guard"/> (a <see cref="VerifyGuardNames"/> value).</summary>
     public void VerifyBlocked(string guard) => this.verifyBlocked.Add(1, new KeyValuePair<string, object?>("guard", guard));
+
+    /// <summary>A memory_index run ended with <paramref name="outcome"/> (a <c>MemoryIndexOutcomes</c> value).</summary>
+    public void MemoryIndex(string outcome) => this.memoryIndex.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
 
     /// <inheritdoc />
     public void Dispose() => this.meter.Dispose();
