@@ -859,8 +859,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // Working memory: a content-free trigger; the update runs in the background, never on the reply path.
             this.NotifyWorkingMemory(message, turn);
         }
+        catch (OperationCanceledException) when (generationToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // Voice barge-in, /stop or another abort: the owner ended this turn. It is not an error, and the session
+            // loop goes on with the next message (rethrowing would end the loop and log the cancellation as a failure).
+            this.LogGenerationCancelled(session.ConversationId);
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled, segmentDelivered: false), sent: null).ConfigureAwait(false);
+        }
         catch (OperationCanceledException)
         {
+            // Shutdown (the session loop ends quietly) or a cancellation nobody requested (the loop logs it as an error).
             this.LogGenerationCancelled(session.ConversationId);
             await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
                 ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled, segmentDelivered: false), sent: null).ConfigureAwait(false);
@@ -2638,7 +2647,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     [LoggerMessage(Level = LogLevel.Information, Message = "Tool calls requested for {ConversationId}: count={ToolCallCount}, round={Round}")]
     private partial void LogToolCallsRequested(string conversationId, int toolCallCount, int round);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Generation cancelled for {ConversationId}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Generation cancelled for {ConversationId}")]
     private partial void LogGenerationCancelled(string conversationId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Generation error for {ConversationId}: {ErrorMessage}")]

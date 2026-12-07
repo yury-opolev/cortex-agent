@@ -9,6 +9,7 @@ using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Llm;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -29,7 +30,8 @@ internal static class ContextRuntimeHarness
         StateSnapshotBuilder? stateSnapshots = null,
         IConversationDigestStore? digests = null,
         Cortex.Contained.Agent.Host.WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
-        Cortex.Contained.Agent.Host.WorkingMemory.WorkingMemoryTail? workingMemoryTail = null)
+        Cortex.Contained.Agent.Host.WorkingMemory.WorkingMemoryTail? workingMemoryTail = null,
+        ILogger<AgentRuntime>? logger = null)
     {
         var activeChannelStore = new ActiveChannelStore();
         var toolRegistry = new ToolRegistry(tools ?? [], activeChannelStore, NullLogger<ToolRegistry>.Instance);
@@ -45,7 +47,7 @@ internal static class ContextRuntimeHarness
         return new AgentRuntime(
             sessions, llm, toolRegistry, new SessionConfig(), channel,
             bridgeAccessor, activeChannelStore, Substitute.For<IHttpClientFactory>(),
-            Path.GetTempPath(), Path.GetTempPath(), NullLogger<AgentRuntime>.Instance,
+            Path.GetTempPath(), Path.GetTempPath(), logger ?? NullLogger<AgentRuntime>.Instance,
             new ModelProvider(), imageAging,
             messageStore: Substitute.For<IMessageStore>(),
             ownerClock: clock,
