@@ -32,7 +32,7 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
     private static readonly TimeSpan RecordRetention = TimeSpan.FromDays(7);
 
     /// <summary>Current schema version. Bump when adding migrations.</summary>
-    private const int CurrentSchemaVersion = 4;
+    private const int CurrentSchemaVersion = 5;
 
     /// <summary>
     /// Initialises the subagent session store, opening the SQLite database at <paramref name="stateRoot"/>/subagents/subagents.db.
@@ -59,7 +59,7 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
         var version = GetSchemaVersion();
         if (version == 0)
         {
-            this.CreateVersion4Schema();
+            this.CreateVersion5Schema();
             return;
         }
 
@@ -78,6 +78,12 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
         if (version == 3)
         {
             this.MigrateVersion3ToVersion4();
+            version = 4;
+        }
+
+        if (version == 4)
+        {
+            this.MigrateVersion4ToVersion5();
             return;
         }
 
@@ -115,16 +121,36 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
         cmd.ExecuteNonQuery();
         transaction.Commit();
 
-        this.LogSchemaMigrated(3, CurrentSchemaVersion);
+        this.LogSchemaMigrated(3, 4);
     }
 
     /// <summary>
-    /// Creates the complete v4 schema on a fresh (version 0) database. Crash-idempotent:
+    /// Migrates v4 to v5 non-destructively: adds <c>origin_channel</c> (the channel a re-pointed task started from;
+    /// NULL = <c>parent_channel</c> is where it started, which is true of every existing row).
+    /// </summary>
+    private void MigrateVersion4ToVersion5()
+    {
+        using var transaction = this.Connection.BeginTransaction();
+        using var cmd = this.Connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            ALTER TABLE subagent_tasks ADD COLUMN origin_channel TEXT;
+
+            PRAGMA user_version = 5;
+            """;
+        cmd.ExecuteNonQuery();
+        transaction.Commit();
+
+        this.LogSchemaMigrated(4, 5);
+    }
+
+    /// <summary>
+    /// Creates the complete v5 schema on a fresh (version 0) database. Crash-idempotent:
     /// every CREATE uses IF NOT EXISTS and the create + <c>user_version</c> stamp run in one
     /// transaction, so a crash mid-bootstrap on a fresh DB re-runs cleanly instead of
     /// crash-looping on "table already exists".
     /// </summary>
-    private void CreateVersion4Schema()
+    private void CreateVersion5Schema()
     {
         using var transaction = this.Connection.BeginTransaction();
         using var cmd = this.Connection.CreateCommand();
@@ -157,7 +183,8 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
                 last_progress_at        TEXT NOT NULL,
                 restart_count           INTEGER NOT NULL DEFAULT 0,
                 depth                   INTEGER NOT NULL DEFAULT 0,
-                parent_task_id          TEXT
+                parent_task_id          TEXT,
+                origin_channel          TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_subagent_active
@@ -179,7 +206,7 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
                 ON subagent_tasks(notification_state, completed_at)
                 WHERE notification_state IN ('pending', 'enqueued');
 
-            PRAGMA user_version = 4;
+            PRAGMA user_version = 5;
             """;
         cmd.ExecuteNonQuery();
         transaction.Commit();
@@ -261,7 +288,7 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
         cmd.ExecuteNonQuery();
         transaction.Commit();
 
-        this.LogSchemaMigrated(2, CurrentSchemaVersion);
+        this.LogSchemaMigrated(2, 3);
     }
 
     // ── CRUD ─────────────────────────────────────────────────────────────
@@ -581,7 +608,9 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
     /// Update a task's parent conversation/channel. Used when the user moves a
     /// conversation across channels via <c>transfer_session</c> — without
     /// repointing, the subagent's completion trigger would land in the
-    /// original (now-abandoned) conversation. No-op if the task id is unknown.
+    /// original (now-abandoned) conversation. The channel the task started from is
+    /// kept in <c>origin_channel</c> (the first one, across repeated transfers).
+    /// No-op if the task id is unknown.
     /// </summary>
     public void RepointParent(string taskId, string newParentConversation, string newParentChannel)
     {
@@ -594,7 +623,8 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
             using var cmd = this.Connection.CreateCommand();
             cmd.CommandText = """
                 UPDATE subagent_tasks
-                SET parent_conversation = $parentConversation,
+                SET origin_channel = COALESCE(origin_channel, parent_channel),
+                    parent_conversation = $parentConversation,
                     parent_channel = $parentChannel
                 WHERE task_id = $taskId
                 """;
@@ -1220,6 +1250,8 @@ public sealed partial class SubagentSessionStore : SqliteStoreBase, ISubagentSta
             Depth = reader.GetInt32(reader.GetOrdinal("depth")),
             ParentTaskId = reader.IsDBNull(reader.GetOrdinal("parent_task_id"))
                 ? null : reader.GetString(reader.GetOrdinal("parent_task_id")),
+            OriginChannel = reader.IsDBNull(reader.GetOrdinal("origin_channel"))
+                ? null : reader.GetString(reader.GetOrdinal("origin_channel")),
             });
         }
 

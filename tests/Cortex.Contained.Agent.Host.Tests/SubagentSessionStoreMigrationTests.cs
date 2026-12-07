@@ -49,7 +49,7 @@ public class SubagentSessionStoreMigrationTests : IDisposable
         Assert.NotNull(store.GetById("sa-completed"));
         Assert.NotNull(store.GetById("sa-failed"));
         Assert.NotNull(store.GetById("sa-cancelled"));
-        Assert.Equal(4, ReadUserVersion());
+        Assert.Equal(5, ReadUserVersion());
         Assert.Equal("ok", store.GetById("sa-completed")!.Result);
     }
 
@@ -141,11 +141,11 @@ public class SubagentSessionStoreMigrationTests : IDisposable
         using var reopened = CreateStore();
 
         Assert.NotNull(reopened.GetById("sa-pre-crash"));
-        Assert.Equal(4, ReadUserVersion());
+        Assert.Equal(5, ReadUserVersion());
     }
 
     [Fact]
-    public void Constructor_NewDatabase_CreatesVersion4Schema()
+    public void Constructor_NewDatabase_CreatesVersion5Schema()
     {
         using (var store = CreateStore())
         {
@@ -189,7 +189,7 @@ public class SubagentSessionStoreMigrationTests : IDisposable
             Assert.Equal(5, reloaded.GoalConsumedContinuations);
         }
 
-        Assert.Equal(4, ReadUserVersion());
+        Assert.Equal(5, ReadUserVersion());
     }
 
     // ── Migration from v2 ────────────────────────────────────────────────
@@ -217,7 +217,7 @@ public class SubagentSessionStoreMigrationTests : IDisposable
         Assert.Null(queued.GoalMaxContinuations);
         Assert.Equal(TimeSpan.Zero, queued.GoalConsumedElapsed);
         Assert.Equal(0, queued.GoalConsumedContinuations);
-        Assert.Equal(4, ReadUserVersion());
+        Assert.Equal(5, ReadUserVersion());
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -377,7 +377,7 @@ public class SubagentSessionStoreMigrationTests : IDisposable
     }
 
     [Fact]
-    public void Constructor_V3Database_MigratesToV4WithoutDroppingTasks()
+    public void Constructor_V3Database_MigratesToCurrentWithoutDroppingTasks()
     {
         SeedV3Database(conn =>
         {
@@ -396,7 +396,41 @@ public class SubagentSessionStoreMigrationTests : IDisposable
         // Everything that existed before nesting was, by definition, a top-level task.
         Assert.Equal(0, queued.Depth);
         Assert.Null(queued.ParentTaskId);
-        Assert.Equal(4, ReadUserVersion());
+        Assert.Equal(5, ReadUserVersion());
+    }
+
+    [Fact]
+    public void Constructor_V4Database_AddsTheOriginChannelColumn_AndKeepsTasks()
+    {
+        using (var store = CreateStore())
+        {
+            store.Create(new SubagentTask
+            {
+                TaskId = "sa-v4",
+                ParentConversation = "discord-guild",
+                ParentChannel = "discord-guild",
+                Description = "d",
+                Prompt = "p",
+                State = SubagentTaskState.Queued,
+                LastProgressAt = DateTimeOffset.UtcNow,
+            });
+        }
+
+        // Turn the fresh database back into a v4 one (no origin_channel column).
+        using (var conn = new SqliteConnection($"Data Source={DatabasePath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "ALTER TABLE subagent_tasks DROP COLUMN origin_channel; PRAGMA user_version = 4;";
+            cmd.ExecuteNonQuery();
+        }
+
+        using var reopened = CreateStore();
+
+        Assert.Equal(5, ReadUserVersion());
+        var task = reopened.GetById("sa-v4");
+        Assert.NotNull(task);
+        Assert.Null(task.OriginChannel);
     }
 
     /// <summary>Creates a v3-schema database exactly as the previous store version would have.</summary>

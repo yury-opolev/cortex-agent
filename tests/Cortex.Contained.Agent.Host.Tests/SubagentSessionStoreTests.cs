@@ -700,6 +700,20 @@ public class SubagentSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void RepointParent_KeepsTheChannelTheTaskStartedFrom_AcrossTransfers()
+    {
+        _store.Create(CreateTask("sa-rep-004", "From the guild", parentConversation: "discord-guild", parentChannel: "discord-guild"));
+        _store.Create(CreateTask("sa-rep-005", "Never moved"));
+
+        _store.RepointParent("sa-rep-004", "discord-dm", "discord-dm");
+        _store.RepointParent("sa-rep-004", "discord-voice-default", "discord-voice");
+
+        var moved = _store.GetById("sa-rep-004")!;
+        Assert.Equal(("discord-voice", "discord-guild"), (moved.ParentChannel, moved.OriginChannel));
+        Assert.Null(_store.GetById("sa-rep-005")!.OriginChannel);
+    }
+
+    [Fact]
     public void RepointParent_UnknownTaskId_NoOp()
     {
         // Should not throw and should not affect any rows.
