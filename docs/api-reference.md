@@ -212,7 +212,7 @@ Update memory settings at runtime. Takes effect immediately (no restart).
 | `KeepQuarantinedMemory(memoryId)` | Keep a quarantined memory |
 | `GetMemoryIndex()` | The memory index (`MemoryIndexViewDto`: `available`, `version`, `content`, `memoryCount`, `builtAt`); empty (`version` 0, `builtAt` null) when none is built, it was cleared, or it is empty because there are no memories |
 
-`ClearAllMemories`, `ClearAll` and `ImportMemories` (also via `ImportAll`) clear the memory index (event `memory_index_cleared`); so do a history purge that deletes dependent memories and the quarantine bulk delete (`DeleteQuarantinedMemories`) when they delete at least one memory. The next nightly run rebuilds it.
+`ClearAllMemories`, `ClearAll` and `ImportMemories` (also via `ImportAll`) clear the memory index (event `memory_index_cleared`); so do a history purge that deletes dependent memories and the quarantine bulk delete (`DeleteQuarantinedMemories`) when they delete at least one memory. Every single memory deletion (`DeleteMemory`, the agent's `memory_delete`, consolidation, compaction) and every title edit (`UpdateMemory`, `memory_update`; for an untitled memory a content edit that changes its first 80 characters) clears it too, through a decorator on `IMemoryService`. The next nightly run rebuilds it.
 
 #### `PurgeHistory(HistoryPurgeRequestDto)` -> `HistoryPurgeResultDto`
 

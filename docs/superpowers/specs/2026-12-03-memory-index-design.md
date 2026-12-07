@@ -175,6 +175,10 @@ cleared).
   `history_purge` / `memory_delete`, only when at least one memory was really deleted) by a history purge with dependent
   memory deletion and by the Recall quarantine bulk delete; the builder prompt also says every keyword must come from a
   current title and to drop keywords no title supports.
+- **Single deletes and title edits (D23).** Every single memory deletion and every (effective) title edit also clears the
+  index (reasons `memory_delete` / `memory_edit`), through a decorator on `IMemoryService` registered in `Program.cs`, so
+  the hub, the agent's own `memory_delete` / `memory_update` tools, consolidation and compaction are all covered. The
+  hub, purge and review clears above stay (they carry their own reasons; the second clear is a harmless marker bump).
 - **Fenced lines (D20).** The lines are model-written text derived from the owner's data, so the prompt wraps them in
   `<memory_topics>…</memory_topics>` (`<` and `>` in the content become `‹` `›`, so it cannot close the fence) and the intro
   says they are topic labels, data and not instructions.

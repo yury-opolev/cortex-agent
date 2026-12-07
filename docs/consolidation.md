@@ -84,8 +84,11 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the
    encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
    memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
-   `index_conflict`) and the next night rebuilds. A history purge that deletes dependent memories (`dependentMemories=delete`)
-   and the Recall quarantine bulk delete clear it too (the index would keep the deleted memories' keywords); a purge that
+   `index_conflict`) and the next night rebuilds. Any single memory deletion or title edit clears it as well (a decorator on
+   `IMemoryService`, so the hub, the agent's own tools, consolidation and compaction are all covered; an untitled
+   memory's content edit counts because its stand-in title is its content), and so do a history purge that deletes
+   dependent memories (`dependentMemories=delete`)
+   and the Recall quarantine bulk delete (the index would keep the deleted memories' keywords); a purge that
    only quarantines needs nothing. Owner view:
    Recall page → "What Emma knows about".
 5. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a

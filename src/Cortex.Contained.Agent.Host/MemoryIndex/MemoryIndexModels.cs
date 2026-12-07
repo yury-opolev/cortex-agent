@@ -31,8 +31,11 @@ public static class MemoryIndexClearReasons
     /// <summary>A history purge deleted the memories that depended on the purged messages.</summary>
     public const string HistoryPurge = "history_purge";
 
-    /// <summary>The owner deleted quarantined memories on the Recall page.</summary>
+    /// <summary>The owner deleted quarantined memories on the Recall page, or any memory was deleted (owner, agent tool, consolidation).</summary>
     public const string MemoryDelete = "memory_delete";
+
+    /// <summary>A memory's title (or an untitled memory's first 80 content characters) was edited.</summary>
+    public const string MemoryEdit = "memory_edit";
 }
 
 /// <summary>Outcomes of a <c>memory_index</c> run (metric tag <c>outcome</c>; step counter <c>index_&lt;outcome&gt;</c>).</summary>

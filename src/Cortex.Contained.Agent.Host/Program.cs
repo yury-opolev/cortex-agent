@@ -509,6 +509,16 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Agent.SubagentMessageR
 // --- Memory Services (MemoryMcp.Core) ---
 builder.Services.AddMemoryMcpCore(builder.Configuration);
 
+// Every deletion or title edit — owner, agent tools, consolidation, compaction — drops the memory index, which keeps
+// topic keywords of the memories it was built from. Decorates the registered IMemoryService so all callers are covered.
+{
+    var memoryServiceDescriptor = builder.Services.Single(d => d.ServiceType == typeof(IMemoryService));
+    builder.Services.Remove(memoryServiceDescriptor);
+    builder.Services.AddSingleton<IMemoryService>(sp => new Cortex.Contained.Agent.Host.MemoryIndex.IndexClearingMemoryService(
+        (IMemoryService)ActivatorUtilities.CreateInstance(sp, memoryServiceDescriptor.ImplementationType!),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>()));
+}
+
 // --- Encryption at rest of the memory store (memory.db + *.memory.data) under the tenant key (D4) ---
 if (storageEncryption.Enabled)
 {
