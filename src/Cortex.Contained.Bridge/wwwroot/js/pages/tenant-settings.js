@@ -54,7 +54,7 @@ function tenantSettingsPage() {
         decidingProposal: false,
         consolidation: { enabled: true, startTime: "03:30", windowEnd: "06:00", autoApplyLowRisk: false, maxLlmCalls: 60, timeZone: "", pendingProposals: 0, lastRun: null },
         savingConsolidation: false,
-        experiments: { workingMemory: false, compactWindow: false, longCacheTtl: false, tailPlacement: "after", overridden: [] },
+        experiments: { workingMemory: false, compactWindow: false, longCacheTtl: false, tailPlacement: "after", richSystemPrompt: false, overridden: [] },
         savingExperiments: false,
         experimentsError: "",
         newMuteKeywords: "",
@@ -508,6 +508,7 @@ function tenantSettingsPage() {
                     compactWindow: this.experiments.compactWindow,
                     longCacheTtl: this.experiments.longCacheTtl,
                     tailPlacement: this.experiments.tailPlacement,
+                    richSystemPrompt: this.experiments.richSystemPrompt,
                 });
                 this.experiments = result.settings;
                 Alpine.store("toast").success("Experiments saved");

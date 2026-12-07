@@ -23,6 +23,10 @@ with the call (name and arguments) and judged on it.
 Matrix: models (default `claude-opus-5.5`, `claude-sonnet-5.5`) × 4 settings = 8 configurations; per model 4
 comparisons: S1 vs S0, S2 vs S0, S2 vs S1, S1B vs S1.
 
+The live agent runs S1 with Settings → Experiments: Working memory + Smaller verbatim window + Rich system prompt
+(`docs/working-memory.md`). The live section uses the same topic, title and skill rules (`RichPromptText`), fences the
+titles as data and is never cut.
+
 Working memory is rebuilt by replaying the reflector over every private-channel turn completed before the point
 (cross-channel, time-ordered), with the live update delay: an update is visible only `UpdateLagSeconds` (5) after the
 turn that triggered it, exactly like the single live background consumer. Its block is

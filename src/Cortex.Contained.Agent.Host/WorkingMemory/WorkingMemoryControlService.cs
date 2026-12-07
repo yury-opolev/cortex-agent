@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent.Context;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 
@@ -13,16 +14,19 @@ public sealed class WorkingMemoryControlService
     private readonly Func<WorkingMemoryOptions> effective;
     private readonly TimeProvider time;
     private readonly IStorageState? storage;
+    private readonly RichPromptGeneration? richPrompt;
 
-    /// <summary>Creates the service.</summary>
+    /// <summary>Creates the service; <paramref name="richPrompt"/> (optional) is invalidated when the rich system prompt is switched on.</summary>
     public WorkingMemoryControlService(
         IWorkingMemoryStore store,
         IWorkingMemoryRuntime runtime,
         ExperimentSettingsStore settings,
         Func<WorkingMemoryOptions> effective,
         TimeProvider time,
-        IStorageState? storage = null)
+        IStorageState? storage = null,
+        RichPromptGeneration? richPrompt = null)
     {
+        this.richPrompt = richPrompt;
         this.store = store;
         this.runtime = runtime;
         this.settings = settings;
@@ -81,6 +85,7 @@ public sealed class WorkingMemoryControlService
             CompactWindow = options.CompactWindow,
             LongCacheTtl = options.LongCacheTtl,
             TailPlacement = options.TailPlacement == TailPlacement.Before ? "before" : "after",
+            RichSystemPrompt = options.RichSystemPrompt,
             Overridden = ExperimentSettings.OverriddenNames(this.settings.Current),
         };
     }
@@ -106,6 +111,7 @@ public sealed class WorkingMemoryControlService
             }
         }
 
+        var wasRich = this.effective().RichSystemPrompt;
         var result = this.settings.Apply(
             new ExperimentOverrides
             {
@@ -113,8 +119,15 @@ public sealed class WorkingMemoryControlService
                 CompactWindow = patch.CompactWindow,
                 LongCacheTtl = patch.LongCacheTtl,
                 TailPlacement = placement,
+                RichSystemPrompt = patch.RichSystemPrompt,
             },
             patch.ResetToDefaults);
+        if (result.Applied && !wasRich && this.effective().RichSystemPrompt)
+        {
+            // Switched on: start from a fresh snapshot rather than one built before the switch was last turned off.
+            this.richPrompt?.Invalidate(RichPromptRefreshReasons.SwitchOn);
+        }
+
         return new ExperimentSettingsUpdateResultDto { Applied = result.Applied, Errors = result.Errors, Settings = this.GetExperiments() };
     }
 }

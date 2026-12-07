@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Evaluation.Replay;
@@ -49,34 +50,22 @@ public sealed class ReplayKnowledgeBuilder
         }
 
         var laterTouched = items.Count(m => m.UpdatedAt >= asOf);
-        var topics = items.GroupBy(Topic, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
+        var topics = RichPromptText.GroupByTopic(items, m => RichPromptText.Topic(m.Tags));
         var builder = new StringBuilder();
         if (topics.Count > 0)
         {
             builder.Append(CultureInfo.InvariantCulture, $"## Memory topic index\nWhat your long-term memory holds, by topic, as of {asOf:yyyy-MM-dd}. Search memory before stating a detail.\n");
             foreach (var topic in topics)
             {
-                var known = topic.Where(m => m.UpdatedAt < asOf).ToList();
-                builder.Append(CultureInfo.InvariantCulture, $"- {topic.Key} ({topic.Count()})");
-                if (known.Count > 0)
-                {
-                    builder.Append(": ").AppendJoin("; ", known.Select(Title));
-                }
-
-                builder.Append('\n');
+                var known = topic.Where(m => m.UpdatedAt < asOf).Select(Title).ToList();
+                builder.Append(RichPromptText.TopicLine(topic.Key, topic.Count(), known)).Append('\n');
             }
         }
 
         if (skillEntries.Count > 0)
         {
-            builder.Append("\n## Skills (full text)\n");
-            foreach (var skill in skillEntries)
-            {
-                if (this.skills!.ReadSkillContent(skill.Name) is { } content)
-                {
-                    builder.Append("### ").Append(skill.Name).Append('\n').Append(content.Trim()).Append("\n\n");
-                }
-            }
+            builder.Append('\n');
+            RichPromptText.AppendSkills(builder, RichPromptText.ReadSkills(this.skills));
         }
 
         if (level == SystemPromptExtras.IndexSkillsAndTopics && topics.Count > 0)
@@ -113,11 +102,7 @@ public sealed class ReplayKnowledgeBuilder
         return cut > 0 ? text[..cut] : text[..limit];
     }
 
-    private static string Topic(MemoryItem memory) => memory.Tags.Count > 0 && !string.IsNullOrWhiteSpace(memory.Tags[0]) ? memory.Tags[0].Trim() : "other";
-
-    private static string Title(MemoryItem memory) =>
-        !string.IsNullOrWhiteSpace(memory.Title) ? memory.Title.Trim()
-        : memory.Content.Length <= 60 ? memory.Content.ReplaceLineEndings(" ") : memory.Content[..60].ReplaceLineEndings(" ") + "…";
+    private static string Title(MemoryItem memory) => RichPromptText.Title(memory.Title, memory.Content);
 
     private async Task<List<MemoryItem>> MemoriesAsync(DateTimeOffset asOf, CancellationToken cancellationToken)
     {

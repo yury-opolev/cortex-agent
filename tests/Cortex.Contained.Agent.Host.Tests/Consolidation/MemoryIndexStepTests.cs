@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Consolidation;
 using Cortex.Contained.Agent.Host.MemoryIndex;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tests.Memory;
 using Cortex.Contained.Contracts.Llm;
@@ -38,7 +39,7 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
 
     private MessageStore Store => this.temp.Store;
 
-    private MemoryIndexStep Step(ILogger<MemoryIndexStep>? logger = null)
+    private MemoryIndexStep Step(ILogger<MemoryIndexStep>? logger = null, RichPromptGeneration? richPrompt = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.MemoryModel.Returns("memory-model");
@@ -48,7 +49,8 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
             new ConsolidationLlm(this.llm, models, () => this.options, NullLogger<ConsolidationLlm>.Instance),
             () => this.memoryEnabled,
             () => this.options,
-            logger ?? NullLogger<MemoryIndexStep>.Instance);
+            logger ?? NullLogger<MemoryIndexStep>.Instance,
+            richPrompt: richPrompt);
     }
 
     private StepContext Context() => new(
@@ -94,6 +96,20 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
             await this.LatestAsync());
         Assert.Equal(1, result.Counts["index_built"]);
         Assert.Equal(2, result.Counts["memories"]);
+    }
+
+    [Fact]
+    public async Task EveryRun_InvalidatesTheRichPrompt_WhateverTheOutcome()
+    {
+        var generation = new RichPromptGeneration();
+        var step = this.Step(richPrompt: generation);
+
+        await step.RunAsync(this.Context(), CancellationToken.None);
+        await step.RunAsync(this.Context(), CancellationToken.None);
+        this.memoryEnabled = false;
+        await step.RunAsync(this.Context(), CancellationToken.None);
+
+        Assert.Equal(3, generation.Current);
     }
 
     [Fact]

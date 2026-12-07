@@ -817,6 +817,11 @@
                                 <label class="form-check-label" for="experiment-long-cache-ttl">1-hour prompt cache (Anthropic)</label>
                                 <span x-show="experiments.overridden.includes('longCacheTtl')" class="badge bg-info text-dark ms-1">custom</span>
                             </div>
+                            <div class="form-check form-switch mb-2">
+                                <input class="form-check-input" type="checkbox" id="experiment-rich-system-prompt" x-model="experiments.richSystemPrompt">
+                                <label class="form-check-label" for="experiment-rich-system-prompt">Rich system prompt, eval S1: full skills + memory titles</label>
+                                <span x-show="experiments.overridden.includes('richSystemPrompt')" class="badge bg-info text-dark ms-1">custom</span>
+                            </div>
                             <div class="mb-2" style="max-width: 360px;">
                                 <label class="form-label small mb-1" for="experiment-tail-placement">Per-turn tail placement
                                     <span x-show="experiments.overridden.includes('tailPlacement')" class="badge bg-info text-dark ms-1">custom</span></label>

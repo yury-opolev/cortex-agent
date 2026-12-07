@@ -21,6 +21,18 @@ public sealed class SkillRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Invalidate_RaisesChanged()
+    {
+        var sut = new SkillRegistry(this.tempDir);
+        var raised = 0;
+        sut.Changed += (_, _) => raised++;
+
+        sut.Invalidate();
+
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
     public void GetSkillsSummary_NoSkillsDirectory_ReturnsEmpty()
     {
         var nonExistentDir = Path.Combine(this.tempDir, "nope");

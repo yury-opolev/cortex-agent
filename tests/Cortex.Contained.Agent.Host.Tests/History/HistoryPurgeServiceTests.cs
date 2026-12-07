@@ -109,6 +109,19 @@ public sealed class HistoryPurgeServiceTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
+    public async Task PurgeAsync_InvalidatesTheRichPrompt()
+    {
+        var generation = new Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration();
+        var purge = new HistoryPurgeService(this.h.Store, this.h.Gate, this.h.Projector, [], this.h.Monitor, TimeProvider.System, NullLogger<HistoryPurgeService>.Instance, richPrompt: generation);
+        await this.h.SayAsync("hello", 0, channel: "secret");
+        await this.IndexAsync();
+
+        await purge.PurgeAsync(new HistoryPurgeScope("secret", null), null, CancellationToken.None);
+
+        Assert.Equal(1, generation.Current);
+    }
+
+    [Fact]
     public async Task PurgeAsync_BetweenDates_DeletesOnlyRowsInRange()
     {
         await this.h.SayAsync("before", 0);

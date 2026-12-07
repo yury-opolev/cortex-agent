@@ -47,6 +47,9 @@ public sealed class WorkingMemoryOptions
     /// <summary>Where the tail goes in the final user turn.</summary>
     public TailPlacement TailPlacement { get; set; } = TailPlacement.After;
 
+    /// <summary>Replay setting S1's large system prompt on private channels: every memory title by topic and the full skills.</summary>
+    public bool RichSystemPrompt { get; set; }
+
     /// <summary>The private channel ids (trimmed, distinct, never <see cref="GuildChannel"/>).</summary>
     public IReadOnlyList<string> PrivateChannelIds =>
         [.. (this.PrivateChannels ?? string.Empty)

@@ -5,7 +5,8 @@ Every main-agent LLM call (`PromptAssembler.BuildPromptAsync`, once per tool rou
 ## Prompt shape
 
 ```
-[0] system  : static system prompt (personality, self-notes, skills, channel, voice, coding relay, static notes)   byte-stable
+[0] system  : static system prompt (personality, self-notes, skills, channel, voice, coding relay, static notes;   byte-stable
+              richSystemPrompt on + private channel: every memory title + full skills last, see working-memory.md)
 [1] user    : conversation digest (MessageType.CompactionSummary)                                                    Part B: changes only on compaction
 [2..n] ...  : verbatim recent window (session history, OwnerClock-stamped copies)                                    append-only prefix
 [n+1] user  : per-turn tail (MessageType.StateTail): <working_memory> then <state_snapshot>, never stored                 changes every call
