@@ -947,7 +947,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             return;
         }
 
-        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel);
+        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel, message.OriginChannelId);
         if (channelId is null)
         {
             return;

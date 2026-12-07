@@ -72,4 +72,26 @@ public sealed class ReplayExchangeEventsTests
         Assert.Equal([10L, 12L], exchanges.SelectMany(e => e.Messages).Select(m => m.Id));
         Assert.Equal([12L], exchanges.SelectMany(e => e.UnverifiedIds));
     }
+
+    [Fact]
+    public void Build_Replies_ByTheirRecordedOrigin()
+    {
+        var messages = new[]
+        {
+            Owner(20, "discord-dm", T0, "hi"),
+            Emma(21, "discord-dm", T0.AddSeconds(5), "hello"),
+            Emma(22, "discord-dm", T0.AddMinutes(5), "result of a subagent started in the guild"),
+            Emma(23, "discord-dm", T0.AddMinutes(6), "an older reply without a recorded origin"),
+        };
+        var events = new[]
+        {
+            Event(1, T0.AddSeconds(5), EventTypes.MessageSent, "discord-dm", new JsonObject { ["origin"] = "discord-dm" }, messageRowId: 21),
+            Event(2, T0.AddMinutes(5), EventTypes.MessageSent, "discord-dm", new JsonObject { ["origin"] = "discord-guild" }, messageRowId: 22),
+        };
+
+        var exchanges = ReplayExchangeBuilder.Build(messages, Private, events);
+
+        Assert.Equal([20L, 21L, 23L], exchanges.SelectMany(e => e.Messages).Select(m => m.Id));
+        Assert.Empty(exchanges.SelectMany(e => e.UnverifiedIds));
+    }
 }

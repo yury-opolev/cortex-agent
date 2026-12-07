@@ -19,6 +19,14 @@ public sealed class WorkingMemoryTriggerPolicyTests
     }
 
     [Theory]
+    [InlineData("discord-guild", null)]
+    [InlineData("discord-voice", "discord-dm")]
+    public void ChannelFor_RepointedSubagent_CountsOnlyWhenItStartedInAPrivateChannel(string origin, string? expected)
+    {
+        Assert.Equal(expected, WorkingMemoryTriggerPolicy.ChannelFor(AgentMessageSource.SubagentCompletion, "discord-dm", [], IsPrivate, origin));
+    }
+
+    [Theory]
     [InlineData(AgentMessageSource.ScheduledTask)]
     [InlineData(AgentMessageSource.SessionTimer)]
     public void ChannelFor_BackgroundRuns_NeedAPrivateDelivery(AgentMessageSource source)

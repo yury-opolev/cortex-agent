@@ -67,6 +67,24 @@ public sealed class WorkingMemoryRuntimeTests
     }
 
     [Fact]
+    public async Task CompletionOfASubagentStartedInTheGuild_EnqueuesNothing()
+    {
+        var message = new AgentMessage
+        {
+            ConversationId = "discord-dm",
+            ChannelId = "discord-dm",
+            Text = "[subagent sa-1 finished]",
+            Source = AgentMessageSource.SubagentCompletion,
+            SubagentTaskId = "sa-1",
+            OriginChannelId = "discord-guild",
+        };
+
+        await this.RunTurnAsync(message);
+
+        this.workingMemory.DidNotReceiveWithAnyArgs().OnTurnCompleted(default!);
+    }
+
+    [Fact]
     public async Task PartAOff_EnqueuesNothing()
     {
         this.options = WorkingMemoryTestKit.MindOptions(o => o.Enabled = false);

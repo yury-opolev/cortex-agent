@@ -21,7 +21,7 @@ public sealed record ReplayExchange(string ConversationId, string ChannelId, Dat
 /// <summary>
 /// Builds exchanges from stored messages: private channels only (never <c>discord-guild</c>), ordered by completion.
 /// With the event log's rows (<paramref name="events"/>, null = none available) it reads like the live update: a
-/// proactive row whose recorded origin run is outside the private channels is left out, one with no recorded origin is
+/// proactive row or reply whose recorded origin run is outside the private channels is left out, one with no recorded origin is
 /// unverified (external text), and each tool-result / first delivery event of a private channel is attached to the next
 /// exchange of that channel to complete — so nothing after a batch's completion can reach it.
 /// </summary>
@@ -89,18 +89,26 @@ public static class ReplayExchangeBuilder
 
     private static bool Eligible(ReplayMessage message, Dictionary<long, string?>? origins, IReadOnlyCollection<string> privateChannels, HashSet<long> unverified)
     {
-        if (origins is null || message.Category != MessageCategory.Proactive)
+        if (origins is null)
         {
             return true;
         }
 
-        if (origins.GetValueOrDefault(message.Id) is not { } origin)
+        var origin = origins.GetValueOrDefault(message.Id);
+        if (message.Category == MessageCategory.Proactive)
         {
-            unverified.Add(message.Id);
-            return true;
+            if (origin is null)
+            {
+                unverified.Add(message.Id);
+                return true;
+            }
+
+            return privateChannels.Contains(origin);
         }
 
-        return privateChannels.Contains(origin);
+        // Like live: a reply of a run that started outside the private channels (a guild-started subagent re-pointed to a
+        // private conversation) is left out; a reply with no recorded origin is an ordinary reply.
+        return message.Role != "assistant" || message.Category != MessageCategory.Normal || origin is null || privateChannels.Contains(origin);
     }
 
     private static List<ReplayExchange> Attach(List<ReplayExchange> exchanges, IReadOnlyList<EventRecord> events, IReadOnlyCollection<string> privateChannels)
