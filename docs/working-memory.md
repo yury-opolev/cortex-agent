@@ -67,7 +67,7 @@ cleared content).
 
 ## Rich system prompt (replay setting S1)
 
-Settings → Experiments → *Rich system prompt (eval S1): full skills + memory titles*. With **Working memory** and
+Settings → Experiments → *Rich system prompt, eval S1: full skills + memory titles*. With **Working memory** and
 **Smaller verbatim window** on (defaults: `MaxThreads` 7, `RecentWindowTokens` 16,000, tail `after`) the live agent runs
 exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
 

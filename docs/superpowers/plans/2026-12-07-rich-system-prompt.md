@@ -2491,3 +2491,9 @@ git commit -m "docs: rich system prompt (eval S1)" -m "Co-authored-by: Copilot <
 - [ ] `dotnet test tests/Cortex.Contained.Agent.Host.Tests` and `dotnet test tests/Cortex.Contained.Bridge.Tests` — PASS.
 - [ ] Manual (after deploy, `docs/self-update.md`): Settings → Experiments shows the new switch; turn on Working memory, Smaller verbatim window and Rich system prompt; send a DM — the agent log shows one `[rich-prompt] snapshot g… built: N memories, T topics, S skills, … chars, sha256 …` line, and a second DM builds nothing (byte-stable). Delete a memory on the Recall page; the next DM logs a new build.
 - [ ] `git push -q`
+
+## As implemented (Batches 1-2)
+
+- Task 3: the Experiments card label is "Rich system prompt, eval S1: full skills + memory titles" (the plan's "prompt (eval S1)" trips `NativeDialogTests` - its regex reads `prompt (` as a native `prompt()` call); `docs/working-memory.md` uses the same label.
+- Task 3 tests: dropped the stray double blank line the plan's diff left in `WorkingMemoryControlServiceTests`.
+- Everything else followed the plan verbatim; no compile adaptations were needed.
