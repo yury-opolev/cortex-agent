@@ -33,7 +33,7 @@ internal sealed partial class DigestMerger
         "## References",
     ];
 
-    /// <summary>A merge slower than this falls back.</summary>
+    /// <summary>A live merge slower than this falls back (the default of <c>mergeTimeout</c>).</summary>
     internal static readonly TimeSpan MergeTimeout = TimeSpan.FromMinutes(2);
 
     private const int ToolResultChars = 500;
@@ -41,12 +41,21 @@ internal sealed partial class DigestMerger
     private readonly ILlmClient llmClient;
     private readonly IModelProvider modelProvider;
     private readonly TimeZoneInfo zone;
+    private readonly TimeSpan mergeTimeout;
+    private readonly TimeProvider time;
 
-    public DigestMerger(ILlmClient llmClient, IModelProvider modelProvider, TimeZoneInfo zone)
+    /// <param name="llmClient">The provider.</param>
+    /// <param name="modelProvider">The model to merge with.</param>
+    /// <param name="zone">Zone of the transcript timestamps.</param>
+    /// <param name="mergeTimeout">How long one merge or rewrite may take; null = <see cref="MergeTimeout"/> (live). The replay evaluation waits longer.</param>
+    /// <param name="time">Clock of that timeout; null = the system clock.</param>
+    public DigestMerger(ILlmClient llmClient, IModelProvider modelProvider, TimeZoneInfo zone, TimeSpan? mergeTimeout = null, TimeProvider? time = null)
     {
         this.llmClient = llmClient;
         this.modelProvider = modelProvider;
         this.zone = zone;
+        this.mergeTimeout = mergeTimeout ?? MergeTimeout;
+        this.time = time ?? TimeProvider.System;
     }
 
     /// <summary>Merges <paramref name="segment"/> into <paramref name="previous"/> (which may be null).</summary>
@@ -75,8 +84,8 @@ internal sealed partial class DigestMerger
             ConversationId = conversationId,
         };
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(MergeTimeout);
+        using var timer = new CancellationTokenSource(this.mergeTimeout, this.time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         try
         {
             var result = await this.llmClient.CompleteAsync(request, timeout.Token).ConfigureAwait(false);
@@ -121,8 +130,8 @@ internal sealed partial class DigestMerger
             ConversationId = previous.ConversationId,
         };
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(MergeTimeout);
+        using var timer = new CancellationTokenSource(this.mergeTimeout, this.time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         try
         {
             var result = await this.llmClient.CompleteAsync(request, timeout.Token).ConfigureAwait(false);
