@@ -95,18 +95,16 @@ public sealed partial class MessageStore : INotifyQueueStore
 
         await using var connection = await this.OpenReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT MessageRowId, json_extract(Payload, '$.origin')
-            FROM Events
-            WHERE MessageRowId IN (SELECT value FROM json_each(@ids)) AND Type IN ('message_sent', 'internal_note')
-            ORDER BY Seq;
+        cmd.CommandText = $"""
+            SELECT ids.value, {FirstInsertOriginSql("ids.value")}
+            FROM json_each(@ids) ids;
             """;
         cmd.Parameters.AddWithValue("@ids", System.Text.Json.JsonSerializer.Serialize(messageRowIds));
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var rowId = reader.GetInt64(0);
-            if (!reader.IsDBNull(1) && !origins.ContainsKey(rowId))
+            if (!reader.IsDBNull(1))
             {
                 origins[rowId] = reader.GetString(1);
             }

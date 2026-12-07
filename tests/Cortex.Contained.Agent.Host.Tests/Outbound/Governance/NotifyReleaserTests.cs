@@ -110,6 +110,21 @@ public sealed class NotifyReleaserTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
+    public async Task Release_GuildOriginMixedWithUnknownOrigin_DigestRunsUnderTheGuildOriginAndTheReflectorNeverReadsIt()
+    {
+        this.At(NotifyTestKit.Winter(23));
+        await this.QueueAsync("k1", "text derived from server chatter", channel: "discord-dm", origin: "discord-guild");
+        await this.QueueAsync("k2", "queued outside any run", inRun: false);
+        this.At(NotifyTestKit.Winter(8, 1, day: 30));
+
+        await this.releaser.ReleaseAsync(force: false, CancellationToken.None);
+
+        var envelope = Assert.Single(this.h.Transport.Sent);
+        var input = await this.ReflectorInputAsync();
+        Assert.DoesNotContain(input.Messages, m => m.Content == envelope.Text);
+    }
+
+    [Fact]
     public async Task Release_TwoTicks_OneDigest()
     {
         this.At(NotifyTestKit.Winter(23));
