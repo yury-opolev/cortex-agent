@@ -53,6 +53,14 @@ public static class MemoryIndexText
         return Words(keyword).All(word => Forms(word).Any(titleForms.Contains));
     }
 
+    /// <summary>True when at least one word of <paramref name="text"/> appears (in some form) in the words of the current titles.</summary>
+    public static bool HasGroundedWord(string text, HashSet<string> titleForms)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(titleForms);
+        return Words(text).Any(word => Forms(word).Any(titleForms.Contains));
+    }
+
     /// <summary>Whitespace-separated words of <paramref name="text"/>.</summary>
     public static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 

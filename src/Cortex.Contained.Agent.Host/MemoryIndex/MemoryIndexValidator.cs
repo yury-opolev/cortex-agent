@@ -97,7 +97,7 @@ public static class MemoryIndexValidator
         }
 
         var parsed = lines.Select(MemoryIndexText.ParseLine).ToList();
-        if (parsed.Any(l => MemoryIndexText.WordCount(l.Topic) > MaxWords || l.Keywords.Any(IsTooLong)))
+        if (parsed.Any(l => IsTooLong(l.Topic) || l.Keywords.Any(IsTooLong)))
         {
             return Rejected(MemoryIndexRules.TooLong);
         }
@@ -123,9 +123,11 @@ public static class MemoryIndexValidator
 
     private static MemoryIndexValidation Rejected(string rule) => new(rule, string.Empty);
 
-    // More than five words, or sentence punctuation: a trailing . ! ? or one followed by a space ("Node.js" is fine).
-    private static bool IsTooLong(string keyword) =>
-        MemoryIndexText.WordCount(keyword) > MaxWords
-        || keyword.EndsWith('.') || keyword.EndsWith('!') || keyword.EndsWith('?')
-        || keyword.Contains(". ", StringComparison.Ordinal) || keyword.Contains("! ", StringComparison.Ordinal) || keyword.Contains("? ", StringComparison.Ordinal);
+    // More than five words, or sentence punctuation (topic names and keywords alike).
+    private static bool IsTooLong(string text) => MemoryIndexText.WordCount(text) > MaxWords || HasSentencePunctuation(text);
+
+    // A trailing . ! ? or one followed by a space ("Node.js" is fine).
+    private static bool HasSentencePunctuation(string text) =>
+        text.EndsWith('.') || text.EndsWith('!') || text.EndsWith('?')
+        || text.Contains(". ", StringComparison.Ordinal) || text.Contains("! ", StringComparison.Ordinal) || text.Contains("? ", StringComparison.Ordinal);
 }

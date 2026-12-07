@@ -69,8 +69,9 @@ public sealed partial class MemoryIndexPruner : IMemoryIndexPruner, IDisposable
             {
                 kept.Add(line);
             }
-            else if (supported.Count > 0)
+            else if (supported.Count > 0 && MemoryIndexText.HasGroundedWord(topic, known))
             {
+                // Keywords were removed: keep the line only while its topic name still names something in the current titles.
                 kept.Add($"- {topic}: {string.Join(", ", supported)}");
             }
         }

@@ -185,6 +185,9 @@ cleared).
   people, so the section is rendered only on the private channels (the working-memory list, `WorkingMemory:PrivateChannels`,
   default `webchat-default|discord-dm|discord-voice|voice-default`); `discord-guild` and unknown channels get no section
   (and no store read). The system prompt is therefore byte-stable per channel, not across channels.
+- **Topic names (D26).** The sentence-punctuation rule applies to topic names as well as keywords, and the pruner drops a
+  whole line when it removed a keyword and no word of the topic name appears in a current title (so a topic name that no
+  longer names anything does not outlive its memories). There is deliberately no cap on the number of lines.
 - **Erasure race during the nightly call (D25).** A memory deleted while the LLM call runs does not bump the stored version,
   so before writing the step re-reads the current titles and prunes the validated content with the same deterministic
   pruner (`index_pruned_before_write`); the stored keywords are therefore always supported by titles that exist at write time.

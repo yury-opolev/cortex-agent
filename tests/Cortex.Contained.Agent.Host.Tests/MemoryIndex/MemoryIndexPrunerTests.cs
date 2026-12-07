@@ -15,7 +15,7 @@ public sealed class MemoryIndexPrunerTests : IAsyncDisposable, IAsyncLifetime
     private readonly FakeSource source = new();
     private readonly FakeTimeProvider time = new(Now);
 
-    public MemoryIndexPrunerTests() => this.source.Titles.AddRange([Title("m1", "Gym programme"), Title("m2", "Coffee habits")]);
+    public MemoryIndexPrunerTests() => this.source.Titles.AddRange([Title("m1", "Gym programme"), Title("m2", "Coffee habits"), Title("m3", "Health tracker")]);
 
     Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
 
@@ -44,8 +44,36 @@ public sealed class MemoryIndexPrunerTests : IAsyncDisposable, IAsyncLifetime
 
         var latest = await this.LatestAsync();
         Assert.Equal(
-            new MemoryIndexVersion(2, "- Health: gym programme\n- Food: coffee habits", "fp-old", 2, Now, MemoryIndexSources.Prune),
+            new MemoryIndexVersion(2, "- Health: gym programme\n- Food: coffee habits", "fp-old", 3, Now, MemoryIndexSources.Prune),
             latest);
+    }
+
+    [Fact]
+    public async Task Prune_ARemovedKeywordWithNoGroundedTopicWord_DropsTheWholeLine()
+    {
+        await this.SeedAsync("- Zzzz topic: swimming lessons, gym programme\n- Food: coffee habits");
+
+        await this.Pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, CancellationToken.None);
+
+        Assert.Equal("- Food: coffee habits", (await this.LatestAsync())!.Content);
+    }
+
+    [Fact]
+    public async Task Prune_ARemovedKeywordButAGroundedTopicWord_KeepsTheLine()
+    {
+        await this.SeedAsync("- Gym & fitness: swimming lessons, gym programme");
+
+        await this.Pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, CancellationToken.None);
+
+        Assert.Equal("- Gym & fitness: gym programme", (await this.LatestAsync())!.Content);
+    }
+
+    [Fact]
+    public void Prune_UngroundedTopicWithAllKeywordsSupported_StaysByteForByte()
+    {
+        const string content = "- Zzzz topic: gym programme";
+
+        Assert.Equal(content, MemoryIndexPruner.Prune(content, [Title("m1", "Gym programme")]));
     }
 
     [Fact]

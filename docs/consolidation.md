@@ -92,7 +92,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    `index_conflict`) and the next night rebuilds. A single memory deletion or title edit does **not** clear it (consolidation
    and compaction do both during the day, which would leave the agent without an index): a deterministic **pruner**
    (no LLM) drops from the stored index the keywords no current title supports — the validator's own grounding rule — and
-   any topic line left without keywords, stores the result as a new version (`source` `prune`, same optimistic versioning;
+   any topic line left without keywords (or, once a keyword was removed, whose topic name shares no word with any current
+   title), stores the result as a new version (`source` `prune`, same optimistic versioning;
    a conflict is dropped) and leaves every other line byte for byte; nothing left → an empty version; no index → nothing
    (counter outcome `pruned`). It runs from a decorator on `IMemoryService`, so the hub, the agent's own tools,
    consolidation and compaction are all covered (an untitled memory's content edit counts because its stand-in title is its

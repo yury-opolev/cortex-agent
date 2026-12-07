@@ -189,6 +189,22 @@ public sealed class MemoryIndexValidatorTests
     }
 
     [Theory]
+    [InlineData("- Health.: gym programme")]
+    [InlineData("- Do this. Now: gym programme")]
+    [InlineData("- Really?: gym programme")]
+    [InlineData("- Stop! now: gym programme")]
+    public void Validate_SentencePunctuationInATopicName_IsRejected(string output)
+    {
+        Assert.Equal(MemoryIndexRules.TooLong, Validate(output).Rule);
+    }
+
+    [Fact]
+    public void Validate_TopicNamesLikeNodeJs_AreAccepted()
+    {
+        Assert.True(Validate("- Node.js & tools: gym programme").IsValid);
+    }
+
+    [Theory]
     [InlineData("- Health: gym programme.")]
     [InlineData("- Health: gym. programme")]
     [InlineData("- Health: rest timers!")]
