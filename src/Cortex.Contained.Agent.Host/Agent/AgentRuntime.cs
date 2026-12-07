@@ -244,7 +244,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.SubagentEvidenceIndex? subagentEvidence = null,
         WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
         WorkingMemory.WorkingMemoryTail? workingMemoryTail = null,
-        MemoryIndex.MemoryIndexSection? memoryIndex = null)
+        MemoryIndex.MemoryIndexSection? memoryIndex = null,
+        RichPrompt.RichSystemPromptSection? richPrompt = null)
     {
         this.workingMemory = workingMemory;
         this.subagentEvidence = subagentEvidence;
@@ -331,7 +332,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             groundingNote: () => this.evidenceCapture?.Enabled == true,
             memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true,
             workingMemory: workingMemoryTail,
-            memoryIndex: memoryIndex);
+            memoryIndex: memoryIndex,
+            richPrompt: richPrompt);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,

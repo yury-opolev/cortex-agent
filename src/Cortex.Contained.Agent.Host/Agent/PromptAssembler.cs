@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent.Context;
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Agent.Host.MemoryIndex;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Contracts.Config;
@@ -14,7 +15,8 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// Assembles the per-call LLM message list for the main agent in cache-friendly order:
 /// <c>[0]</c> the static system prompt (personality, self-notes, skills, channel, voice, coding relay,
 /// static notes, and — while memory is on — the nightly memory index after <c>## Memory</c>, read per build like the
-/// digest), <c>[1]</c> the conversation digest when one exists (<see cref="DigestRenderer"/>; read by
+/// digest; with the rich system prompt switched on, every memory title and the full skills at the end instead of the index),
+/// <c>[1]</c> the conversation digest when one exists (<see cref="DigestRenderer"/>; read by
 /// primary key on every build, with no cache, so a purge or reset is seen at once), then the conversation
 /// history (prepared and stamped copies), then — when a
 /// <see cref="StateSnapshotBuilder"/> or <see cref="WorkingMemoryTail"/> is wired and enabled — the per-call tail
@@ -43,6 +45,7 @@ internal sealed partial class PromptAssembler
     private readonly Func<bool>? memoryNote;
     private readonly WorkingMemoryTail? workingMemory;
     private readonly MemoryIndexSection? memoryIndex;
+    private readonly RichSystemPromptSection? richPrompt;
     private readonly ILogger<PromptAssembler> logger;
 
     /// <summary>
@@ -70,8 +73,10 @@ internal sealed partial class PromptAssembler
         Func<bool>? groundingNote = null,
         Func<bool>? memoryNote = null,
         WorkingMemoryTail? workingMemory = null,
-        MemoryIndexSection? memoryIndex = null)
+        MemoryIndexSection? memoryIndex = null,
+        RichSystemPromptSection? richPrompt = null)
     {
+        this.richPrompt = richPrompt;
         this.memoryIndex = memoryIndex;
         this.workingMemory = workingMemory;
         this.memoryNote = memoryNote;
@@ -142,7 +147,12 @@ internal sealed partial class PromptAssembler
         // The memory section is static (cache-stable) and only shown while the memory tools are (MemoryDisabledToolGate);
         // the topic index follows it and its bytes change only when the nightly step stores a new version.
         var memoryEnabled = this.memoryNote?.Invoke() == true;
-        var memoryIndexSection = memoryEnabled && this.memoryIndex is not null
+
+        // Replay setting S1: while in force, every memory title (replacing the compact index) and the full skills go last.
+        var richSection = this.richPrompt is null
+            ? null
+            : await this.richPrompt.RenderAsync(channelId, memoryEnabled, ct).ConfigureAwait(false);
+        var memoryIndexSection = memoryEnabled && richSection is null && this.memoryIndex is not null
             ? await this.memoryIndex.RenderAsync(channelId, ct).ConfigureAwait(false)
             : string.Empty;
         var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values)
@@ -174,6 +184,11 @@ internal sealed partial class PromptAssembler
         if (workingMemory is not null)
         {
             systemPrompt += WorkingMemoryRenderer.SystemPromptNote;
+        }
+
+        if (!string.IsNullOrEmpty(richSection))
+        {
+            systemPrompt += "\n\n" + richSection;
         }
 
         if (!string.IsNullOrWhiteSpace(session.SystemPromptSuffix))
