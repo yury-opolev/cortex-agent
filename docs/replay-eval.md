@@ -119,7 +119,8 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
    time range (at most 92 days) and optionally a
    topic (history search, e.g. "GPU / RTX / laptop"). Candidates show times and counts only — no message text leaves
    the agent for the list.
-2. **Choose and confirm** with the Bridge password and a budget (default 100 USD). The agent builds the decision points
+2. **Choose and confirm** with the Bridge password and a budget (default 1000 USD — a runaway guard, not an expected
+   cost: spend is metered as tokens × list prices, not your provider's bill). The agent builds the decision points
    (at most 120, evenly sampled in time) and the cost estimate — an upper bound without cache discounts.
 3. **Start.** The run is the `replay-eval` evaluation job inside the agent and takes hours; you can close the page.
    Progress (replies, hygiene checks, judged pairs, spend) is polled while it runs. It **stops at the budget**,
@@ -184,7 +185,7 @@ error as its status message and every replay action (find, confirm, start, resum
 | `CalibrationPairs` / `CalibrationSeed` | 20 / 20261205 | Your calibration sample |
 | `SimulatorModel` | the judge model | Plays you in closed-loop simulations |
 | `SimulationTurns` | 10 | Your simulated turns per simulation |
-| `BudgetUsd` | 100 | Default budget; the run stops resumably when the spend reaches the confirmed budget |
+| `BudgetUsd` | 1000 | Default budget (a runaway guard); the run stops resumably when the metered spend reaches the confirmed budget |
 | `MaxAttempts` | 3 | Attempts within one generation or judgement call (invalid answers, quick 2–8 s backoff) |
 | `TransientRetries` | 3 | Retries of a step that still failed transiently (digest merge, reply, working-memory update, judgement, hygiene check) before the run stops resumably |
 | `RetryBackoffSeconds` | 5, 20, 60 | Waits before those retries; the last value repeats |

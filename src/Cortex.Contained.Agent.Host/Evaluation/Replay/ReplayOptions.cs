@@ -121,8 +121,9 @@ public sealed class ReplayOptions
     /// <summary>Owner turns of one closed-loop simulation.</summary>
     public int SimulationTurns { get; set; } = 10;
 
-    /// <summary>Default budget; the run stops (resumable) when the spent cost reaches the confirmed budget.</summary>
-    public double BudgetUsd { get; set; } = 100;
+    /// <summary>Default budget: a runaway guard, not an expected cost. The run stops (resumable) when the metered spend —
+    /// tokens × list <see cref="Prices"/>, not the provider's bill — reaches the confirmed budget.</summary>
+    public double BudgetUsd { get; set; } = 1000;
 
     /// <summary>Attempts per generation or judgement (failures back off exponentially).</summary>
     public int MaxAttempts { get; set; } = 3;
