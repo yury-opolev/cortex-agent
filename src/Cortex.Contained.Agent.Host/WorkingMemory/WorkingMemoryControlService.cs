@@ -81,6 +81,7 @@ public sealed class WorkingMemoryControlService
             CompactWindow = options.CompactWindow,
             LongCacheTtl = options.LongCacheTtl,
             TailPlacement = options.TailPlacement == TailPlacement.Before ? "before" : "after",
+            RichSystemPrompt = options.RichSystemPrompt,
             Overridden = ExperimentSettings.OverriddenNames(this.settings.Current),
         };
     }
@@ -113,6 +114,7 @@ public sealed class WorkingMemoryControlService
                 CompactWindow = patch.CompactWindow,
                 LongCacheTtl = patch.LongCacheTtl,
                 TailPlacement = placement,
+                RichSystemPrompt = patch.RichSystemPrompt,
             },
             patch.ResetToDefaults);
         return new ExperimentSettingsUpdateResultDto { Applied = result.Applied, Errors = result.Errors, Settings = this.GetExperiments() };

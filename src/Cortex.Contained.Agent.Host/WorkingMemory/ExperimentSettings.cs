@@ -22,6 +22,9 @@ public sealed record ExperimentOverrides
 
     /// <summary>Tail placement (<see cref="WorkingMemoryOptions.TailPlacement"/>).</summary>
     public TailPlacement? TailPlacement { get; init; }
+
+    /// <summary>Rich system prompt (<see cref="WorkingMemoryOptions.RichSystemPrompt"/>).</summary>
+    public bool? RichSystemPrompt { get; init; }
 }
 
 /// <summary>Effective options = configured options overlaid with the owner's overrides.</summary>
@@ -37,6 +40,7 @@ public static class ExperimentSettings
         effective.CompactWindow = overrides.CompactWindow ?? effective.CompactWindow;
         effective.LongCacheTtl = overrides.LongCacheTtl ?? effective.LongCacheTtl;
         effective.TailPlacement = overrides.TailPlacement ?? effective.TailPlacement;
+        effective.RichSystemPrompt = overrides.RichSystemPrompt ?? effective.RichSystemPrompt;
         return effective;
     }
 
@@ -63,6 +67,11 @@ public static class ExperimentSettings
         if (overrides.TailPlacement is not null)
         {
             names.Add("tailPlacement");
+        }
+
+        if (overrides.RichSystemPrompt is not null)
+        {
+            names.Add("richSystemPrompt");
         }
 
         return names;
@@ -143,6 +152,7 @@ public sealed partial class ExperimentSettingsStore
                 CompactWindow = patch.CompactWindow ?? start.CompactWindow,
                 LongCacheTtl = patch.LongCacheTtl ?? start.LongCacheTtl,
                 TailPlacement = patch.TailPlacement ?? start.TailPlacement,
+                RichSystemPrompt = patch.RichSystemPrompt ?? start.RichSystemPrompt,
             };
             if (next.TailPlacement is { } placement && !Enum.IsDefined(placement))
             {

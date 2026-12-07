@@ -100,6 +100,19 @@ public sealed class WorkingMemoryControlServiceTests : IDisposable
     }
 
     [Fact]
+    public void SetExperiments_RichSystemPrompt_IsAppliedAndReported()
+    {
+        var service = this.Service();
+        Assert.False(service.GetExperiments().RichSystemPrompt);
+
+        var result = service.SetExperiments(new() { RichSystemPrompt = true });
+
+        Assert.True(result.Applied);
+        Assert.True(result.Settings.RichSystemPrompt);
+        Assert.Equal(["richSystemPrompt"], result.Settings.Overridden);
+    }
+
+    [Fact]
     public void SetExperiments_UnknownTailPlacement_IsRejected()
     {
         var result = this.Service().SetExperiments(new() { TailPlacement = "middle" });

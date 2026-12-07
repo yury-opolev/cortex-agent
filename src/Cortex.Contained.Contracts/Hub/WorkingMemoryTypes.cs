@@ -75,6 +75,9 @@ public sealed record ExperimentSettingsDto
     /// <summary><c>after</c> or <c>before</c> the owner's latest message.</summary>
     public string TailPlacement { get; init; } = "after";
 
+    /// <summary>Replay setting S1's large system prompt: every memory title by topic and the full skills (private channels).</summary>
+    public bool RichSystemPrompt { get; init; }
+
     /// <summary>Switches set by the owner (camelCase names); the rest follow the configuration.</summary>
     public IReadOnlyList<string> Overridden { get; init; } = [];
 }
@@ -93,6 +96,9 @@ public sealed record ExperimentSettingsPatchDto
 
     /// <summary><c>after</c> or <c>before</c>.</summary>
     public string? TailPlacement { get; init; }
+
+    /// <summary>Rich system prompt.</summary>
+    public bool? RichSystemPrompt { get; init; }
 
     /// <summary>Drop all overrides first (back to the configuration).</summary>
     public bool ResetToDefaults { get; init; }

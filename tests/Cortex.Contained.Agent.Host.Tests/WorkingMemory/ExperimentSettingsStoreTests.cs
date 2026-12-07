@@ -42,6 +42,20 @@ public sealed class ExperimentSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void RichSystemPrompt_ResolvesPersistsAndIsListedAsOverridden()
+    {
+        Assert.True(this.NewStore().Apply(new ExperimentOverrides { RichSystemPrompt = true }, resetToDefaults: false).Applied);
+
+        var reloaded = this.NewStore().Current;
+
+        Assert.True(reloaded.RichSystemPrompt);
+        Assert.Contains("\"richSystemPrompt\": true", File.ReadAllText(this.FilePath), StringComparison.Ordinal);
+        Assert.True(ExperimentSettings.Resolve(new WorkingMemoryOptions(), reloaded).RichSystemPrompt);
+        Assert.False(ExperimentSettings.Resolve(new WorkingMemoryOptions { RichSystemPrompt = true }, new ExperimentOverrides { RichSystemPrompt = false }).RichSystemPrompt);
+        Assert.Equal(["richSystemPrompt"], ExperimentSettings.OverriddenNames(reloaded));
+    }
+
+    [Fact]
     public void Store_MissingFile_HasNoOverrides()
     {
         Assert.Equal(ExperimentOverrides.None, this.NewStore().Current);
