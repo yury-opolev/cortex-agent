@@ -28,7 +28,7 @@ public sealed class StorageEncryptionIntegrationTests : IDisposable
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.root, recursive: true); } catch (IOException) { /* best effort */ }
+        TempDirectory.Delete(this.root);
     }
 
     [Fact]
@@ -120,6 +120,14 @@ public sealed class StorageEncryptionIntegrationTests : IDisposable
 
     private sealed class StorageHostFactory(string root) : WebApplicationFactory<AgentHub>
     {
+        private readonly TestHostStores stores = new();
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            this.stores.DisposeAll();
+        }
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
@@ -130,6 +138,7 @@ public sealed class StorageEncryptionIntegrationTests : IDisposable
             builder.UseSetting("MemoryMcp:Ollama:Endpoint", "http://127.0.0.1:1");
             Directory.CreateDirectory(Path.Combine(root, "data"));
             Directory.CreateDirectory(Path.Combine(root, "state"));
+            this.stores.CollectFrom(builder);
         }
 
         public HubConnection CreateHubConnection()
