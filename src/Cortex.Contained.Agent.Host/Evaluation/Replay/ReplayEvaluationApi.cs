@@ -105,7 +105,7 @@ public sealed partial class ReplayEvaluationApi
 
         var queries = request.Queries
             .Where(q => ReplaySessionTypes.All.Contains(q.Type, StringComparer.Ordinal) && q.To > q.From)
-            .Select(q => new ReplaySessionQuery(q.Type, string.IsNullOrWhiteSpace(q.ConversationId) ? null : q.ConversationId.Trim(), q.From, q.To, string.IsNullOrWhiteSpace(q.Topic) ? null : q.Topic.Trim()))
+            .Select(q => new ReplaySessionQuery(q.Type, string.IsNullOrWhiteSpace(q.ConversationId) ? null : ReplayCorpusReader.StoredConversation(q.ConversationId.Trim()), q.From, q.To, string.IsNullOrWhiteSpace(q.Topic) ? null : q.Topic.Trim()))
             .ToList();
         var found = await this.finder.FindAsync(queries, cancellationToken).ConfigureAwait(false);
         this.store.Write(ReplayKinds.Sessions, "candidates", found.ToList());

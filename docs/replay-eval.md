@@ -112,7 +112,9 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
 ## How to run it
 
 1. **Recall page → Replay evaluation → Find sessions.** One row per query: type (gym, AI topics, hardware, other), the
-   stored conversation (e.g. `discord-voice-default`, `discord-dm`), a time range (at most 92 days) and optionally a
+   stored conversation — the channel its messages are stored under: `discord-voice`, `discord-dm`, `webchat-default` or
+   `voice-default` (the voice conversation id `discord-voice-default` is accepted as an alias of `discord-voice`) — a
+   time range (at most 92 days) and optionally a
    topic (history search, e.g. "GPU / RTX / laptop"). Candidates show times and counts only — no message text leaves
    the agent for the list.
 2. **Choose and confirm** with the Bridge password and a budget (default 100 USD). The agent builds the decision points

@@ -39,7 +39,7 @@ public static class ReplayActions
 
 /// <summary>One way to ask for sessions.</summary>
 /// <param name="Type"><c>gym</c>, <c>ai-topics</c>, <c>hardware</c> or <c>other</c>.</param>
-/// <param name="ConversationId">Stored channel key (e.g. <c>discord-voice-default</c>); null only with a topic.</param>
+/// <param name="ConversationId">Stored channel key (<c>discord-voice</c>, <c>discord-dm</c>, <c>webchat-default</c>, <c>voice-default</c>; <c>discord-voice-default</c> is accepted as an alias of <c>discord-voice</c>); null only with a topic.</param>
 public sealed record ReplaySessionQueryDto(string Type, string? ConversationId, DateTimeOffset From, DateTimeOffset To, string? Topic);
 
 public sealed record ReplayFindRequestDto
