@@ -84,7 +84,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    empty while memories exist, not cut at the output-token limit, at most
    `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. A rejected answer
    gets **one retry** that names the broken rule (never the rejected text; `index_retried`, `index_retry_<rule>`); only
-   when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the
+   when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Just before
+   writing, the step re-reads the current titles and prunes the validated index (a memory deleted during the call would
+   otherwise keep its keywords; counter `index_pruned_before_write`). Versions live in the
    encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
    memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
    `index_conflict`) and the next night rebuilds. A single memory deletion or title edit does **not** clear it (consolidation

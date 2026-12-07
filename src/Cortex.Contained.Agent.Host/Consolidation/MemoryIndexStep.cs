@@ -134,7 +134,19 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
             return StepResult.Done(counts.Snapshot());
         }
 
-        await this.WriteAsync(new MemoryIndexVersion(expected + 1, validation.Content, fingerprint, titles.Count, context.Clock.UtcNow, MemoryIndexSources.Nightly), expected, counts, cancellationToken).ConfigureAwait(false);
+        // A memory may have been deleted or retitled during the call (its prune found nothing to do yet, so the version did not
+        // change): drop what the current titles no longer support before storing. The fingerprint stays that of the titles
+        // the build started from, so the next night sees the change.
+        var content = validation.Content;
+        var freshTitles = await this.source.ListTitlesAsync(cancellationToken).ConfigureAwait(false);
+        var pruned = MemoryIndexPruner.Prune(content, freshTitles);
+        if (!string.Equals(pruned, content, StringComparison.Ordinal))
+        {
+            counts.Add("index_pruned_before_write");
+            content = pruned;
+        }
+
+        await this.WriteAsync(new MemoryIndexVersion(expected + 1, content, fingerprint, titles.Count, context.Clock.UtcNow, MemoryIndexSources.Nightly), expected, counts, cancellationToken).ConfigureAwait(false);
         return StepResult.Done(counts.Snapshot());
     }
 

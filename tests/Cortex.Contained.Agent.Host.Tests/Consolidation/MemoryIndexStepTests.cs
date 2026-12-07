@@ -351,6 +351,52 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
+    public async Task MemoryDeletedDuringTheCall_ItsKeywordsAreNotStored()
+    {
+        // The delete happens after the titles were read and before the write; its prune found nothing to do yet.
+        this.source.Titles.Add(new MemoryIndexTitle("m3", "Health log"));
+        var startedWith = this.source.Titles.ToList();
+        this.model = _ =>
+        {
+            this.source.Titles.RemoveAt(1);
+            return GymIndex;
+        };
+
+        var result = await this.RunAsync();
+
+        var latest = await this.LatestAsync();
+        Assert.Equal("- Health: gym programme", latest!.Content);
+        Assert.Equal(MemoryIndexTitles.Fingerprint(startedWith), latest.Fingerprint);
+        Assert.Equal(1, result.Counts["index_built"]);
+        Assert.Equal(1, result.Counts["index_pruned_before_write"]);
+    }
+
+    [Fact]
+    public async Task EveryMemoryDeletedDuringTheCall_StoresAnEmptyIndex()
+    {
+        this.model = _ =>
+        {
+            this.source.Titles.Clear();
+            return GymIndex;
+        };
+
+        await this.RunAsync();
+
+        var latest = await this.LatestAsync();
+        Assert.Equal(string.Empty, latest!.Content);
+        Assert.False(latest.IsMarker);
+    }
+
+    [Fact]
+    public async Task NothingChangedDuringTheCall_StoresTheValidatedIndexUnchanged()
+    {
+        var result = await this.RunAsync();
+
+        Assert.Equal(GymIndex, (await this.LatestAsync())!.Content);
+        Assert.False(result.Counts.ContainsKey("index_pruned_before_write"));
+    }
+
+    [Fact]
     public async Task ResetDuringTheCall_DropsTheBuild()
     {
         this.llm.Handler = async (_, _) =>

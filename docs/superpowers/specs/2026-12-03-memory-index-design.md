@@ -185,6 +185,9 @@ cleared).
   people, so the section is rendered only on the private channels (the working-memory list, `WorkingMemory:PrivateChannels`,
   default `webchat-default|discord-dm|discord-voice|voice-default`); `discord-guild` and unknown channels get no section
   (and no store read). The system prompt is therefore byte-stable per channel, not across channels.
+- **Erasure race during the nightly call (D25).** A memory deleted while the LLM call runs does not bump the stored version,
+  so before writing the step re-reads the current titles and prunes the validated content with the same deterministic
+  pruner (`index_pruned_before_write`); the stored keywords are therefore always supported by titles that exist at write time.
 - **Single deletes and title edits prune, not clear (D23).** Consolidation and compaction delete and retitle memories
   during the day, so clearing the index each time would leave the agent without one. Instead a deterministic
   `MemoryIndexPruner` (no LLM) removes the keywords no current title supports (the validator's grounding rule, one shared
