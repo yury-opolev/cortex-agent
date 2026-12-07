@@ -113,7 +113,7 @@ git commit -m "<type(scope): subject>" -m "Co-authored-by: Copilot <223556219+Co
 | `docs/event-log.md` | `memory_index_updated`, `memory_index_cleared`. |
 | `docs/api-reference.md` | Bridge endpoint row, `GetMemoryIndex()` hub row, clears on the wholesale memory calls. |
 
-`CLAUDE.md` is unchanged (no new doc is added).
+`CLAUDE.md` gets the `memory_index` step in its night-job summary and consolidation link line and a short test-helpers note (review minor M3); no new doc is added.
 
 ### Tests (new)
 
