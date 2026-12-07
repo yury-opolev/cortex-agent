@@ -45,6 +45,7 @@ public sealed class ReplayOptions
 
     private static readonly string[] DefaultModels = ["claude-opus-5.5", "claude-sonnet-5.5"];
     private static readonly string[] DefaultPrivateChannels = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
+    private static readonly int[] DefaultRetryBackoffSeconds = [5, 20, 60];
 
     /// <summary>
     /// Candidate models, each with its default thinking. Empty = <see cref="DefaultModels"/>; a configured list
@@ -126,6 +127,23 @@ public sealed class ReplayOptions
     /// <summary>Attempts per generation or judgement (failures back off exponentially).</summary>
     public int MaxAttempts { get; set; } = 3;
 
+    /// <summary>
+    /// A step that failed transiently — provider error, timeout, HTTP 429/5xx, transport — after its own attempts (digest
+    /// merge, working-memory update, generation, hygiene check, judgement) is retried this many times before the run stops
+    /// resumably. Data-caused failures are never retried.
+    /// </summary>
+    public int TransientRetries { get; set; } = 3;
+
+    /// <summary>Seconds to wait before each retry; null = 5, 20, 60. The last step repeats (configuration binding appends to an initialised array, so it starts null).</summary>
+    public int[]? RetryBackoffSeconds { get; set; }
+
+    /// <summary>The waits between retries: the configured ones, else 5 s, 20 s, 60 s.</summary>
+    public IReadOnlyList<TimeSpan> EffectiveRetryBackoff =>
+        [.. (this.RetryBackoffSeconds is { Length: > 0 } configured ? configured : DefaultRetryBackoffSeconds).Select(seconds => TimeSpan.FromSeconds(seconds))];
+
+    /// <summary>How long one replayed digest merge may take (a live merge has 2 minutes); the replay runs for hours against a busy provider.</summary>
+    public int DigestMergeTimeoutSeconds { get; set; } = 300;
+
     /// <summary>Channels whose turns feed working memory (never <c>discord-guild</c>); empty = the defaults, a configured list replaces them.</summary>
     public List<string> PrivateChannels { get; set; } = [];
 
@@ -181,6 +199,21 @@ public sealed class ReplayOptions
         if (!ReplayWorkingMemoryImplementations.All.Contains(this.EffectiveWorkingMemoryImplementation, StringComparer.Ordinal))
         {
             return "Evaluation:Replay:WorkingMemoryImplementation must be real or prototype.";
+        }
+
+        if (this.TransientRetries is < 0 or > 10)
+        {
+            return "Evaluation:Replay:TransientRetries must be between 0 and 10.";
+        }
+
+        if (this.RetryBackoffSeconds is { } steps && steps.Any(seconds => seconds is < 1 or > 3600))
+        {
+            return "Evaluation:Replay:RetryBackoffSeconds values must be between 1 and 3600.";
+        }
+
+        if (this.DigestMergeTimeoutSeconds is < 30 or > 3600)
+        {
+            return "Evaluation:Replay:DigestMergeTimeoutSeconds must be between 30 and 3600.";
         }
 
         return this.BudgetUsd <= 0 ? "Evaluation:Replay:BudgetUsd must be positive." : null;
