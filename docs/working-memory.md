@@ -74,6 +74,8 @@ cleared content).
   (`RepointParent`) used to complete there as an ordinary reply and could trigger an update. It now keeps its original
   channel (`subagent_tasks.origin_channel`), its completion run carries that origin (`message_sent.origin`), so it never
   triggers an update and its reply is excluded from the reflector input.
+- **Mixed digest pending across the 0.2.368 upgrade (moot).** A mixed digest already in the outbox when 0.2.368 was installed
+  kept `origin=private`; v0.2.368 shipped on 2026-12-06 and the outbox has retried and settled since, so no migration is needed.
 
 ## Measuring
 
