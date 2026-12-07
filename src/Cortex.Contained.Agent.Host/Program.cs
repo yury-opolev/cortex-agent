@@ -1488,6 +1488,11 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.
     sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>>(),
+    sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<IWorkingMemoryStore>(),
     sp.GetRequiredService<IWorkingMemoryRuntime>(),
