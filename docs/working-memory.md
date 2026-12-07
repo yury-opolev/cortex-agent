@@ -40,6 +40,9 @@ reflector input; rows with no recorded origin (older rows) are labelled external
 scheduled tasks created in the guild never trigger an update. Quiet-hours notifications follow the same rule: the digest
 release groups queued items by the origin of the run that queued them, so a digest of guild-derived items is never attributed to
 a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded).
+A subagent started in the guild and re-pointed to a private conversation by `transfer_session` keeps the channel it
+started from (`origin_channel`): its completion run records that origin on the reply, never triggers an update, and
+the reply is left out of the reflector input like any other row from a guild run.
 
 ## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
 
@@ -62,8 +65,10 @@ cleared content).
   in the batch, even an unrelated one, so a planted thread can be kept alive while the owner is active. There is no hard lifetime
   and no relevance check for now. Mitigations: only owner messages create or extend a thread, fenced inputs, the
   data-not-instructions prompt, and the owner-visible card with Clear. Future idea: thread weights that decay with age.
-- **Known LOW, for later:** a guild-started subagent re-pointed to a private conversation (`RepointParent`) completes there
-  as an ordinary reply and can trigger an update; it should keep its original origin channel.
+- **Re-pointed guild subagents (fixed; was a known LOW).** A guild-started subagent re-pointed to a private conversation
+  (`RepointParent`) used to complete there as an ordinary reply and could trigger an update. It now keeps its original
+  channel (`subagent_tasks.origin_channel`), its completion run carries that origin (`message_sent.origin`), so it never
+  triggers an update and its reply is excluded from the reflector input.
 
 ## Measuring
 

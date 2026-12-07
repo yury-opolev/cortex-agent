@@ -44,8 +44,9 @@ only they create a thread or extend its life, and a thread with no owner message
 
 The input is read like live: your messages and Emma's, the tool-result and first-delivery lines of the event log
 (content-free, only events before the point: each is attached to the next turn of its channel to complete),
-proactive rows whose recorded origin run is outside the private channels left out and proactive rows with no recorded
-origin read as external text. A session whose private channels have no such events in the event log is counted in the
+proactive rows and replies whose recorded origin run is outside the private channels left out (a subagent started in the
+guild and re-pointed to a private conversation keeps that origin) and proactive rows with no recorded origin read as
+external text. A session whose private channels have no such events in the event log is counted in the
 report's limitations (message lines only). Differences from live, the same for every configuration:
 
 - The real reflector has no detail setting: S2's richer working memory differs from S1 only by its 12 rendered threads
