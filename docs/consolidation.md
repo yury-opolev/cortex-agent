@@ -97,7 +97,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    a conflict is dropped) and leaves every other line byte for byte; nothing left → an empty version; no index → nothing
    (counter outcome `pruned`). It runs from a decorator on `IMemoryService`, so the hub, the agent's own tools,
    consolidation and compaction are all covered (an untitled memory's content edit counts because its stand-in title is its
-   content); prunes are serialised and a failure never fails the memory operation. A history purge that deletes
+   content); prunes are serialised and run with their own 10 s token (a cancelled caller cannot skip one), and a failure or
+   timeout never fails the memory operation. A history purge that deletes
    dependent memories (`dependentMemories=delete`)
    and the Recall quarantine bulk delete still clear the index (wholesale paths); a purge that
    only quarantines needs nothing. Owner view:

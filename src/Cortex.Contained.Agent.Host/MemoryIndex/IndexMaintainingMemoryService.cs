@@ -1,5 +1,6 @@
 using MemoryMcp.Core.Models;
 using MemoryMcp.Core.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.MemoryIndex;
 
@@ -8,20 +9,28 @@ namespace Cortex.Contained.Agent.Host.MemoryIndex;
 /// changes. The index keeps topic keywords of the memories it was built from, so a deletion or title edit — by the owner
 /// on the hub, by the agent's own tools, by consolidation or compaction — must not leave them behind; the deterministic
 /// <see cref="IMemoryIndexPruner"/> removes just those keywords (no clear, no LLM), so the agent keeps an index during
-/// the day. Registered around the real service so all callers are covered; the prune runs after the change succeeded and
-/// never fails it (the pruner logs and swallows its own failures). The pruner is resolved lazily: it reads titles through
-/// the memory management service, which itself sits on this decorator.
+/// the day. Registered around the real service so all callers are covered. Once the change succeeded the prune runs with
+/// its own token (a 10 s timeout, never the caller's), so a cancelled caller cannot skip it and never sees an exception
+/// for a delete that worked; a prune failure or timeout is logged (error type only) and swallowed. The pruner is resolved
+/// lazily: it reads titles through the memory management service, which itself sits on this decorator.
 /// </summary>
-public sealed class IndexMaintainingMemoryService : IMemoryService
+public sealed partial class IndexMaintainingMemoryService : IMemoryService
 {
+    /// <summary>How long a prune may take before it is abandoned (the next night's build replaces the index anyway).</summary>
+    public static readonly TimeSpan DefaultPruneTimeout = TimeSpan.FromSeconds(10);
+
     private readonly IMemoryService inner;
     private readonly Func<IMemoryIndexPruner> pruner;
+    private readonly ILogger<IndexMaintainingMemoryService> logger;
+    private readonly TimeSpan pruneTimeout;
 
     /// <summary>Creates the decorator.</summary>
-    public IndexMaintainingMemoryService(IMemoryService inner, Func<IMemoryIndexPruner> pruner)
+    public IndexMaintainingMemoryService(IMemoryService inner, Func<IMemoryIndexPruner> pruner, ILogger<IndexMaintainingMemoryService>? logger = null, TimeSpan? pruneTimeout = null)
     {
         this.inner = inner;
         this.pruner = pruner;
+        this.logger = logger ?? NullLogger<IndexMaintainingMemoryService>.Instance;
+        this.pruneTimeout = pruneTimeout ?? DefaultPruneTimeout;
     }
 
     /// <inheritdoc />
@@ -51,11 +60,34 @@ public sealed class IndexMaintainingMemoryService : IMemoryService
         if (before is not null && result is not null
             && !string.Equals(MemoryIndexTitles.For(before.Title, before.Content), MemoryIndexTitles.For(result.Title, result.Content), StringComparison.Ordinal))
         {
-            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryEdit, cancellationToken).ConfigureAwait(false);
+            await this.PruneAsync(MemoryIndexClearReasons.MemoryEdit).ConfigureAwait(false);
         }
 
         return result;
     }
+
+    // Own token: the caller's cancellation must not skip the prune of a change that already happened, and a failed or slow
+    // prune must not surface as an error of the memory operation.
+    private async Task PruneAsync(string reason)
+    {
+        using var timeout = new CancellationTokenSource(this.pruneTimeout);
+        try
+        {
+            await this.pruner().PruneAsync(reason, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            this.LogPruneAbandoned(reason, "timeout");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var errorType = ex.GetType().Name;
+            this.LogPruneAbandoned(reason, errorType);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "[memory-index] prune after {Reason} abandoned: {Cause}; the next nightly build replaces the index")]
+    private partial void LogPruneAbandoned(string reason, string cause);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<string>> FindWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default) =>
@@ -75,7 +107,7 @@ public sealed class IndexMaintainingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteAsync(memoryId, cancellationToken).ConfigureAwait(false);
         if (deleted)
         {
-            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
+            await this.PruneAsync(MemoryIndexClearReasons.MemoryDelete).ConfigureAwait(false);
         }
 
         return deleted;
@@ -87,7 +119,7 @@ public sealed class IndexMaintainingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteManyAsync(memoryIds, cancellationToken).ConfigureAwait(false);
         if (deleted > 0)
         {
-            await this.pruner().PruneAsync(MemoryIndexClearReasons.MemoryDelete, cancellationToken).ConfigureAwait(false);
+            await this.PruneAsync(MemoryIndexClearReasons.MemoryDelete).ConfigureAwait(false);
         }
 
         return deleted;

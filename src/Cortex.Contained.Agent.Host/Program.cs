@@ -517,7 +517,8 @@ builder.Services.AddMemoryMcpCore(builder.Configuration);
     builder.Services.Remove(memoryServiceDescriptor);
     builder.Services.AddSingleton<IMemoryService>(sp => new Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService(
         (IMemoryService)ActivatorUtilities.CreateInstance(sp, memoryServiceDescriptor.ImplementationType!),
-        () => sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexPruner>()));
+        () => sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexPruner>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService>>()));
 }
 
 // --- Encryption at rest of the memory store (memory.db + *.memory.data) under the tenant key (D4) ---

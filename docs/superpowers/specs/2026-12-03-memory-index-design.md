@@ -185,6 +185,9 @@ cleared).
   people, so the section is rendered only on the private channels (the working-memory list, `WorkingMemory:PrivateChannels`,
   default `webchat-default|discord-dm|discord-voice|voice-default`); `discord-guild` and unknown channels get no section
   (and no store read). The system prompt is therefore byte-stable per channel, not across channels.
+- **Prune token (D27).** Once the memory change succeeded the prune runs with its own token (10 s timeout, never the caller's),
+  so a cancelled caller cannot skip it and never sees an exception for a delete that worked; a timeout or failure is logged
+  (cause only) and swallowed.
 - **Topic names (D26).** The sentence-punctuation rule applies to topic names as well as keywords, and the pruner drops a
   whole line when it removed a keyword and no word of the topic name appears in a current title (so a topic name that no
   longer names anything does not outlive its memories). There is deliberately no cap on the number of lines.

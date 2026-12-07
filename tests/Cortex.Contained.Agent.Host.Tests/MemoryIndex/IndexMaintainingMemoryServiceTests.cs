@@ -141,6 +141,54 @@ public sealed class IndexMaintainingMemoryServiceTests
     }
 
     [Fact]
+    public async Task Delete_CallerCancelsAfterTheInnerDelete_PruneStillRuns_AndNoExceptionSurfaces()
+    {
+        using var caller = new CancellationTokenSource();
+        this.inner.DeleteAsync("m1", Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            caller.Cancel();
+            return Task.FromResult(true);
+        });
+        this.pruner.PruneAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+            call.Arg<CancellationToken>().IsCancellationRequested ? Task.FromCanceled<bool>(call.Arg<CancellationToken>()) : Task.FromResult(true));
+
+        Assert.True(await this.service.DeleteAsync("m1", caller.Token));
+
+        await this.pruner.Received(1).PruneAsync(MemoryIndexClearReasons.MemoryDelete, Arg.Is<CancellationToken>(t => !t.IsCancellationRequested));
+    }
+
+    [Fact]
+    public async Task Prune_TimeoutOrUnexpectedFailure_IsSwallowed_ForEveryOperation()
+    {
+        this.inner.DeleteAsync("m1", Arg.Any<CancellationToken>()).Returns(true);
+        this.inner.DeleteManyAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>()).Returns(1);
+        this.Existing(Memory("Gym"));
+        this.UpdateReturns(Memory("Other"));
+        this.pruner.PruneAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(
+            Task.FromException<bool>(new OperationCanceledException()),
+            Task.FromException<bool>(new InvalidOperationException("boom")),
+            Task.FromException<bool>(new OperationCanceledException()));
+
+        Assert.True(await this.service.DeleteAsync("m1"));
+        Assert.Equal(1, await this.service.DeleteManyAsync(["m1"]));
+        Assert.NotNull(await this.service.UpdateAsync("m1", null, "Other", null, null));
+    }
+
+    [Fact]
+    public async Task Prune_ThatHangs_IsAbandonedAfterTheTimeout()
+    {
+        var slow = new IndexMaintainingMemoryService(this.inner, () => this.pruner, NullLogger<IndexMaintainingMemoryService>.Instance, TimeSpan.FromMilliseconds(50));
+        this.inner.DeleteAsync("m1", Arg.Any<CancellationToken>()).Returns(true);
+        this.pruner.PruneAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+            return true;
+        });
+
+        Assert.True(await slow.DeleteAsync("m1"));
+    }
+
+    [Fact]
     public async Task Delete_WhenThePrunerFails_StillSucceeds()
     {
         // A real pruner whose store is unreachable: it logs and returns false, so the delete is never broken.
