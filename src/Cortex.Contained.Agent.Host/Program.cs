@@ -1094,6 +1094,22 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyStep>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
 });
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.MemoryIndexStep(
+        new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSource(
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+            ct => quarantine.GetQuarantinedIdsAsync(ct)),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+        () => memorySettings.IsMemoryEnabled,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryIndexStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
 {
     var compactionConfig = sp.GetRequiredService<IOptionsMonitor<ConversationCompactionConfig>>();
