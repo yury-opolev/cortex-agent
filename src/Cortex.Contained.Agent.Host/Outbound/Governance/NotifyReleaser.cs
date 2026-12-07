@@ -235,8 +235,9 @@ public sealed partial class NotifyReleaser : IDisposable
     /// <summary>
     /// Splits the due items by where the run that queued them came from, so a digest is never attributed to a channel it did not
     /// come from: items from a private channel go together (the run channel is the delivery channel, as before); items from
-    /// anywhere else get their own digest whose run channel is that origin (several origins, or none recorded: null), which
-    /// working memory excludes or reads as unverified. Without a private check everything is one digest.
+    /// anywhere else get their own digest whose run channel is the first non-private origin among them (so working memory
+    /// excludes it, even when other items there have no recorded origin; null only when none has one, read as unverified).
+    /// Without a private check everything is one digest.
     /// </summary>
     private async Task<List<NotifyDigestGroup>> GroupByOriginAsync(List<QueuedNotification> items, List<NotifyQueueRow> included, string channel, CancellationToken cancellationToken)
     {
@@ -250,7 +251,7 @@ public sealed partial class NotifyReleaser : IDisposable
         var privateRows = new List<NotifyQueueRow>();
         var otherItems = new List<QueuedNotification>();
         var otherRows = new List<NotifyQueueRow>();
-        var otherOrigins = new HashSet<string?>(StringComparer.Ordinal);
+        string? otherRunChannel = null;
         for (var i = 0; i < included.Count; i++)
         {
             var origin = origins.GetValueOrDefault(included[i].MessageRowId);
@@ -263,7 +264,7 @@ public sealed partial class NotifyReleaser : IDisposable
             {
                 otherItems.Add(items[i]);
                 otherRows.Add(included[i]);
-                otherOrigins.Add(origin);
+                otherRunChannel ??= origin;
             }
         }
 
@@ -275,7 +276,7 @@ public sealed partial class NotifyReleaser : IDisposable
 
         if (otherRows.Count > 0)
         {
-            groups.Add(new NotifyDigestGroup(otherItems, otherRows, otherOrigins.Count == 1 ? otherOrigins.First() : null));
+            groups.Add(new NotifyDigestGroup(otherItems, otherRows, otherRunChannel));
         }
 
         return groups;

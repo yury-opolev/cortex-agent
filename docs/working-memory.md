@@ -39,7 +39,8 @@ message-sent event records the origin channel of its run. Such rows from a non-p
 reflector input; rows with no recorded origin (older rows) are labelled external, not as Emma's own words. Timers and
 scheduled tasks created in the guild never trigger an update. Quiet-hours notifications follow the same rule: the digest
 release groups queued items by the origin of the run that queued them, so a digest of guild-derived items is never attributed to
-a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded).
+a private channel (it is excluded from the reflector input, or read as unverified when no origin was recorded). A digest that
+mixes a non-private origin with items of no recorded origin runs under that non-private origin, so it is excluded too.
 A subagent started in the guild and re-pointed to a private conversation by `transfer_session` keeps the channel it
 started from (`origin_channel`): its completion run records that origin on the reply, never triggers an update, and
 the reply is left out of the reflector input like any other row from a guild run. Such a completion is never injected
