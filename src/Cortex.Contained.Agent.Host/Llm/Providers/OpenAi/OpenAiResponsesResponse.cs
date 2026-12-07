@@ -110,12 +110,15 @@ internal sealed class OpenAiResponsesResponse
             }
         }
 
+        // max_output_tokens maps to Chat Completions' "length" (as the streaming reader does), so a cut answer is recognisable.
+        var truncated = string.Equals(response.Status, "incomplete", StringComparison.Ordinal)
+            && string.Equals(response.IncompleteDetails?.Reason, "max_output_tokens", StringComparison.Ordinal);
         return new LlmCompletionResult
         {
             Success = true,
             Content = text.Length > 0 ? text.ToString() : null,
             ToolCalls = toolCalls.Count > 0 ? toolCalls : null,
-            FinishReason = toolCalls.Count > 0 ? "tool_calls" : "stop",
+            FinishReason = truncated ? "length" : toolCalls.Count > 0 ? "tool_calls" : "stop",
             Usage = response.Usage?.ToTokenUsage(),
             ProviderId = providerId,
         };
