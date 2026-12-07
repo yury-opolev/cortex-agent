@@ -34,10 +34,11 @@ public static class MessageEvents
         };
 
         var payload = Describe(row.Role, row.Category, row.Content);
-        if (type is EventTypes.MessageSent or EventTypes.InternalNote && row.Role == "assistant" && run?.ChannelId is { } origin)
+        if (type is EventTypes.MessageSent or EventTypes.InternalNote && row.Role == "assistant" && (run?.OriginChannelId ?? run?.ChannelId) is { } origin)
         {
             // Where the run that produced this text came from (a proactive send is stored under its target channel; a queued
-            // notification is a Deferred row that becomes Proactive when its digest is sent).
+            // notification is a Deferred row that becomes Proactive when its digest is sent; a re-pointed subagent's reply
+            // is stored in the conversation it was moved to but comes from the channel it started in).
             payload["origin"] = origin;
         }
 

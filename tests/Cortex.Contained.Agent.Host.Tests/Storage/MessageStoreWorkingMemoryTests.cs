@@ -259,6 +259,28 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable, IAsyncLif
     }
 
     [Fact]
+    public async Task ReadInput_RepliesOfARunFromTheGuild_AreLeftOut()
+    {
+        long fromGuild;
+        long ordinary;
+        using (RunScope.Begin(new RunProvenance("run_completion", AuthorKinds.Main, null, "discord-dm", null) { OriginChannelId = "discord-guild" }))
+        {
+            fromGuild = await this.SaveAsync("discord-dm", "assistant", "result of a subagent started in the guild", TimeSpan.FromMinutes(3));
+        }
+
+        using (RunScope.Begin(new RunProvenance("run_dm", AuthorKinds.Main, null, "discord-dm", null)))
+        {
+            ordinary = await this.SaveAsync("discord-dm", "assistant", "an ordinary reply", TimeSpan.FromMinutes(2));
+        }
+
+        var rows = await this.ReadAsync();
+
+        Assert.Equal([ordinary], rows.Messages.Select(m => m.Id));
+        Assert.DoesNotContain(fromGuild, rows.Messages.Select(m => m.Id));
+        Assert.Empty(rows.UnverifiedMessageIds);
+    }
+
+    [Fact]
     public async Task ReadInput_StartsAfterTheCursors_AndSkipsRowsOlderThanNotBefore()
     {
         var first = await this.SaveAsync("discord-dm", "user", "old", TimeSpan.FromMinutes(5));

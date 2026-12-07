@@ -359,6 +359,41 @@ public sealed class SubagentExecutionCoordinatorTests : IDisposable
         Assert.Contains("child done", message.Text);
     }
 
+    [Fact]
+    public async Task CompletionNotification_RepointedTask_CarriesTheChannelItStartedFrom()
+    {
+        _store.Create(new SubagentTask
+        {
+            TaskId = "sa-moved",
+            ParentConversation = "discord-guild",
+            ParentChannel = "discord-guild",
+            Description = "d",
+            Prompt = "p",
+            State = SubagentTaskState.Completed,
+            Result = "done",
+            CompletedAt = DateTimeOffset.UtcNow,
+            NotificationState = SubagentNotificationState.Pending,
+        });
+        _store.RepointParent("sa-moved", "discord-dm", "discord-dm");
+        var channel = new AgentMessageChannel();
+        var registry = new SubagentRunnerRegistry(2, NullLogger<SubagentRunnerRegistry>.Instance);
+        var coordinator = new SubagentExecutionCoordinator(
+            _store,
+            registry,
+            new RecordingExecutor(),
+            _ => NewRunner(),
+            new SubagentMessageRouter(channel, registry, NullLogger<SubagentMessageRouter>.Instance),
+            NullLogger<SubagentExecutionCoordinator>.Instance);
+        await using var harness = new Harness(coordinator, registry);
+        await coordinator.StartAsync(CancellationToken.None);
+
+        harness.MarkAllReady();
+
+        AgentMessage? message = null;
+        await WaitUntilAsync(() => channel.TryRead(out message));
+        Assert.Equal(("discord-dm", "discord-dm", "discord-guild"), (message!.ConversationId, message.ChannelId, message.OriginChannelId));
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private void SeedQueued(
