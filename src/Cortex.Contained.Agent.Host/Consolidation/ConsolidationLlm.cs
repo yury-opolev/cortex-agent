@@ -22,10 +22,11 @@ public enum ConsolidationLlmStatus
     Failed,
 }
 
-/// <summary>The result of <see cref="ConsolidationLlm.CompleteAsync"/>.</summary>
+/// <summary>The result of <see cref="ConsolidationLlm.CompleteAsync(string, string, string, StepContext, CancellationToken)"/>.</summary>
 /// <param name="Status">Outcome class.</param>
 /// <param name="Content">The answer (only when <see cref="IsOk"/>).</param>
-public sealed record ConsolidationLlmResult(ConsolidationLlmStatus Status, string? Content)
+/// <param name="FinishReason">The provider's finish reason when <see cref="IsOk"/> (<c>length</c>/<c>max_tokens</c> = cut at the output limit).</param>
+public sealed record ConsolidationLlmResult(ConsolidationLlmStatus Status, string? Content, string? FinishReason = null)
 {
     /// <summary>True when <see cref="Content"/> holds an answer.</summary>
     public bool IsOk => this.Status == ConsolidationLlmStatus.Ok;
@@ -63,9 +64,17 @@ public sealed partial class ConsolidationLlm
         this.metrics = metrics;
     }
 
-    /// <summary>One guarded call for <paramref name="stepName"/>.</summary>
-    public async Task<ConsolidationLlmResult> CompleteAsync(string stepName, string systemPrompt, string userPrompt, StepContext context, CancellationToken cancellationToken)
+    /// <summary>One guarded call for <paramref name="stepName"/> with the standard output limit (<see cref="TokenLimits.Medium"/>).</summary>
+    public Task<ConsolidationLlmResult> CompleteAsync(string stepName, string systemPrompt, string userPrompt, StepContext context, CancellationToken cancellationToken) =>
+        this.CompleteAsync(stepName, systemPrompt, userPrompt, context, TokenLimits.Medium, cancellationToken);
+
+    /// <summary>
+    /// One guarded call for <paramref name="stepName"/> asking for up to <paramref name="maxTokens"/> output tokens; above
+    /// <see cref="TokenLimits.Medium"/> the request is clamped to the model's known output limit.
+    /// </summary>
+    public async Task<ConsolidationLlmResult> CompleteAsync(string stepName, string systemPrompt, string userPrompt, StepContext context, int maxTokens, CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTokens);
         ArgumentNullException.ThrowIfNull(systemPrompt);
         ArgumentNullException.ThrowIfNull(userPrompt);
         ArgumentNullException.ThrowIfNull(context);
@@ -94,7 +103,8 @@ public sealed partial class ConsolidationLlm
                 new LlmMessage { Role = "user", Content = userPrompt },
             ],
             Temperature = 0.0,
-            MaxTokens = TokenLimits.Medium,
+            MaxTokens = maxTokens,
+            ClampMaxTokensToModel = maxTokens > TokenLimits.Medium,
             RequestId = $"consolidation-{Guid.NewGuid():N}",
             ConversationId = "nightly-consolidation",
         };
@@ -112,7 +122,7 @@ public sealed partial class ConsolidationLlm
                 return new ConsolidationLlmResult(ConsolidationLlmStatus.Failed, null);
             }
 
-            return new ConsolidationLlmResult(ConsolidationLlmStatus.Ok, result.Content);
+            return new ConsolidationLlmResult(ConsolidationLlmStatus.Ok, result.Content, result.FinishReason);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
