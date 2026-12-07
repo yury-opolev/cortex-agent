@@ -1527,10 +1527,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             foreach (var pending in pendingMessages)
             {
-                // A completion of a subagent that was started in another channel and re-pointed here (transfer_session)
-                // is not part of this conversation's turn: its text may derive from a non-private channel. Hand it back
-                // so it runs as its own turn, where its origin decides whether it may feed working memory.
-                if (pending.OriginChannelId is not null)
+                // A completion of a subagent that was started in a NON-private channel (the guild) and re-pointed here
+                // (transfer_session) is not part of this conversation's turn: its text may derive from a channel others
+                // read. Hand it back so it runs as its own turn, where its origin decides whether it may feed working
+                // memory. One started in a private channel (e.g. dm → voice) is the owner's own and is injected as usual.
+                if (pending.OriginChannelId is { } origin && this.workingMemory?.IsPrivateChannel(origin) != true)
                 {
                     session.EnqueuePending(pending);
                     this.LogComposerMessageDeferred(session.ConversationId, pending.Source);

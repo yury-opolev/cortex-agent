@@ -88,6 +88,27 @@ public sealed class WorkingMemoryRuntimeTests
     [Fact]
     public async Task RepointedGuildCompletionArrivingMidTurn_IsNotInjectedIntoThePrivateTurn_AndRunsAsItsOwnTurnWithoutATrigger()
     {
+        var (seen, owner) = await this.MidTurnCompletionAsync("discord-guild", expectedCalls: 3);
+
+        Assert.DoesNotContain(seen[1].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
+        Assert.Contains(seen[2].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
+        this.workingMemory.Received(1).OnTurnCompleted(Arg.Is<WorkingMemoryTrigger>(t => t.CorrelationId == owner.CorrelationId));
+        this.workingMemory.ReceivedWithAnyArgs(1).OnTurnCompleted(default!);
+    }
+
+    [Fact]
+    public async Task RepointedPrivateCompletionArrivingMidTurn_IsStillInjectedIntoTheRunningTurn()
+    {
+        var (seen, _) = await this.MidTurnCompletionAsync("discord-dm", expectedCalls: 2);
+
+        Assert.Equal(2, seen.Count);
+        Assert.Contains(seen[1].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
+    }
+
+    // A private turn blocked in a tool while a subagent completion re-pointed here (originally started in
+    // <originChannelId>) arrives; returns the model requests seen once the turn(s) finished.
+    private async Task<(List<LlmCompletionRequest> Seen, AgentMessage Owner)> MidTurnCompletionAsync(string originChannelId, int expectedCalls)
+    {
         const string completionText = "[subagent sa-1 finished] guild-derived result";
         var entered = new ManualResetEventSlim(false);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,13 +150,13 @@ public sealed class WorkingMemoryRuntimeTests
                 Text = completionText,
                 Source = AgentMessageSource.SubagentCompletion,
                 SubagentTaskId = "sa-1",
-                OriginChannelId = "discord-guild",
+                OriginChannelId = originChannelId,
             }));
             var session = runtime.GetOrCreateSessionForTest("discord-dm");
             await ContextRuntimeHarness.WaitUntilAsync(() => session.PendingMessageCount > 0, "the completion never reached the session queue");
 
             release.SetResult();
-            await ContextRuntimeHarness.WaitUntilAsync(() => Volatile.Read(ref calls) == 3 && runtime.TurnsInFlight == 0, "the completion never ran as its own turn");
+            await ContextRuntimeHarness.WaitUntilAsync(() => Volatile.Read(ref calls) == expectedCalls && runtime.TurnsInFlight == 0, "the turn(s) never finished");
         }
         finally
         {
@@ -143,16 +164,10 @@ public sealed class WorkingMemoryRuntimeTests
             await runtime.StopProcessingAsync(CancellationToken.None);
         }
 
-        List<LlmCompletionRequest> seen;
         lock (this.requests)
         {
-            seen = [.. this.requests];
+            return ([.. this.requests], owner);
         }
-
-        Assert.DoesNotContain(seen[1].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
-        Assert.Contains(seen[2].Messages, m => (m.Content ?? string.Empty).Contains("guild-derived result", StringComparison.Ordinal));
-        this.workingMemory.Received(1).OnTurnCompleted(Arg.Is<WorkingMemoryTrigger>(t => t.CorrelationId == owner.CorrelationId));
-        this.workingMemory.ReceivedWithAnyArgs(1).OnTurnCompleted(default!);
     }
 
     [Fact]
