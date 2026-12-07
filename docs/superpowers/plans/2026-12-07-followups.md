@@ -3387,6 +3387,7 @@ Deviations from the plan text found while implementing (behaviour is as planned)
 - **Task 3 measurement.** After the bridge alone, one Agent.Host run left 12 directories (3 voiceprint, 4 subagent-shutdown, 4 subagent-store-tests, 1 todo-store-tests); Task 5 brought it to 0.
 - **Task 7 baseline.** `integration nested` was 9 before the change (plan: 4–5); 0 after.
 - **Task 8.** Step 3 (loaded full run) was run once, not twice; Step 4 (cleanup command for the owner) was left to the owner.
+- **Task 16.** `NestedDelegationTests.Store_NewDatabase_IsSchemaVersion4` also pinned the schema version; it is now `…IsCurrentSchemaVersion` (expects 5). It was not in the plan's file list and surfaced in the solution-wide run.
 - **Task 9.** Before the fix `BargeIn_…` failed with "the message after the barge-in was never answered" (the session loop had ended on the cancellation; the Error log is the same cause).
 - **Task 13.** The test's hanging stub returns `new LlmCompletionResult { Success = false }` (`Success` is a required member).
 - **Task 14.** `ReplayWorkingMemoryTimeline` is a public class and `ReplayTransientRetry` is internal, so its constructor became `internal` (CS0051 otherwise); only the replay runner and tests construct it.
