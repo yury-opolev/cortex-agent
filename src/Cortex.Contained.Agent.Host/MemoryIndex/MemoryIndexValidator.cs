@@ -1,5 +1,4 @@
-using System.Text.RegularExpressions;
-using Cortex.Contained.Agent.Host.Consolidation;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 
 namespace Cortex.Contained.Agent.Host.MemoryIndex;
 
@@ -21,7 +20,7 @@ public static class MemoryIndexRules
     /// <summary>The index contains a digit (no numbers, dates or values).</summary>
     public const string Digits = "digits";
 
-    /// <summary>A line holds a secret-shaped token (<see cref="VerifyText.HasSecretShape"/>).</summary>
+    /// <summary>A line holds a real secret shape (<see cref="WorkingMemorySecretCheck"/>: key/token formats, secret-looking assignments, credentialed URLs).</summary>
     public const string Secret = "secret";
 }
 
@@ -42,7 +41,7 @@ public static class MemoryIndexValidator
 {
     private const string Fence = "```";
 
-    /// <summary>Validates <paramref name="output"/>; rules in order: runaway, truncated, empty, line_shape, digits, secret.</summary>
+    /// <summary>Validates <paramref name="output"/>; rules in order: runaway, truncated, empty, line_shape, secret, digits.</summary>
     public static MemoryIndexValidation Validate(string output, int memoryCount, int runawayChars, string? finishReason)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -69,12 +68,14 @@ public static class MemoryIndexValidator
             return Rejected(MemoryIndexRules.LineShape);
         }
 
-        if (content.Any(char.IsDigit))
+        // Secrets first, so a real token is never reported as "digits". The narrow working-memory check: prose such as
+        // "password manager" or "token budget" is a harmless topic keyword; a regex timeout counts as a secret.
+        if (lines.Any(WorkingMemorySecretCheck.HasSecret))
         {
-            return Rejected(MemoryIndexRules.Digits);
+            return Rejected(MemoryIndexRules.Secret);
         }
 
-        return lines.Any(HasSecret) ? Rejected(MemoryIndexRules.Secret) : new MemoryIndexValidation(null, content);
+        return content.Any(char.IsDigit) ? Rejected(MemoryIndexRules.Digits) : new MemoryIndexValidation(null, content);
     }
 
     /// <summary>LF line ends, every line trimmed, blank lines dropped, one wrapping <c>```</c> fence removed.</summary>
@@ -100,18 +101,6 @@ public static class MemoryIndexValidator
 
         var colon = line.IndexOf(':', 2);
         return colon > 2 && !string.IsNullOrWhiteSpace(line[2..colon]) && !string.IsNullOrWhiteSpace(line[(colon + 1)..]);
-    }
-
-    private static bool HasSecret(string line)
-    {
-        try
-        {
-            return VerifyText.HasSecretShape(line);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return true;
-        }
     }
 
     private static MemoryIndexValidation Rejected(string rule) => new(rule, string.Empty);

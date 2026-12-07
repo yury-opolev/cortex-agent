@@ -49,6 +49,37 @@ public sealed class MemoryIndexPromptTests
     }
 
     [Fact]
+    public void BuildRetryPrompt_AppendsTheRuleHint_WithoutAnyRejectedText()
+    {
+        var user = MemoryIndexPrompt.BuildUserPrompt(string.Empty, [new MemoryIndexTitle("m1", "Gym")]);
+
+        var retry = MemoryIndexPrompt.BuildRetryPrompt(user, MemoryIndexRules.Digits);
+
+        Assert.StartsWith(user + "\n\n<rejected>\n", retry, StringComparison.Ordinal);
+        Assert.Contains("rule \"digits\"", retry, StringComparison.Ordinal);
+        Assert.Contains("PS5", retry, StringComparison.Ordinal);
+        Assert.EndsWith("\n</rejected>", retry, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MemoryIndexRules.Runaway)]
+    [InlineData(MemoryIndexRules.Truncated)]
+    [InlineData(MemoryIndexRules.Empty)]
+    [InlineData(MemoryIndexRules.LineShape)]
+    [InlineData(MemoryIndexRules.Digits)]
+    [InlineData(MemoryIndexRules.Secret)]
+    public void BuildRetryPrompt_NamesEveryRule(string rule)
+    {
+        Assert.Contains($"rule \"{rule}\"", MemoryIndexPrompt.BuildRetryPrompt("user", rule), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SystemPrompt_ForbidsVersionNumbersInProductNames()
+    {
+        Assert.Contains("drop version numbers from product names", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SystemPrompt_AsksForTopicLines_AndTreatsTheInputsAsData()
     {
         Assert.Contains("- topic: keyword, keyword, …", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);

@@ -82,7 +82,7 @@ Runs after `memory_verify` (so it reflects memories corrected that night) and be
    content). Quarantined memories are excluded. Zero memories → store an empty index and stop.
 3. Skip the call when the set of (id, title) pairs is unchanged since the last build (a content-free SHA-256
    fingerprint stored with the index): the index stays as it is.
-4. One LLM call (the consolidation `model`), cap `stepCaps.index` (1):
+4. One LLM call (the consolidation `model`), cap `stepCaps.index` (2: the call and at most one retry, see *Amendments*):
     - **System prompt**, in substance: *"You maintain a topic index of an assistant's notes about its owner. Group the
       note titles into topics. Output one line per topic: `- topic: keyword, keyword, …`. Keep the previous
       index's topics, names and order wherever they still fit; add a topic only when new notes need one; drop topics
@@ -92,8 +92,9 @@ Runs after `memory_verify` (so it reflects memories corrected that night) and be
     - **User prompt**: `<previous_index>…</previous_index>` (empty on the first build) and `<titles>` one per line
       (`</` neutralised, newlines flattened; titles passed whole).
 5. **Validate** (code): every non-empty line has the shape `- topic: keywords` (one line, a colon after the topic); no
-   digits; no secret shape (`VerifyText.HasSecretShape`); not empty when there are memories; output over
-   `RunawayChars` (30,000 characters) is a malfunction, not a limit. Nothing is truncated. Invalid → keep the previous
+   digits; no secret shape (`WorkingMemorySecretCheck`, the narrow real-secret check — see *Amendments*); not empty when there are memories; output over
+   `RunawayChars` (30,000 characters) is a malfunction, not a limit. Nothing is truncated. Invalid → one retry naming the
+   failed rule; still invalid → keep the previous
    index, count `index_rejected`, log the rule that failed (no text).
 6. Store the new version.
 
@@ -134,7 +135,7 @@ the rest of the day.
 
 | Key | Default | Notes |
 |---|---|---|
-| `stepCaps.index` | 1 | LLM calls per night |
+| `stepCaps.index` | 2 | LLM calls per night (the build + one retry after a rejected answer) |
 | `memoryIndexRunawayChars` | 30,000 | malfunction guard only; never truncates |
 
 ### Privacy and observability
@@ -156,6 +157,17 @@ cleared).
   disabled or empty; byte-stable across turns for the same version.
 - Hub/Bridge: endpoint 200/404/503; Recall card renders content and the empty state (WebUi rules).
 - No index text in logs or events.
+
+## Amendments (review, 2026-12-07)
+
+- **Secret check (D17).** The index uses the narrow `WorkingMemorySecretCheck` (real key/token formats, JWTs, secret-looking
+  `password=…` assignments, credentialed URLs, long blobs) instead of `VerifyText.HasSecretShape`: the strict check flags
+  harmless keywords such as "password manager", "token budget" or "secret santa", and one such keyword would reject the
+  whole index every night. The secret rule runs before the digit rule so a real token is never labelled "digits". The
+  no-digits rule stays; the prompt tells the model to drop version numbers from product names ("PS5" → "PlayStation").
+- **One retry (D17).** A rejected answer gets one retry whose prompt names the failed rule (never the rejected text), so
+  `stepCaps.index` defaults to 2. `index_rejected` is counted only when the retry fails too (`index_retried` and
+  `index_retry_<rule>` count the retries).
 
 ## How we judge it
 

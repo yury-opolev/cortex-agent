@@ -187,7 +187,7 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable
     [Theory]
     [InlineData("Health: gym programme", MemoryIndexRules.LineShape)]
     [InlineData("- Health: gym three times, 5k runs", MemoryIndexRules.Digits)]
-    [InlineData("- Social: @annasmith", MemoryIndexRules.Secret)]
+    [InlineData("- Keys: sk_" + "live_" + "aBcDeFgHiJkLmNoPqRsT12", MemoryIndexRules.Secret)]
     public async Task InvalidOutput_KeepsThePreviousIndex_AndCountsTheRule(string output, string rule)
     {
         await this.RunAsync();
@@ -201,6 +201,74 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable
         Assert.Equal(GymIndex, latest.Content);
         Assert.Equal(1, result.Counts["index_rejected"]);
         Assert.Equal(1, result.Counts["index_rejected_" + rule]);
+    }
+
+    [Fact]
+    public async Task RejectedOutput_IsRetriedOnce_NamingTheRule_AndTheSecondAnswerIsStored()
+    {
+        var answers = new Queue<string>(["- Gaming: Zqconsole9", GymIndex]);
+        this.model = _ => answers.Dequeue();
+
+        var result = await this.RunAsync();
+
+        Assert.Equal(2, this.llm.Requests.Count);
+        var first = this.llm.Requests[0].Messages[1].Content!;
+        var retry = this.llm.Requests[1].Messages[1].Content!;
+        Assert.StartsWith(first, retry, StringComparison.Ordinal);
+        Assert.Equal(MemoryIndexPrompt.BuildRetryPrompt(first, MemoryIndexRules.Digits), retry);
+        Assert.DoesNotContain("Zqconsole9", retry, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(MemoryIndexPrompt.MaxOutputTokens, this.llm.Requests[1].MaxTokens);
+        Assert.Equal(GymIndex, (await this.LatestAsync())!.Content);
+        Assert.Equal(1, result.Counts["index_built"]);
+        Assert.Equal(1, result.Counts["index_retried"]);
+        Assert.Equal(1, result.Counts["index_retry_" + MemoryIndexRules.Digits]);
+        Assert.False(result.Counts.ContainsKey("index_rejected"));
+    }
+
+    [Fact]
+    public async Task RejectedTwice_KeepsThePreviousIndex_AndCountsTheFinalRule()
+    {
+        await this.RunAsync();
+        this.source.Titles.Add(new MemoryIndexTitle("m3", "Coffee habits"));
+        var answers = new Queue<string>(["- Gaming: PS5", "Health: gym programme"]);
+        this.model = _ => answers.Dequeue();
+
+        var result = await this.RunAsync();
+
+        Assert.Equal(3, this.llm.Requests.Count);
+        Assert.Equal(1, (await this.LatestAsync())!.Version);
+        Assert.Equal(1, result.Counts["index_retried"]);
+        Assert.Equal(1, result.Counts["index_rejected"]);
+        Assert.Equal(1, result.Counts["index_rejected_" + MemoryIndexRules.LineShape]);
+        Assert.False(result.Counts.ContainsKey("index_built"));
+    }
+
+    [Fact]
+    public async Task RetryWithoutBudget_KeepsThePreviousIndex_AsRejected()
+    {
+        this.options.StepCaps.Index = 1;
+        this.model = _ => "- Gaming: PS5";
+
+        var result = await this.RunAsync();
+
+        Assert.Equal(StepStatus.Done, result.Status);
+        Assert.Single(this.llm.Requests);
+        Assert.Null(await this.LatestAsync());
+        Assert.Equal(1, result.Counts["index_rejected_" + MemoryIndexRules.Digits]);
+    }
+
+    [Fact]
+    public async Task OwnerBusyBeforeTheRetry_Pauses()
+    {
+        this.activity.Script.Enqueue(BusyReason.None);
+        this.activity.Reason = BusyReason.RecentOwnerMessage;
+        this.model = _ => "- Gaming: PS5";
+
+        var result = await this.RunAsync();
+
+        Assert.Equal(StepStatus.Paused, result.Status);
+        Assert.Single(this.llm.Requests);
+        Assert.Null(await this.LatestAsync());
     }
 
     [Fact]

@@ -83,7 +83,7 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
         }
 
         var userPrompt = MemoryIndexPrompt.BuildUserPrompt(current?.Content ?? string.Empty, titles);
-        var result = await this.llm.CompleteAsync(this.Name, MemoryIndexPrompt.SystemPrompt, userPrompt, context, MemoryIndexPrompt.MaxOutputTokens, cancellationToken).ConfigureAwait(false);
+        var result = await this.AskAsync(userPrompt, context, cancellationToken).ConfigureAwait(false);
         if (result.ShouldStop)
         {
             return StepResult.Stopped(result.StopStatus, null, counts.Snapshot());
@@ -95,20 +95,54 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
             return StepResult.Done(counts.Snapshot());
         }
 
-        var output = result.Content!;
-        var validation = MemoryIndexValidator.Validate(output, titles.Count, this.options().MemoryIndexRunawayChars, result.FinishReason);
+        var validation = this.Validate(result, titles.Count);
+        var rejectedChars = result.Content!.Length;
+        if (!validation.IsValid)
+        {
+            // One retry that names the broken rule (never the rejected text).
+            var firstRule = validation.Rule!;
+            counts.Add("index_retried");
+            counts.Add("index_retry_" + firstRule);
+            this.LogRetry(firstRule);
+            var retry = await this.AskAsync(MemoryIndexPrompt.BuildRetryPrompt(userPrompt, firstRule), context, cancellationToken).ConfigureAwait(false);
+            if (retry.Status == ConsolidationLlmStatus.BudgetExhausted)
+            {
+                // The first answer stays rejected; the budget ending is not a reason to stop the night.
+            }
+            else if (retry.ShouldStop)
+            {
+                return StepResult.Stopped(retry.StopStatus, null, counts.Snapshot());
+            }
+            else if (!retry.IsOk)
+            {
+                this.Count(counts, MemoryIndexOutcomes.Failed);
+                return StepResult.Done(counts.Snapshot());
+            }
+            else
+            {
+                validation = this.Validate(retry, titles.Count);
+                rejectedChars = retry.Content!.Length;
+            }
+        }
+
         if (!validation.IsValid)
         {
             var rule = validation.Rule!;
             this.Count(counts, MemoryIndexOutcomes.Rejected);
             counts.Add(CounterPrefix + MemoryIndexOutcomes.Rejected + "_" + rule);
-            this.LogRejected(rule, output.Length, expected);
+            this.LogRejected(rule, rejectedChars, expected);
             return StepResult.Done(counts.Snapshot());
         }
 
         await this.WriteAsync(new MemoryIndexVersion(expected + 1, validation.Content, fingerprint, titles.Count, context.Clock.UtcNow, MemoryIndexSources.Nightly), expected, counts, cancellationToken).ConfigureAwait(false);
         return StepResult.Done(counts.Snapshot());
     }
+
+    private Task<ConsolidationLlmResult> AskAsync(string userPrompt, StepContext context, CancellationToken cancellationToken) =>
+        this.llm.CompleteAsync(this.Name, MemoryIndexPrompt.SystemPrompt, userPrompt, context, MemoryIndexPrompt.MaxOutputTokens, cancellationToken);
+
+    private MemoryIndexValidation Validate(ConsolidationLlmResult answer, int memoryCount) =>
+        MemoryIndexValidator.Validate(answer.Content!, memoryCount, this.options().MemoryIndexRunawayChars, answer.FinishReason);
 
     private async Task WriteAsync(MemoryIndexVersion version, int expected, StepCounts counts, CancellationToken cancellationToken)
     {
@@ -135,6 +169,9 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
 
     [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory index v{Version} unchanged ({MemoryCount} memories, same titles)")]
     private partial void LogUnchanged(int version, int memoryCount);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[consolidation] memory index answer rejected by rule {Rule}; retrying once")]
+    private partial void LogRetry(string rule);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "[consolidation] memory index output rejected by rule {Rule} ({Chars} chars); v{Version} kept")]
     private partial void LogRejected(string rule, int chars, int version);

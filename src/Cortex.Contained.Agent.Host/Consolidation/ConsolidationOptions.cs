@@ -11,8 +11,8 @@ public sealed class ConsolidationStepCaps
     /// <summary>Memory verify judge calls (one per transcript chunk with related memories).</summary>
     public int Verify { get; set; } = 12;
 
-    /// <summary>Memory index builds (one call rebuilds the whole topic map).</summary>
-    public int Index { get; set; } = 1;
+    /// <summary>Memory index builds (one call; plus one retry when its answer is rejected).</summary>
+    public int Index { get; set; } = 2;
 
     /// <summary>Digest merges and rewrites.</summary>
     public int Digests { get; set; } = 15;

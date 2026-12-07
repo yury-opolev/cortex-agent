@@ -105,8 +105,8 @@ public sealed class ConsolidationOptionsTests
     {
         var options = new ConsolidationOptions();
 
-        Assert.Equal(1, options.StepCaps.Index);
-        Assert.Equal(1, options.StepCapMap()[ConsolidationSteps.Index]);
+        Assert.Equal(2, options.StepCaps.Index);
+        Assert.Equal(2, options.StepCapMap()[ConsolidationSteps.Index]);
         Assert.Equal(30_000, options.MemoryIndexRunawayChars);
         Assert.Empty(options.Validate());
     }

@@ -71,12 +71,17 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    so it knows when a `memory_search` is worth doing. Topics and short keywords only, never facts. Memory disabled → the
    index is cleared, no call. Otherwise every non-quarantined memory's id and title is read (untitled: the first 80
    characters of its content); an unchanged set of (id, title) pairs (SHA-256 fingerprint stored with the index) → no
-   call; zero memories → an empty index, no call. One call (`stepCaps.index`, 1; up to 8,192 output tokens) gets the
+   call; zero memories → an empty index, no call. One call (`stepCaps.index`, 2: the build and at most one retry; up to
+   8,192 output tokens) gets the
    previous index (`<previous_index>`) and the titles (`<titles>`, one per line, flattened, `</` neutralised, passed
    whole) and returns `- topic: keyword, …` lines, keeping the previous topics and order where they still fit. **Code
-   validates** and keeps the previous index on any failure: every line `- topic: keywords`, no digits, no secret-shaped
-   token (`VerifyText.HasSecretShape`), not empty while memories exist, not cut at the output-token limit, at most
-   `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. Versions live in the
+   validates** and keeps the previous index on any failure: every line `- topic: keywords`, no real secret shape (the
+   narrow `WorkingMemorySecretCheck`: provider key/token formats, secret-looking `password=…` assignments, credentialed
+   URLs — so "password manager" or "token budget" are fine keywords), no digits (the prompt tells the model to drop
+   version numbers from product names), not empty while memories exist, not cut at the output-token limit, at most
+   `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. A rejected answer
+   gets **one retry** that names the broken rule (never the rejected text; `index_retried`, `index_retry_<rule>`); only
+   when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the
    encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
    memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
    `index_conflict`) and the next night rebuilds; a history purge needs nothing (titles are not history). Owner view:
@@ -111,7 +116,7 @@ cannot apply them.
 
 ## Budget and model
 
-Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / verify 12 / index 1 / digests 15 / review 12 / curate 4.
+Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / verify 12 / index 2 / digests 15 / review 12 / curate 4.
 Exhausted → the step checkpoints (`budget_exhausted`) and the next night resumes. Hygiene, verify, index, review and curate use
 `model` (null = the memory model); digest merges and rewrites use the default model, like live merges.
 
@@ -122,7 +127,7 @@ Exhausted → the step checkpoints (`budget_exhausted`) and the next night resum
 `maxInvalidationsPerNight`, `maxOpsPerNight`, `autoApplyLowRisk`, `proposalTtlDays`, `fundamentalHeadings`,
 `pausedSteps` (default `review|curate`), `maxVerifyChangesPerNight` (20), `verifyMaxMemoriesPerChunk` (8),
 `verifyMinQueryChars` (12), `memoryIndexRunawayChars` (30,000; malfunction guard, never truncates)
-(`|`-separated lists). `stepCaps` includes `verify` and `index` (1). The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
+(`|`-separated lists). `stepCaps` includes `verify` and `index` (2). The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
 live in `<state>/consolidation-settings.json`. `enabled: false` restores the previous behaviour (compaction on its own timer).
 
 ## Privacy and erasure

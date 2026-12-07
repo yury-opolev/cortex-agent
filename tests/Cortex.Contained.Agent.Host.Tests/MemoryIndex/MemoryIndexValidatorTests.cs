@@ -58,6 +58,7 @@ public sealed class MemoryIndexValidatorTests
 
     [Theory]
     [InlineData("- Health: 5k runs, rest timers")]
+    [InlineData("- Gaming: PS5, Windows 11")]
     [InlineData("- Work: release v\u0663")]
     public void Validate_Digits_AreRejected(string output)
     {
@@ -65,10 +66,24 @@ public sealed class MemoryIndexValidatorTests
     }
 
     [Theory]
+    [InlineData("- Security: password manager")]
+    [InlineData("- Budget: token budget, cost tracking")]
+    [InlineData("- Events: secret santa, gift lists")]
     [InlineData("- Social: @annasmith")]
     [InlineData("- Links: https://grafana.internal")]
-    [InlineData("- Security: password manager")]
-    public void Validate_SecretShape_IsRejected(string output)
+    public void Validate_HarmlessKeywordsThatLookLikeSecretProse_AreAccepted(string output)
+    {
+        var result = Validate(output);
+
+        Assert.True(result.IsValid, result.Rule);
+        Assert.Equal(output, result.Content);
+    }
+
+    [Theory]
+    [InlineData("- Keys: sk_" + "live_" + "aBcDeFgHiJkLmNoPqRsT12")]
+    [InlineData("- Links: https://user:" + "hunter22@grafana.internal")]
+    [InlineData("- Accounts: password=" + "hunter2x!")]
+    public void Validate_RealSecretShape_IsRejected_BeforeTheDigitRule(string output)
     {
         Assert.Equal(MemoryIndexRules.Secret, Validate(output).Rule);
     }
