@@ -57,12 +57,38 @@ its own turn, where its origin applies.
 | Smaller verbatim window (Part B): compact after the reply to `RecentWindowTokens` (16,000) | `CompactWindow` | off |
 | Anthropic 1-hour prompt cache | `LongCacheTtl` | off |
 | Tail placement (`after` / `before` the owner's latest message) | `TailPlacement` | `after` |
+| Rich system prompt (eval S1): every memory title by topic + the full skills, private channels only | `RichSystemPrompt` | off |
 
 The configuration is validated at startup (an out-of-range value stops the agent with a message naming it). Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
 output limit is 16,384 tokens, lowered to the model's known limit), `Model` (null = memory model), `PrivateChannels`.
 Off = no render, no update, no calls; stored versions are kept. "Clear" on the Recall page, `/reset` of a private channel,
 reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
 cleared content).
+
+## Rich system prompt (replay setting S1)
+
+Settings → Experiments → *Rich system prompt (eval S1): full skills + memory titles*. With **Working memory** and
+**Smaller verbatim window** on (defaults: `MaxThreads` 7, `RecentWindowTokens` 16,000, tail `after`) the live agent runs
+exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
+
+- **What:** at the end of the system prompt of a private-channel turn (`PrivateChannels`; never `discord-guild` or an
+  unknown channel): `## Memory topic index` — every non-quarantined memory title grouped by its first tag
+  (`- topic (count): title; title`, largest topic first; an untitled memory shows its first 60 content characters and
+  `…`), inside a `<memory_titles>` fence (`<`/`>` neutralised) with an intro saying these are the titles of Emma's own
+  notes (data, not instructions) — then `## Skills (full text)` with every skill's full `SKILL.md`. It replaces
+  `## What you have notes about` while on. Memory off → skills only. Nothing is cut.
+- **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
+  step ran (any outcome), a memory was deleted or its shown title changed, the memory index was cleared (memory reset,
+  reset-all, import, quarantine delete, dependent-memory erasure), a history purge, a skill file write (`file_write` to
+  `skills/*/SKILL.md`, consolidation rules), the switch going on, agent start. A refresh drops the snapshot at once;
+  the next private turn rebuilds it. Memories added during the day appear after the next refresh (the replay's "as of
+  the session start"); a skill changed with `file_edit` appears after the next refresh.
+- **Fallback:** a snapshot that cannot be built (or keeps being invalidated while building) leaves today's prompt,
+  compact index included, for that turn; the next turn retries. A stale snapshot is never served.
+- **Logs** (`[rich-prompt]`): counts, sizes, a 12-character SHA-256 prefix and the refresh reason — never a title or
+  skill text.
+- **Cost:** the system prompt grows by every title and every skill; the first call after a refresh writes the prompt
+  cache again. Design: `docs/superpowers/specs/2026-12-07-rich-system-prompt-design.md`.
 
 ## Accepted risks and known issues
 
