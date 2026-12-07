@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.MemoryIndex;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tests.Memory;
 using Microsoft.Extensions.Logging;
@@ -17,6 +18,19 @@ public sealed class MemoryIndexControlServiceTests
 
     private MemoryIndexControlService Service(ILogger<MemoryIndexControlService>? logger = null) =>
         new(this.store, new FakeTimeProvider(Now), logger ?? NullLogger<MemoryIndexControlService>.Instance, this.storage);
+
+    [Fact]
+    public async Task Clear_InvalidatesTheRichPrompt_EvenWhenTheStoreFails()
+    {
+        var generation = new RichPromptGeneration();
+        var service = new MemoryIndexControlService(this.store, new FakeTimeProvider(Now), NullLogger<MemoryIndexControlService>.Instance, this.storage, generation);
+        this.store.ClearMemoryIndexAsync(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<int>(new IOException("locked")));
+
+        Assert.Equal(0, await service.ClearAsync(MemoryIndexClearReasons.MemoryReset, CancellationToken.None));
+
+        Assert.Equal(1, generation.Current);
+    }
 
     [Fact]
     public async Task Get_LatestNightly_MapsTheView()

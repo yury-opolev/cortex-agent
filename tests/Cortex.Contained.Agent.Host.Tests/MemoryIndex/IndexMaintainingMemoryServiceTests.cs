@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.MemoryIndex;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using MemoryMcp.Core.Models;
 using MemoryMcp.Core.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -199,6 +200,39 @@ public sealed class IndexMaintainingMemoryServiceTests
         this.inner.DeleteAsync("m1", Arg.Any<CancellationToken>()).Returns(true);
 
         Assert.True(await service.DeleteAsync("m1"));
+    }
+
+    [Fact]
+    public async Task DeletesAndTitleEdits_InvalidateTheRichPrompt_TagAndSourceEditsDoNot()
+    {
+        var generation = new RichPromptGeneration();
+        var service = new IndexMaintainingMemoryService(this.inner, () => this.pruner, richPrompt: generation);
+        this.inner.DeleteAsync("m1", Arg.Any<CancellationToken>()).Returns(true);
+        this.inner.DeleteManyAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>()).Returns(2);
+        this.Existing(Memory("Gym"));
+        this.UpdateReturns(Memory("Other"));
+
+        await service.DeleteAsync("m1");
+        await service.DeleteManyAsync(["m1", "m2"]);
+        await service.UpdateAsync("m1", null, "Other", null, null);
+        await service.UpdateAsync("m1", null, null, ["tag"], ["msg:1"]);
+
+        Assert.Equal(3, generation.Current);
+    }
+
+    [Fact]
+    public async Task Update_ChangingOnlyTheRichPromptsStandInTitle_InvalidatesWithoutPruning()
+    {
+        // The index's stand-in is trimmed and 80 characters long; the rich prompt's (the replay's) is untrimmed and 60.
+        var generation = new RichPromptGeneration();
+        var service = new IndexMaintainingMemoryService(this.inner, () => this.pruner, richPrompt: generation);
+        this.Existing(Memory(null, "Trains at the gym"));
+        this.UpdateReturns(Memory(null, "  Trains at the gym"));
+
+        await service.UpdateAsync("m1", "  Trains at the gym", null, null, null);
+
+        Assert.Equal(1, generation.Current);
+        await this.pruner.DidNotReceive().PruneAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

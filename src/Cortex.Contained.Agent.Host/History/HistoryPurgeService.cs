@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Microsoft.Extensions.Options;
 
@@ -30,6 +31,7 @@ public sealed partial class HistoryPurgeService
     private readonly Dictionary<string, IErasureStep> steps;
     private readonly MemoryQuarantine? quarantine;
     private readonly Events.Grounding.IEvidenceValueCache? evidence;
+    private readonly RichPromptGeneration? richPrompt;
     private readonly IOptionsMonitor<HistoryOptions> options;
     private readonly TimeProvider time;
     private readonly ILogger<HistoryPurgeService> logger;
@@ -43,9 +45,11 @@ public sealed partial class HistoryPurgeService
         TimeProvider time,
         ILogger<HistoryPurgeService> logger,
         MemoryQuarantine? quarantine = null,
-        Events.Grounding.IEvidenceValueCache? evidence = null)
+        Events.Grounding.IEvidenceValueCache? evidence = null,
+        RichPromptGeneration? richPrompt = null)
     {
         ArgumentNullException.ThrowIfNull(steps);
+        this.richPrompt = richPrompt;
         this.evidence = evidence;
         this.store = store;
         this.gate = gate;
@@ -109,6 +113,9 @@ public sealed partial class HistoryPurgeService
                 SourceDependentMemoryIds = sourceDependents.Order(StringComparer.Ordinal).ToList(),
             };
             outcome = await this.store.PurgeAsync(request, cancellationToken).ConfigureAwait(false);
+
+            // The purge recorded quarantine windows: memories that may hold purged text must leave the rich system prompt now.
+            this.richPrompt?.Invalidate(RichPromptRefreshReasons.HistoryPurge);
 
             // Counted before the steps run: the dependent-memories step deletes exactly these.
             affected = this.quarantine is null

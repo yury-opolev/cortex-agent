@@ -30,10 +30,14 @@ public sealed class SkillRegistry
         return this.cache;
     }
 
-    /// <summary>Clears the cache so the next call to <see cref="GetSkillsSummary"/> re-scans.</summary>
+    /// <summary>Raised by <see cref="Invalidate"/>: a skill file was written.</summary>
+    public event EventHandler? Changed;
+
+    /// <summary>Clears the cache so the next call to <see cref="GetSkillsSummary"/> re-scans, and raises <see cref="Changed"/>.</summary>
     public void Invalidate()
     {
         this.cache = null;
+        this.Changed?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>

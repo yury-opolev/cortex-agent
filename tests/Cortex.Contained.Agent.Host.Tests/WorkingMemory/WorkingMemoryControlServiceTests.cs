@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.WorkingMemory;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,8 +28,8 @@ public sealed class WorkingMemoryControlServiceTests : IDisposable
         }
     }
 
-    private WorkingMemoryControlService Service(IStorageState? storage = null) =>
-        new(this.store, this.runtime, this.settings, () => ExperimentSettings.Resolve(this.baseline, this.settings.Current), new FakeTimeProvider(Now), storage);
+    private WorkingMemoryControlService Service(IStorageState? storage = null, RichPromptGeneration? richPrompt = null) =>
+        new(this.store, this.runtime, this.settings, () => ExperimentSettings.Resolve(this.baseline, this.settings.Current), new FakeTimeProvider(Now), storage, richPrompt);
 
     [Fact]
     public async Task GetAsync_ListsTheThreadsWithWhetherEmmaSeesThem()
@@ -110,6 +111,20 @@ public sealed class WorkingMemoryControlServiceTests : IDisposable
         Assert.True(result.Applied);
         Assert.True(result.Settings.RichSystemPrompt);
         Assert.Equal(["richSystemPrompt"], result.Settings.Overridden);
+    }
+
+    [Fact]
+    public void SetExperiments_SwitchingTheRichSystemPromptOn_InvalidatesTheSnapshotOnce()
+    {
+        var generation = new RichPromptGeneration();
+        var service = this.Service(richPrompt: generation);
+
+        service.SetExperiments(new() { RichSystemPrompt = true });
+        service.SetExperiments(new() { RichSystemPrompt = true });
+        service.SetExperiments(new() { CompactWindow = true });
+        service.SetExperiments(new() { RichSystemPrompt = false });
+
+        Assert.Equal(1, generation.Current);
     }
 
     [Fact]

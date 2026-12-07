@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.MemoryIndex;
+using Cortex.Contained.Agent.Host.RichPrompt;
 
 namespace Cortex.Contained.Agent.Host.Consolidation;
 
@@ -21,8 +22,9 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
     private readonly Func<ConsolidationOptions> options;
     private readonly ILogger<MemoryIndexStep> logger;
     private readonly ConsolidationMetrics? metrics;
+    private readonly RichPromptGeneration? richPrompt;
 
-    /// <summary>Creates the step.</summary>
+    /// <summary>Creates the step; <paramref name="richPrompt"/> (optional) is invalidated after every run (the nightly refresh of the rich system prompt).</summary>
     public MemoryIndexStep(
         IMemoryIndexSource source,
         IMemoryIndexStore store,
@@ -30,8 +32,10 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
         Func<bool> memoryEnabled,
         Func<ConsolidationOptions> options,
         ILogger<MemoryIndexStep> logger,
-        ConsolidationMetrics? metrics = null)
+        ConsolidationMetrics? metrics = null,
+        RichPromptGeneration? richPrompt = null)
     {
+        this.richPrompt = richPrompt;
         this.source = source;
         this.store = store;
         this.llm = llm;
@@ -48,6 +52,19 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
     public async Task<StepResult> RunAsync(StepContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
+        try
+        {
+            return await this.RunCoreAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Whatever the outcome: new memories, retags and skill edits of the day reach the rich system prompt once a night.
+            this.richPrompt?.Invalidate(RichPromptRefreshReasons.Nightly);
+        }
+    }
+
+    private async Task<StepResult> RunCoreAsync(StepContext context, CancellationToken cancellationToken)
+    {
         var counts = new StepCounts();
         var latest = await this.store.GetLatestMemoryIndexAsync(cancellationToken).ConfigureAwait(false);
         if (!this.memoryEnabled())

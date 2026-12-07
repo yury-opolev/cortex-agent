@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.RichPrompt;
 using MemoryMcp.Core.Models;
 using MemoryMcp.Core.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,10 +24,12 @@ public sealed partial class IndexMaintainingMemoryService : IMemoryService
     private readonly Func<IMemoryIndexPruner> pruner;
     private readonly ILogger<IndexMaintainingMemoryService> logger;
     private readonly TimeSpan pruneTimeout;
+    private readonly RichPromptGeneration? richPrompt;
 
-    /// <summary>Creates the decorator.</summary>
-    public IndexMaintainingMemoryService(IMemoryService inner, Func<IMemoryIndexPruner> pruner, ILogger<IndexMaintainingMemoryService>? logger = null, TimeSpan? pruneTimeout = null)
+    /// <summary>Creates the decorator; <paramref name="richPrompt"/> (optional) is invalidated with every prune and every change of a shown title.</summary>
+    public IndexMaintainingMemoryService(IMemoryService inner, Func<IMemoryIndexPruner> pruner, ILogger<IndexMaintainingMemoryService>? logger = null, TimeSpan? pruneTimeout = null, RichPromptGeneration? richPrompt = null)
     {
+        this.richPrompt = richPrompt;
         this.inner = inner;
         this.pruner = pruner;
         this.logger = logger ?? NullLogger<IndexMaintainingMemoryService>.Instance;
@@ -57,10 +60,20 @@ public sealed partial class IndexMaintainingMemoryService : IMemoryService
             ? null
             : await this.inner.GetAsync(memoryId, cancellationToken).ConfigureAwait(false);
         var result = await this.inner.UpdateAsync(memoryId, content, title, tags, sources, cancellationToken).ConfigureAwait(false);
-        if (before is not null && result is not null
-            && !string.Equals(MemoryIndexTitles.For(before.Title, before.Content), MemoryIndexTitles.For(result.Title, result.Content), StringComparison.Ordinal))
+        if (before is not null && result is not null)
         {
-            await this.PruneAsync(MemoryIndexClearReasons.MemoryEdit).ConfigureAwait(false);
+            var indexTitleChanged = !string.Equals(MemoryIndexTitles.For(before.Title, before.Content), MemoryIndexTitles.For(result.Title, result.Content), StringComparison.Ordinal);
+
+            // The rich system prompt shows the replay's stand-in (60 characters, untrimmed), which can change on its own.
+            if (indexTitleChanged || !string.Equals(RichPromptText.Title(before.Title, before.Content), RichPromptText.Title(result.Title, result.Content), StringComparison.Ordinal))
+            {
+                this.richPrompt?.Invalidate(RichPromptRefreshReasons.MemoryEdit);
+            }
+
+            if (indexTitleChanged)
+            {
+                await this.PruneAsync(MemoryIndexClearReasons.MemoryEdit).ConfigureAwait(false);
+            }
         }
 
         return result;
@@ -107,6 +120,7 @@ public sealed partial class IndexMaintainingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteAsync(memoryId, cancellationToken).ConfigureAwait(false);
         if (deleted)
         {
+            this.richPrompt?.Invalidate(RichPromptRefreshReasons.MemoryDelete);
             await this.PruneAsync(MemoryIndexClearReasons.MemoryDelete).ConfigureAwait(false);
         }
 
@@ -119,6 +133,7 @@ public sealed partial class IndexMaintainingMemoryService : IMemoryService
         var deleted = await this.inner.DeleteManyAsync(memoryIds, cancellationToken).ConfigureAwait(false);
         if (deleted > 0)
         {
+            this.richPrompt?.Invalidate(RichPromptRefreshReasons.MemoryDelete);
             await this.PruneAsync(MemoryIndexClearReasons.MemoryDelete).ConfigureAwait(false);
         }
 

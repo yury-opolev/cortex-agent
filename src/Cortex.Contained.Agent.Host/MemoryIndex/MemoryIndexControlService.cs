@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.RichPrompt;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Contracts.Hub;
 
@@ -13,10 +14,12 @@ public sealed partial class MemoryIndexControlService : IMemoryIndexClearer
     private readonly TimeProvider time;
     private readonly ILogger<MemoryIndexControlService> logger;
     private readonly IStorageState? storage;
+    private readonly RichPromptGeneration? richPrompt;
 
-    /// <summary>Creates the service.</summary>
-    public MemoryIndexControlService(IMemoryIndexStore store, TimeProvider time, ILogger<MemoryIndexControlService> logger, IStorageState? storage = null)
+    /// <summary>Creates the service; <paramref name="richPrompt"/> (optional) is invalidated by every clear.</summary>
+    public MemoryIndexControlService(IMemoryIndexStore store, TimeProvider time, ILogger<MemoryIndexControlService> logger, IStorageState? storage = null, RichPromptGeneration? richPrompt = null)
     {
+        this.richPrompt = richPrompt;
         this.store = store;
         this.time = time;
         this.logger = logger;
@@ -48,6 +51,9 @@ public sealed partial class MemoryIndexControlService : IMemoryIndexClearer
     public async Task<int> ClearAsync(string reason, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+        // The memories behind the clear are already gone: their titles leave the rich system prompt even if the clear fails.
+        this.richPrompt?.Invalidate(reason);
         try
         {
             return await this.store.ClearMemoryIndexAsync(reason, this.time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
