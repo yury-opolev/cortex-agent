@@ -244,6 +244,21 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable, IAsyncLif
     }
 
     [Fact]
+    public async Task OriginLookups_UseTheFirstInsertEvent_EvenWhenALaterEventCarriesAnOrigin()
+    {
+        var row = await this.SaveAsync("discord-dm", "assistant", "stored outside any run", TimeSpan.FromMinutes(3), MessageCategory.Proactive);
+        await this.store.AppendAsync(new EventDraft(EventTypes.MessageSent, AuthorKinds.Main) { ChannelId = "discord-dm", MessageRowId = row, Ts = Now - TimeSpan.FromMinutes(3) }, CancellationToken.None);
+        await this.store.AppendAsync(new EventDraft(EventTypes.InternalNote, AuthorKinds.Main) { ChannelId = "discord-dm", MessageRowId = row, Ts = Now - TimeSpan.FromMinutes(2), Payload = new JsonObject { ["origin"] = "discord-guild" } }, CancellationToken.None);
+
+        var origins = await this.store.GetNotificationOriginsAsync([row], CancellationToken.None);
+        var input = await this.ReadAsync();
+
+        Assert.Empty(origins);
+        Assert.Equal([row], input.Messages.Select(m => m.Id));
+        Assert.Equal([row], input.UnverifiedMessageIds);
+    }
+
+    [Fact]
     public async Task ReadInput_OrdinaryReplies_AreNeverUnverified()
     {
         long reply;

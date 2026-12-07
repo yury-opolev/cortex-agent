@@ -18,6 +18,14 @@ public sealed partial class MessageStore : IWorkingMemoryStore
     private const string WorkingMemoryColumns = "Version, Threads, MessageCursor, EventCursor, Coalesced, UpdatedAt";
 
     /// <summary>
+    /// SQL scalar subquery for the origin channel of a message's earliest insert event (<c>message_sent</c> / <c>internal_note</c>),
+    /// null when that event records none. The reflector input and the notification grouping both use it, so they always
+    /// agree on where a row came from. <paramref name="rowIdExpression"/> is a fixed SQL expression, never caller input.
+    /// </summary>
+    private static string FirstInsertOriginSql(string rowIdExpression) =>
+        $"(SELECT json_extract(e.Payload, '$.origin') FROM Events e WHERE e.MessageRowId = {rowIdExpression} AND e.Type IN ('message_sent', 'internal_note') ORDER BY e.Seq LIMIT 1)";
+
+    /// <summary>
     /// Whether Part A is switched on (wired in <c>Program.cs</c> to the effective options). A clear with nothing stored is a
     /// no-op only when this says off (nothing can be in flight); null or on always bumps the version so an in-flight
     /// update conflicts.
@@ -109,14 +117,13 @@ public sealed partial class MessageStore : IWorkingMemoryStore
         var unverified = new HashSet<long>();
         await using (var cmd = connection.CreateCommand())
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT Id, UserId, ChannelId, Role, Content, Timestamp, MessageId, Category, ToolCalls,
                        CASE WHEN Category = 3 AND Origin IS NULL THEN 1 ELSE 0 END AS Unverified
                 FROM (
                     SELECT m.Id, m.UserId, m.ChannelId, m.Role, m.Content, m.Timestamp, m.MessageId, m.Category, m.ToolCalls,
                            CASE WHEN m.Category = 3 OR (m.Category = 0 AND m.Role = 'assistant')
-                                THEN (SELECT json_extract(e.Payload, '$.origin') FROM Events e
-                                      WHERE e.MessageRowId = m.Id AND e.Type IN ('message_sent', 'internal_note') ORDER BY e.Seq LIMIT 1)
+                                THEN {FirstInsertOriginSql("m.Id")}
                            END AS Origin
                     FROM Messages m
                     WHERE m.Id > @after AND m.Id <= @max AND m.Timestamp >= @notBefore
