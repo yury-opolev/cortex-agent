@@ -22,7 +22,7 @@ public sealed class EvalCorpusCliTests : IAsyncDisposable, IAsyncLifetime
     public ValueTask DisposeAsync()
     {
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.root, recursive: true); } catch (IOException) { /* best effort */ }
+        TempDirectory.Delete(this.root);
         return ValueTask.CompletedTask;
     }
 

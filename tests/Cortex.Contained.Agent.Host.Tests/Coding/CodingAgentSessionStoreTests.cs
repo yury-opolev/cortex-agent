@@ -16,14 +16,7 @@ public class CodingAgentSessionStoreTests : IDisposable
 
     public void Dispose()
     {
-        try
-        {
-            Directory.Delete(this.tempRoot, recursive: true);
-        }
-        catch
-        {
-            // ignore
-        }
+        TempDirectory.Delete(this.tempRoot);
 
         GC.SuppressFinalize(this);
     }

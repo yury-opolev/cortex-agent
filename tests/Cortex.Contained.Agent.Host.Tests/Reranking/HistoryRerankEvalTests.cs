@@ -30,7 +30,7 @@ public sealed class HistoryRerankEvalTests : IAsyncDisposable, IAsyncLifetime
     public ValueTask DisposeAsync()
     {
         this.output.Dispose();
-        try { Directory.Delete(this.root, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(this.root);
         return ValueTask.CompletedTask;
     }
 

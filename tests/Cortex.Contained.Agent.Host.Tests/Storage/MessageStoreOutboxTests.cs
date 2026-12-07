@@ -27,7 +27,7 @@ public sealed class MessageStoreOutboxTests : IAsyncDisposable, IAsyncLifetime
     {
         await this.store.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.dir, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(this.dir);
     }
 
     internal static OutboxRow Row(

@@ -36,7 +36,7 @@ public sealed class StorageReadinessTests : IAsyncDisposable, IAsyncLifetime
     {
         await this.store.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.root, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(this.root);
     }
 
     [Fact]

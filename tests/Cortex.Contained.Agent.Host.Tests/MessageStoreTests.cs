@@ -29,7 +29,7 @@ public class MessageStoreTests : IAsyncDisposable, IAsyncLifetime
     public async ValueTask DisposeAsync()
     {
         await _store.DisposeAsync();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(_tempDir);
         GC.SuppressFinalize(this);
     }
 

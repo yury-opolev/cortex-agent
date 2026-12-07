@@ -28,7 +28,7 @@ public class SchedulerServiceTests : IDisposable
     public void Dispose()
     {
         _scheduler.Dispose();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* cleanup best-effort */ }
+        TempDirectory.Delete(_tempDir);
         GC.SuppressFinalize(this);
     }
 

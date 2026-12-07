@@ -22,7 +22,7 @@ public class SubagentSessionStoreTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* cleanup best-effort */ }
+        TempDirectory.Delete(_tempDir);
         GC.SuppressFinalize(this);
     }
 
