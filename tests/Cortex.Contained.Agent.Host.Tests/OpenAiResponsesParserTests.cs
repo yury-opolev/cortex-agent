@@ -106,6 +106,45 @@ public class OpenAiResponsesParserTests
     }
 
     [Fact]
+    public void Parse_IncompleteMaxOutputTokens_FinishReasonLength()
+    {
+        const string json =
+            """
+            {
+              "status": "incomplete",
+              "incomplete_details": { "reason": "max_output_tokens" },
+              "output": [
+                { "type": "message", "role": "assistant", "content": [ { "type": "output_text", "text": "cut off mid-sen" } ] }
+              ],
+              "usage": { "input_tokens": 3, "output_tokens": 2, "total_tokens": 5 }
+            }
+            """;
+
+        var result = OpenAiResponsesResponse.Parse(json, BuildProvider());
+
+        Assert.True(result.Success);
+        Assert.Equal("cut off mid-sen", result.Content);
+        Assert.Equal("length", result.FinishReason);
+    }
+
+    [Fact]
+    public void Parse_IncompleteForAnotherReason_KeepsStop()
+    {
+        const string json =
+            """
+            {
+              "status": "incomplete",
+              "incomplete_details": { "reason": "content_filter" },
+              "output": [
+                { "type": "message", "role": "assistant", "content": [ { "type": "output_text", "text": "partial" } ] }
+              ]
+            }
+            """;
+
+        Assert.Equal("stop", OpenAiResponsesResponse.Parse(json, BuildProvider()).FinishReason);
+    }
+
+    [Fact]
     public void Parse_FailedResponse_ProducesCleanFailureWithErrorMessage()
     {
         const string json =

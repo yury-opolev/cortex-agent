@@ -38,14 +38,7 @@ internal sealed class TempMessageStore : IAsyncDisposable
     {
         await this.Store.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        try
-        {
-            Directory.Delete(this.dir, recursive: true);
-        }
-        catch (IOException)
-        {
-            // best effort
-        }
+        TempDirectory.Delete(this.dir);
     }
 }
 

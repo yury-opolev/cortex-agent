@@ -243,7 +243,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         Events.Grounding.EvidenceCapture? evidenceCapture = null,
         Events.SubagentEvidenceIndex? subagentEvidence = null,
         WorkingMemory.IWorkingMemoryRuntime? workingMemory = null,
-        WorkingMemory.WorkingMemoryTail? workingMemoryTail = null)
+        WorkingMemory.WorkingMemoryTail? workingMemoryTail = null,
+        MemoryIndex.MemoryIndexSection? memoryIndex = null)
     {
         this.workingMemory = workingMemory;
         this.subagentEvidence = subagentEvidence;
@@ -329,7 +330,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             notifyNote: () => this.notificationsGoverned?.Invoke() == true,
             groundingNote: () => this.evidenceCapture?.Enabled == true,
             memoryNote: () => this.memorySettingsStore?.IsMemoryEnabled == true,
-            workingMemory: workingMemoryTail);
+            workingMemory: workingMemoryTail,
+            memoryIndex: memoryIndex);
         this.slashCommandHandler = new SlashCommandHandler(
             bridgeClientAccessor,
             this.messageStore,
@@ -857,8 +859,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             // Working memory: a content-free trigger; the update runs in the background, never on the reply path.
             this.NotifyWorkingMemory(message, turn);
         }
+        catch (OperationCanceledException) when (generationToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // Voice barge-in, /stop or another abort: the owner ended this turn. It is not an error, and the session
+            // loop goes on with the next message (rethrowing would end the loop and log the cancellation as a failure).
+            this.LogGenerationCancelled(session.ConversationId);
+            await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
+                ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled, segmentDelivered: false), sent: null).ConfigureAwait(false);
+        }
         catch (OperationCanceledException)
         {
+            // Shutdown (the session loop ends quietly) or a cancellation nobody requested (the loop logs it as an error).
             this.LogGenerationCancelled(session.ConversationId);
             await this.RecordReplyOutcomeAsync(replyObligation, message.ChannelId, message.CorrelationId,
                 ReplyRule.Decide(replyObligation, ReplyTurnEnd.Cancelled, segmentDelivered: false), sent: null).ConfigureAwait(false);
@@ -936,7 +947,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             return;
         }
 
-        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel);
+        var channelId = WorkingMemory.WorkingMemoryTriggerPolicy.ChannelFor(message.Source, message.ChannelId, turn.ProactiveChannels, memory.IsPrivateChannel, message.OriginChannelId);
         if (channelId is null)
         {
             return;
@@ -1516,6 +1527,17 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         {
             foreach (var pending in pendingMessages)
             {
+                // A completion of a subagent that was started in a NON-private channel (the guild) and re-pointed here
+                // (transfer_session) is not part of this conversation's turn: its text may derive from a channel others
+                // read. Hand it back so it runs as its own turn, where its origin decides whether it may feed working
+                // memory. One started in a private channel (e.g. dm → voice) is the owner's own and is injected as usual.
+                if (pending.OriginChannelId is { } origin && this.workingMemory?.IsPrivateChannel(origin) != true)
+                {
+                    session.EnqueuePending(pending);
+                    this.LogComposerMessageDeferred(session.ConversationId, pending.Source);
+                    continue;
+                }
+
                 // A durable completion notification injected mid-turn is consumed by THIS
                 // turn — track it so the owning turn's final delivery acknowledges it.
                 if (pending.SubagentTaskId is not null)
@@ -2636,7 +2658,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     [LoggerMessage(Level = LogLevel.Information, Message = "Tool calls requested for {ConversationId}: count={ToolCallCount}, round={Round}")]
     private partial void LogToolCallsRequested(string conversationId, int toolCallCount, int round);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Generation cancelled for {ConversationId}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Generation cancelled for {ConversationId}")]
     private partial void LogGenerationCancelled(string conversationId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Generation error for {ConversationId}: {ErrorMessage}")]
@@ -2855,7 +2877,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     [LoggerMessage(Level = LogLevel.Information, Message = "Composed timer outcome recorded on {ConversationId} ({Chars} chars)")]
     private partial void LogComposedOutcomeRecorded(string conversationId, int chars);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Deferred {Source} on {ConversationId} to its own composer run instead of injecting it mid-turn")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Deferred {Source} on {ConversationId} to its own run instead of injecting it mid-turn")]
     private partial void LogComposerMessageDeferred(string conversationId, AgentMessageSource source);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice: recorded barge-in truncation for {ConversationId} ({Chars} chars)")]

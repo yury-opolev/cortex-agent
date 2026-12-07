@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>Erasure workflow (§11) and the byte-level erasure gate (§14.1).</summary>
-public sealed class HistoryPurgeServiceTests : IAsyncDisposable
+public sealed class HistoryPurgeServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
     private readonly SubagentSessionStore subagents;
@@ -38,6 +38,10 @@ public sealed class HistoryPurgeServiceTests : IAsyncDisposable
             TimeProvider.System,
             NullLogger<HistoryPurgeService>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

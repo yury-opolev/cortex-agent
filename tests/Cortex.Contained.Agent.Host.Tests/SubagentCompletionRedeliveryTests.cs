@@ -19,7 +19,7 @@ namespace Cortex.Contained.Agent.Host.Tests;
 /// redelivered on the next pass and ends Delivered instead of sitting Pending until an
 /// unrelated wake or a restart.
 /// </summary>
-public sealed class SubagentCompletionRedeliveryTests : IAsyncDisposable
+public sealed class SubagentCompletionRedeliveryTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _tempDir;
     private readonly SubagentSessionStore _subagentStore;
@@ -88,6 +88,10 @@ public sealed class SubagentCompletionRedeliveryTests : IAsyncDisposable
             subagentStore: _subagentStore,
             wakeSubagentCoordinator: _coordinator.SignalWorkAvailable);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

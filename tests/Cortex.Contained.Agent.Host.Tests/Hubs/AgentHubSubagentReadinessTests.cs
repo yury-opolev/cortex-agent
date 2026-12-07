@@ -18,7 +18,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Hubs;
 /// completion notifications only move once Bridge connection + credentials + MCP catalog
 /// are all signaled by the hub — and a Bridge reconnect requires fresh pushes.
 /// </summary>
-public sealed class AgentHubSubagentReadinessTests : IAsyncDisposable
+public sealed class AgentHubSubagentReadinessTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "hub-ready-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly SubagentSessionStore _store;
@@ -73,6 +73,10 @@ public sealed class AgentHubSubagentReadinessTests : IAsyncDisposable
         callerContext.ConnectionId.Returns("bridge-conn-1");
         _hub.Context = callerContext;
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

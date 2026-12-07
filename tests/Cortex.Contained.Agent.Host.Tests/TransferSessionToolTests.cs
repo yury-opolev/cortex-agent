@@ -14,7 +14,7 @@ using NSubstitute.ExceptionExtensions;
 
 namespace Cortex.Contained.Agent.Host.Tests;
 
-public class TransferSessionToolTests : IAsyncDisposable
+public class TransferSessionToolTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly ToolExecutionContext Context = new()
     {
@@ -93,6 +93,10 @@ public class TransferSessionToolTests : IAsyncDisposable
             new ChannelConversationResolver(),
             this.subagentStore);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

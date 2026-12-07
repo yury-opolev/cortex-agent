@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 namespace Cortex.Contained.Agent.Host.Tests.Agent;
 
 /// <summary>A user turn exposes its stored message id to tools and to memory extraction.</summary>
-public sealed class AgentRuntimeMemorySourceTests : IAsyncDisposable
+public sealed class AgentRuntimeMemorySourceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir;
     private readonly Cortex.Contained.Agent.Host.Storage.MessageStore messageStore;
@@ -78,6 +78,10 @@ public sealed class AgentRuntimeMemorySourceTests : IAsyncDisposable
             memoryExtraction: extraction,
             messageStore: this.messageStore);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

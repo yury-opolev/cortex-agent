@@ -9,12 +9,16 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class GovernedOutboxTests : IAsyncDisposable
+public sealed class GovernedOutboxTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
     private readonly HashSet<string> urgentTasks = new(StringComparer.Ordinal);
     private NotifySettings settings = NotifySettings.Default;
     private bool outboxEnabled = true;
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

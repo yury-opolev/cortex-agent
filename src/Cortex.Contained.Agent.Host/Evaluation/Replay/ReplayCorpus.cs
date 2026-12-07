@@ -19,7 +19,7 @@ public static class ReplaySessionTypes
 }
 
 /// <summary>How the owner asks for sessions: a date range in a conversation, optionally narrowed by a topic (history search).</summary>
-/// <param name="ConversationId">The stored channel key (e.g. <c>discord-voice-default</c>); null = any (topic queries only).</param>
+/// <param name="ConversationId">The stored channel key (<c>discord-voice</c>, <c>discord-dm</c>, …); null = any (topic queries only).</param>
 public sealed record ReplaySessionQuery(string Type, string? ConversationId, DateTimeOffset From, DateTimeOffset To, string? Topic);
 
 /// <summary>A selected session (ids, times and counts only).</summary>
@@ -84,6 +84,12 @@ public sealed class ReplayCorpusReader
 
     /// <summary>The canonical channel of a stored conversation key (<c>discord-voice-default</c> → <c>discord-voice</c>).</summary>
     public static string CanonicalChannel(string conversationId) => Resolver.ParseConversationId(conversationId).ChannelId;
+
+    /// <summary>
+    /// The key the messages of <paramref name="conversationId"/> are stored under. Rows are stored by channel, so a
+    /// voice conversation id (<c>discord-voice-default</c>) is an alias of <c>discord-voice</c>; other ids are unchanged.
+    /// </summary>
+    public static string StoredConversation(string conversationId) => CanonicalChannel(conversationId);
 
     /// <summary>Messages of <paramref name="conversationId"/> in [<paramref name="from"/>, <paramref name="to"/>), oldest first.</summary>
     public async Task<IReadOnlyList<ReplayMessage>> ReadAsync(string conversationId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)

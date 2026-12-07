@@ -69,6 +69,12 @@ public static class EventTypes
     /// <summary>Working memory was cleared by the owner, a reset or a purge (content-free).</summary>
     public const string WorkingMemoryCleared = "working_memory_cleared";
 
+    /// <summary>A memory-index version was written (content-free: version, memory count, words, chars, SHA-256, source).</summary>
+    public const string MemoryIndexUpdated = "memory_index_updated";
+
+    /// <summary>The memory index was cleared: memory disabled, a memory reset, reset-all or an import (content-free).</summary>
+    public const string MemoryIndexCleared = "memory_index_cleared";
+
     /// <summary>A nightly consolidation run ended or paused (content-free: step statuses, call counts, counts).</summary>
     public const string ConsolidationRun = "consolidation_run";
 

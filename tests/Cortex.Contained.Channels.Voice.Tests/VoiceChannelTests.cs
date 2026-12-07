@@ -6,7 +6,7 @@ using NSubstitute.ExceptionExtensions;
 
 namespace Cortex.Contained.Channels.Voice.Tests;
 
-public class VoiceChannelTests : IAsyncDisposable
+public class VoiceChannelTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly IAudioCapture _capture;
     private readonly IAudioPlayback _playback;
@@ -46,6 +46,10 @@ public class VoiceChannelTests : IAsyncDisposable
             _options,
             NullLogger<VoiceChannel>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -13,7 +13,7 @@ using NSubstitute.ExceptionExtensions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Sends record attempted → acknowledged | unknown with one operation ID (§4.1).</summary>
-public sealed class DeliveryRecorderTests : IAsyncDisposable
+public sealed class DeliveryRecorderTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"deliveries-{Guid.NewGuid():N}");
     private readonly MessageStore store;
@@ -33,6 +33,10 @@ public sealed class DeliveryRecorderTests : IAsyncDisposable
         accessor.SetConnectionId("conn");
         this.dispatcher = new ProactiveMessageDispatcher(accessor, this.store, NullLogger<ProactiveMessageDispatcher>.Instance, this.recorder);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

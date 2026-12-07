@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Frozen;
 
 /// <summary>Freezing a sanitised, encrypted corpus version with consistent pseudonyms, fail-closed on leakage.</summary>
-public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
+public sealed class FrozenCorpusBuilderTests : IAsyncDisposable, IAsyncLifetime
 {
     internal static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -27,6 +27,10 @@ public sealed class FrozenCorpusBuilderTests : IAsyncDisposable
     private string State => Path.Combine(this.root, "state");
 
     private FrozenCorpusStore Store => new(Path.Combine(this.State, "eval"));
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace Cortex.Contained.Agent.Host.Tests.Reranking;
 
 /// <summary><c>history_search</c> hybrid recall with the rerank stage after fusion (§4.3).</summary>
-public sealed class HistoryRerankTests : IAsyncDisposable
+public sealed class HistoryRerankTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new();
     private readonly FakeReranker reranker = new();
@@ -29,6 +29,10 @@ public sealed class HistoryRerankTests : IAsyncDisposable
         var stage = new RerankStage(this.reranker, monitor, this.access, NullLogger<RerankStage>.Instance, this.h.Time);
         this.recall = new HistoryRecallService(this.h.Store, this.h.Projector, this.h.Gate, this.h.Status, this.h.Monitor, this.embedder, this.h.Time, stage);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

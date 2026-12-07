@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Llm;
 using Cortex.Contained.Contracts.Llm;
 
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
@@ -85,7 +86,7 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
                 var result = await this.client.CompleteAsync(request, linked.Token).ConfigureAwait(false);
                 if (!result.Success || string.IsNullOrWhiteSpace(result.Content))
                 {
-                    return this.Failed(previous, result.ErrorCode ?? "empty");
+                    return this.Failed(previous, result.ErrorCode ?? "empty", result.Success ? null : ProviderErrorLabel.From(result.ErrorMessage));
                 }
 
                 content = result.Content;
@@ -127,10 +128,10 @@ public sealed partial class WorkingMemoryReflector : IWorkingMemoryReflector
     private static WorkingMemoryReflection Kept(WorkingMemoryOutcome outcome, IReadOnlyList<WorkingMemoryThread> previous, string? reason) =>
         new(outcome, previous, 0, new Dictionary<string, int>(StringComparer.Ordinal), 0, reason);
 
-    private WorkingMemoryReflection Failed(IReadOnlyList<WorkingMemoryThread> previous, string reason)
+    private WorkingMemoryReflection Failed(IReadOnlyList<WorkingMemoryThread> previous, string reason, string? status = null)
     {
         this.LogCallFailed(reason);
-        return Kept(WorkingMemoryOutcome.Failed, previous, reason);
+        return Kept(WorkingMemoryOutcome.Failed, previous, reason) with { FailureStatus = status };
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "[working-memory] reflector call failed ({Reason})")]

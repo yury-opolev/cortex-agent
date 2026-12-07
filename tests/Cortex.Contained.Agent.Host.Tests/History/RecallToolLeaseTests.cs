@@ -7,7 +7,7 @@ using Cortex.Contained.Agent.Host.Tools.BuiltIn;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>§10 read barrier: a recall tool keeps its read lease until its response is rendered; the legacy <c>history_read</c> is gated too.</summary>
-public sealed class RecallToolLeaseTests : IAsyncDisposable
+public sealed class RecallToolLeaseTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly ToolExecutionContext Context = new() { ConversationId = "conv", ChannelId = "ch" };
 
@@ -22,6 +22,10 @@ public sealed class RecallToolLeaseTests : IAsyncDisposable
         this.toolsSwitch = new HistoryToolsSwitch(this.h.Monitor);
         this.recall = new HistoryRecallService(this.h.Store, this.h.Projector, this.h.Gate, this.h.Status, this.h.Monitor);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

@@ -101,6 +101,46 @@ public sealed class ConsolidationOptionsTests
     }
 
     [Fact]
+    public void MemoryIndex_Defaults_OneCallAndTheRunawayGuard()
+    {
+        var options = new ConsolidationOptions();
+
+        Assert.Equal(2, options.StepCaps.Index);
+        Assert.Equal(2, options.StepCapMap()[ConsolidationSteps.Index]);
+        Assert.Equal(30_000, options.MemoryIndexRunawayChars);
+        Assert.Empty(options.Validate());
+    }
+
+    [Fact]
+    public void Order_PutsTheIndexAfterVerifyAndBeforeDigests()
+    {
+        Assert.Equal("memory_index", ConsolidationSteps.Index);
+        Assert.Equal(ConsolidationSteps.IndexOf(ConsolidationSteps.Verify) + 1, ConsolidationSteps.IndexOf(ConsolidationSteps.Index));
+        Assert.Equal(ConsolidationSteps.IndexOf(ConsolidationSteps.Index) + 1, ConsolidationSteps.IndexOf(ConsolidationSteps.Digests));
+    }
+
+    [Fact]
+    public void Validate_PausedMemoryIndex_IsValid()
+    {
+        var options = new ConsolidationOptions { PausedSteps = "review|curate|memory_index" };
+
+        Assert.Empty(options.Validate());
+        Assert.Contains(ConsolidationSteps.Index, options.PausedStepSet());
+    }
+
+    [Theory]
+    [InlineData(-1, 30_000)]
+    [InlineData(1, 999)]
+    [InlineData(1, 1_000_001)]
+    public void Validate_OutOfRangeIndexOptions_AreReported(int cap, int runawayChars)
+    {
+        var options = new ConsolidationOptions { MemoryIndexRunawayChars = runawayChars };
+        options.StepCaps.Index = cap;
+
+        Assert.Single(options.Validate());
+    }
+
+    [Fact]
     public void Copy_IsIndependent()
     {
         var original = new ConsolidationOptions();

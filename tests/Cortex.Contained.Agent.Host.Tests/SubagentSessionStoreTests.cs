@@ -22,7 +22,7 @@ public class SubagentSessionStoreTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* cleanup best-effort */ }
+        TempDirectory.Delete(_tempDir);
         GC.SuppressFinalize(this);
     }
 
@@ -697,6 +697,20 @@ public class SubagentSessionStoreTests : IDisposable
         // r2.ParentConversation / r2.ParentChannel must remain whatever CreateTask sets.
         Assert.Equal("conv-1", r2.ParentConversation);
         Assert.Equal("webchat-default", r2.ParentChannel);
+    }
+
+    [Fact]
+    public void RepointParent_KeepsTheChannelTheTaskStartedFrom_AcrossTransfers()
+    {
+        _store.Create(CreateTask("sa-rep-004", "From the guild", parentConversation: "discord-guild", parentChannel: "discord-guild"));
+        _store.Create(CreateTask("sa-rep-005", "Never moved"));
+
+        _store.RepointParent("sa-rep-004", "discord-dm", "discord-dm");
+        _store.RepointParent("sa-rep-004", "discord-voice-default", "discord-voice");
+
+        var moved = _store.GetById("sa-rep-004")!;
+        Assert.Equal(("discord-voice", "discord-guild"), (moved.ParentChannel, moved.OriginChannel));
+        Assert.Null(_store.GetById("sa-rep-005")!.OriginChannel);
     }
 
     [Fact]

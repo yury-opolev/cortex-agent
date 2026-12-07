@@ -1,6 +1,6 @@
 # Nightly consolidation ("sleep-time")
 
-One owner-zone background job (`NightlyConsolidationService`) that tidies and verifies memory, refreshes digests and proposes small,
+One owner-zone background job (`NightlyConsolidationService`) that tidies, verifies and indexes memory, refreshes digests and proposes small,
 reviewed edits to the agent's self-notes and skills while the owner is away. Spec:
 [2026-11-29-background-consolidation-design.md](superpowers/specs/2026-11-29-background-consolidation-design.md).
 
@@ -19,7 +19,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
   calls, no cursor, no budget use, one `step … paused by configuration` log line and `{"paused":1}` in the run event.
   A paused `review` or `memory_verify` (the steps with their own last-completed day, `ISkippableStep`) advances that day
   to the run's target date, as does `memory_verify` when memory is disabled, so re-enabling it processes only new days
-  instead of replaying the oldest missed ones. `memory_hygiene`, `digests` and `curate` keep no day state.
+  instead of replaying the oldest missed ones. `memory_hygiene`, `memory_index`, `digests` and `curate` keep no day state
+  (a paused `memory_index` leaves the last index in place).
   `hooks` cannot be paused (validation error). Not edited by the Bridge: set it in config or in
   `consolidation-settings.json`.
 - Bridge → tenant Settings → "Proposed rule changes" → **Run now** starts a manual run (150-minute window, same guards).
@@ -65,17 +66,54 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    per run across days (`capped`); re-read under the consolidation lock, skipped as `stale` if the content or
    `UpdatedAt` changed. The cursor advances to the next chunk once a chunk is applied; if a step throws, the runner
    keeps the step's last checkpointed cursor so the next run resumes there.
-4. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
+4. **memory_index** ([spec](superpowers/specs/2026-12-03-memory-index-design.md)) — a topic map of what the memories are
+   about, shown to the agent on every turn of the private channels (`## What you have notes about`, right after `## Memory`
+   in the system prompt; never in `discord-guild` or an unknown channel, where other people read the replies)
+   so it knows when a `memory_search` is worth doing. Topics and short keywords only, never facts. Memory disabled → the
+   index is cleared, no call. Otherwise every non-quarantined memory's id and title is read (untitled: the first 80
+   characters of its content); an unchanged set of (id, title) pairs (SHA-256 fingerprint stored with the index) → no
+   call; zero memories → an empty index, no call. One call (`stepCaps.index`, 2: the build and at most one retry; up to
+   8,192 output tokens) gets the
+   previous index (`<previous_index>`) and the titles (`<titles>`, one per line, flattened, `</` neutralised, passed
+   whole) and returns `- topic: keyword, …` lines, keeping the previous topics and order where they still fit. **Code
+   validates** and keeps the previous index on any failure: every line `- topic: keywords`, no real secret shape (the
+   narrow `WorkingMemorySecretCheck`: provider key/token formats, secret-looking `password=…` assignments, credentialed
+   URLs — so "password manager" or "token budget" are fine keywords), no digits (the prompt tells the model to drop
+   version numbers from product names), topic names and keywords of at most five words with no sentence punctuation,
+   every keyword word present in a current title (`too_long`, `ungrounded`; topic names are exempt from grounding), not
+   empty while memories exist, not cut at the output-token limit, at most
+   `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. A rejected answer
+   gets **one retry** that names the broken rule (never the rejected text; `index_retried`, `index_retry_<rule>`); only
+   when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Just before
+   writing, the step re-reads the current titles and prunes the validated index (a memory deleted during the call would
+   otherwise keep its keywords; counter `index_pruned_before_write`). Versions live in the
+   encrypted `messages.db` (table `MemoryIndex`, newest 7 kept, read on every prompt build). A memory reset, reset-all or
+   memory import clears them (an empty marker keeps versions monotonic, so a build in flight is dropped as
+   `index_conflict`) and the next night rebuilds. A single memory deletion or title edit does **not** clear it (consolidation
+   and compaction do both during the day, which would leave the agent without an index): a deterministic **pruner**
+   (no LLM) drops from the stored index the keywords no current title supports — the validator's own grounding rule — and
+   any topic line left without keywords (or, once a keyword was removed, whose topic name shares no word with any current
+   title), stores the result as a new version (`source` `prune`, same optimistic versioning;
+   a conflict is dropped) and leaves every other line byte for byte; nothing left → an empty version; no index → nothing
+   (counter outcome `pruned`). It runs from a decorator on `IMemoryService`, so the hub, the agent's own tools,
+   consolidation and compaction are all covered (an untitled memory's content edit counts because its stand-in title is its
+   content); prunes are serialised and run with their own 10 s token (a cancelled caller cannot skip one), and a failure or
+   timeout never fails the memory operation. A history purge that deletes
+   dependent memories (`dependentMemories=delete`)
+   and the Recall quarantine bulk delete still clear the index (wholesale paths); a purge that
+   only quarantines needs nothing. Owner view:
+   Recall page → "What Emma knows about".
+5. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
    maintenance compaction on their own lane (aborts if a message is pending); a digest with ≥ 5 merges since its last
    rewrite, or ≥ 0.8 × `MaxDigestChars`, is rewritten once (`DigestMerger.RewriteAsync`, `digest_updated source=rewrite`);
    failure keeps the old digest.
-5. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
+6. **review** — signals of the target day (`reply_outcome` failures, mutes, muted suppressions, `memory_invalidated`, and up to 50 first-attempt
    `delivery_attempted` events whose grounding found values not in their run's data — counts and author only)
    plus the owner's directed turns, chunked; the reviewer extracts short lessons with refs (`msg:<id>`, `ev_…`), stored
    encrypted in `RuleLessons`. Coding-agent injections are stored as `user` rows of category `External` (visible to the agent
    and in the chat UI, never the owner's words): the transcript labels them `external`, they count as non-owner content, and
    a `msg:` ref to one resolves to an external origin.
-6. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
+7. **curate** — per target (`self-notes`, `skill:<name>` of an existing skill) one call proposes ≤ 5 **line ops**
    (`add` after an existing heading, `replace`/`remove` a numbered line with its exact old text). Code validates every
    op (precondition, single line ≤ 300 chars, no near-duplicate, size cap, not previously rejected), classifies risk
    (`high` for skills, replace/remove, absolute modals, fundamental headings, any external ref, no cited owner message, or lessons drawn from a review chunk that contained assistant/non-owner text; signal events are not trust-bearing) and stores one
@@ -95,8 +133,8 @@ cannot apply them.
 
 ## Budget and model
 
-Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / verify 12 / digests 15 / review 12 / curate 4.
-Exhausted → the step checkpoints (`budget_exhausted`) and the next night resumes. Hygiene, verify, review and curate use
+Per night: `maxLlmCalls` (60), `maxInputChars` (1.5M), step caps hygiene 25 / verify 12 / index 2 / digests 15 / review 12 / curate 4.
+Exhausted → the step checkpoints (`budget_exhausted`) and the next night resumes. Hygiene, verify, index, review and curate use
 `model` (null = the memory model); digest merges and rewrites use the default model, like live merges.
 
 ## Configuration
@@ -105,8 +143,8 @@ Exhausted → the step checkpoints (`budget_exhausted`) and the next night resum
 `maxLlmCalls`, `maxInputChars`, `stepCaps`, `digestIdleHours`, `digestMinMessages`, `hygieneMinSimilarity`,
 `maxInvalidationsPerNight`, `maxOpsPerNight`, `autoApplyLowRisk`, `proposalTtlDays`, `fundamentalHeadings`,
 `pausedSteps` (default `review|curate`), `maxVerifyChangesPerNight` (20), `verifyMaxMemoriesPerChunk` (8),
-`verifyMinQueryChars` (12)
-(`|`-separated lists). `stepCaps` now includes `verify`. The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
+`verifyMinQueryChars` (12), `memoryIndexRunawayChars` (30,000; malfunction guard, never truncates)
+(`|`-separated lists). `stepCaps` includes `verify` and `index` (2). The Bridge edits `enabled`, `startTime`, `windowEnd`, `autoApplyLowRisk` and `maxLlmCalls`; overrides
 live in `<state>/consolidation-settings.json`. `enabled: false` restores the previous behaviour (compaction on its own timer).
 
 ## Privacy and erasure
@@ -117,10 +155,12 @@ proposals and lessons citing a purged message/event and blanks the text of decid
 rejection is still remembered). memory_verify keeps no new text: its events, logs and metrics carry ids, counts, kinds,
 verdicts and guard names; the sources it adds are ordinary `msg:` refs, pruned by the existing source prune when their
 messages are purged.
+The memory index (topics and keywords only) is stored only in the encrypted `messages.db`, sent only to the consolidation
+model and shown only to the signed-in owner; its events, logs and metrics carry versions, counts, hashes and rule names.
 
 ## Observability
 
 Meter `Cortex.Consolidation`: `consolidation.runs{status}`, `consolidation.step_ms{step}`,
-`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`, `consolidation.memory_verify{verdict,kind}`, `consolidation.verify_blocked{guard}`,
+`consolidation.llm_calls{step}`, `consolidation.memories_invalidated{reason}`, `consolidation.invalidations_blocked{guard}`, `consolidation.memory_verify{verdict,kind}`, `consolidation.verify_blocked{guard}`, `consolidation.memory_index{outcome}` (`built`, `unchanged`, `rejected`, `cleared`, `failed`, `conflict`, `pruned`),
 `consolidation.digests{kind}`, `consolidation.proposals{risk,state}`, `consolidation.ops_dropped{rule}`.
 Events: see [event-log.md](event-log.md#nightly-consolidation).

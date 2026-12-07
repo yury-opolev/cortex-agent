@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
-public sealed class RuleProposalApplierTests : IAsyncDisposable
+public sealed class RuleProposalApplierTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly TempMessageStore db = new();
     private readonly InMemoryRuleTargetFiles files = new();
@@ -16,6 +16,10 @@ public sealed class RuleProposalApplierTests : IAsyncDisposable
         this.files.Files[RuleTargets.SelfNotes] = LineOpApplierTests.Notes;
         this.log.AppendAsync(Arg.Do<EventDraft>(this.drafts.Add), Arg.Any<CancellationToken>()).Returns("ev_1");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.db.DisposeAsync();
 

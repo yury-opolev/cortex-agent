@@ -31,6 +31,9 @@ public interface IMemoryHub
     /// <summary>Keep a quarantined memory: it becomes visible to search, seeding and consolidation again.</summary>
     Task<bool> KeepQuarantinedMemory(string memoryId);
 
+    /// <summary>The memory index (topics of long-term memory, rebuilt nightly), read-only; empty when none is built.</summary>
+    Task<MemoryIndexViewDto> GetMemoryIndex();
+
     /// <summary>Search memories by semantic similarity.</summary>
     Task<IReadOnlyList<MemorySearchItem>> SearchMemories(MemorySearchRequest request);
 

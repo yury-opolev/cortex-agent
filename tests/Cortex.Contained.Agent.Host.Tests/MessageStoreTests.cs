@@ -8,7 +8,7 @@ namespace Cortex.Contained.Agent.Host.Tests;
 /// Tests for <see cref="MessageStore"/>. Verifies SQLite persistence of
 /// messages including CRUD, search, seeding, visibility filtering, and time range queries.
 /// </summary>
-public class MessageStoreTests : IAsyncDisposable
+public class MessageStoreTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _tempDir;
     private readonly MessageStore _store;
@@ -22,10 +22,14 @@ public class MessageStoreTests : IAsyncDisposable
             NullLogger<MessageStore>.Instance);
     }
 
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
+
     public async ValueTask DisposeAsync()
     {
         await _store.DisposeAsync();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(_tempDir);
         GC.SuppressFinalize(this);
     }
 

@@ -6,7 +6,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>The purge preview counts exactly what the purge then deletes and quarantines, and deletes nothing itself.</summary>
-public sealed class HistoryPurgePreviewTests : IAsyncDisposable
+public sealed class HistoryPurgePreviewTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = HistoryHarness.T0;
 
@@ -27,6 +27,10 @@ public sealed class HistoryPurgePreviewTests : IAsyncDisposable
             this.h.Monitor, clock, NullLogger<HistoryPurgeService>.Instance,
             new MemoryQuarantine(this.h.Store, this.times, clock));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

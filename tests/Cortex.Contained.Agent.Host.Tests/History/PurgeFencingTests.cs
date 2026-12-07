@@ -6,9 +6,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>Purge generation and fencing of index publications and recall (§4.1).</summary>
-public sealed class PurgeFencingTests : IAsyncDisposable
+public sealed class PurgeFencingTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

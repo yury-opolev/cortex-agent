@@ -1,18 +1,20 @@
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Memory;
+using Cortex.Contained.Agent.Host.MemoryIndex;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>The owner's per-purge choice to erase dependent memories instead of quarantining them.</summary>
-public sealed class DependentMemoryErasureTests : IAsyncDisposable
+public sealed class DependentMemoryErasureTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = HistoryHarness.T0;
 
     private readonly HistoryHarness h = new();
     private readonly IMemoryCreationTimes times = Substitute.For<IMemoryCreationTimes>();
     private readonly IMemoryManagementService memories = Substitute.For<IMemoryManagementService>();
+    private readonly IMemoryIndexClearer index = Substitute.For<IMemoryIndexClearer>();
     private readonly MemoryQuarantine quarantine;
     private readonly HistoryPurgeService purge;
 
@@ -28,9 +30,13 @@ public sealed class DependentMemoryErasureTests : IAsyncDisposable
         this.quarantine = new MemoryQuarantine(this.h.Store, this.times, clock);
         this.purge = new HistoryPurgeService(
             this.h.Store, this.h.Gate, this.h.Projector,
-            [new MessagesWalErasureStep(this.h.Store), new DependentMemoryErasureStep(this.quarantine, this.memories)],
+            [new MessagesWalErasureStep(this.h.Store), new DependentMemoryErasureStep(this.quarantine, this.memories, this.index)],
             this.h.Monitor, clock, NullLogger<HistoryPurgeService>.Instance, this.quarantine);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 
@@ -55,6 +61,42 @@ public sealed class DependentMemoryErasureTests : IAsyncDisposable
         Assert.Equal(1, result.DeletedMemories);
         Assert.Equal(0, result.QuarantinedMemories);
         Assert.True(result.ErasureComplete);
+    }
+
+    [Fact]
+    public async Task PurgeAsync_Delete_ClearsTheMemoryIndex_BecauseItKeepsTheDeletedMemoriesKeywords()
+    {
+        await this.SeedAsync();
+
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None, dependentMemories: DependentMemoryAction.Delete);
+
+        await this.index.Received(1).ClearAsync(MemoryIndexClearReasons.HistoryPurge, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task PurgeAsync_Review_DoesNotClearTheMemoryIndex()
+    {
+        await this.SeedAsync();
+
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None);
+
+        await this.index.DidNotReceive().ClearAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task PurgeAsync_DeleteFails_DoesNotClearTheMemoryIndex_UntilTheResumeDeletes()
+    {
+        await this.SeedAsync();
+        this.memories.DeleteManyAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new IOException("memory.db busy"), _ => 1);
+
+        await this.purge.PurgeAsync(new HistoryPurgeScope("x", null), null, CancellationToken.None, dependentMemories: DependentMemoryAction.Delete);
+
+        await this.index.DidNotReceive().ClearAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+
+        await this.purge.ResumePendingAsync(CancellationToken.None);
+
+        await this.index.Received(1).ClearAsync(MemoryIndexClearReasons.HistoryPurge, Arg.Any<CancellationToken>());
     }
 
     [Fact]

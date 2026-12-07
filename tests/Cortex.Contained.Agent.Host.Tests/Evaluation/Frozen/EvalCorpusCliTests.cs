@@ -8,17 +8,21 @@ using Microsoft.Data.Sqlite;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Frozen;
 
 /// <summary>The eval-corpus job command end to end: freeze, export, record the upload, compare, delete.</summary>
-public sealed class EvalCorpusCliTests : IAsyncDisposable
+public sealed class EvalCorpusCliTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string Passphrase = "correct horse battery staple";
 
     private readonly string root = Path.Combine(Path.GetTempPath(), $"eval-corpus-{Guid.NewGuid():N}");
     private readonly EvalProtection protection = EvalProtection.Encrypted(EvalTestKeys.Ring());
 
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
+
     public ValueTask DisposeAsync()
     {
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.root, recursive: true); } catch (IOException) { /* best effort */ }
+        TempDirectory.Delete(this.root);
         return ValueTask.CompletedTask;
     }
 

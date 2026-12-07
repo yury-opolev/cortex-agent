@@ -4,7 +4,7 @@ using Cortex.Contained.Agent.Host.Memory;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>The backfill matcher over hybrid history search.</summary>
-public sealed class HistoryMemorySourceMatcherTests : IAsyncDisposable
+public sealed class HistoryMemorySourceMatcherTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new(new Dictionary<string, string> { ["train"] = "railway" });
     private readonly HistoryHarness h;
@@ -19,6 +19,10 @@ public sealed class HistoryMemorySourceMatcherTests : IAsyncDisposable
             new HistoryRecallService(this.h.Store, this.h.Projector, this.h.Gate, this.h.Status, this.h.Monitor, this.embedder, this.h.Time),
             this.embedder);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

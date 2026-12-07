@@ -11,7 +11,7 @@ using NSubstitute.ExceptionExtensions;
 
 namespace Cortex.Contained.Agent.Host.Tests;
 
-public class ProactiveMessageDispatcherTests : IAsyncDisposable
+public class ProactiveMessageDispatcherTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly IHubClients<IAgentHubClient> hubClients;
     private readonly BridgeClientAccessor accessor;
@@ -30,6 +30,10 @@ public class ProactiveMessageDispatcherTests : IAsyncDisposable
             this.messageStore,
             NullLogger<ProactiveMessageDispatcher>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

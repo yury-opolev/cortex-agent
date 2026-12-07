@@ -23,7 +23,15 @@ internal sealed record ReplayRunnerContext(
     ConversationCompactionConfig Compaction,
     double Temperature,
     TimeZoneInfo Zone,
-    TimeProvider Time);
+    TimeProvider Time)
+{
+    /// <summary>Test seam: waits between attempts and retries; null = <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> on <see cref="Time"/>.</summary>
+    public Func<TimeSpan, CancellationToken, Task>? DelayOverride { get; init; }
+
+    /// <summary>Waits <paramref name="delay"/> (retry and attempt backoff).</summary>
+    public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) =>
+        this.DelayOverride?.Invoke(delay, cancellationToken) ?? Task.Delay(delay, this.Time, cancellationToken);
+}
 
 /// <summary>What the replay reconstructed for one point and state key.</summary>
 internal sealed class ReplayReconstruction
@@ -63,11 +71,12 @@ internal sealed class ReplayReconstructor
     private readonly ReplayWorkingMemoryTimeline memory;
     private readonly HashSet<string> noEventLines = new(StringComparer.Ordinal);
 
-    public ReplayReconstructor(ReplayRunnerContext context, ILlmClient llm, ReplayCostMeter meter)
+    public ReplayReconstructor(ReplayRunnerContext context, ILlmClient llm, ReplayCostMeter meter, ReplayTransientRetry retry)
     {
         this.context = context;
-        this.digests = new ReplayDigestReplayer(new DigestMerger(llm, context.LiveModel, context.Zone), context.Store, meter, LiveWindow(context), context.Compaction.MaxDigestChars);
-        this.memory = new ReplayWorkingMemoryTimeline(context.WorkingMemory(llm), context.Store, TimeSpan.FromSeconds(context.Options.UpdateLagSeconds));
+        var merger = new DigestMerger(llm, context.LiveModel, context.Zone, TimeSpan.FromSeconds(context.Options.DigestMergeTimeoutSeconds), context.Time);
+        this.digests = new ReplayDigestReplayer(merger, context.Store, meter, LiveWindow(context), context.Compaction.MaxDigestChars, retry);
+        this.memory = new ReplayWorkingMemoryTimeline(context.WorkingMemory(llm), context.Store, TimeSpan.FromSeconds(context.Options.UpdateLagSeconds), retry);
     }
 
     public int DigestMerges => this.digests.Merges;
@@ -209,10 +218,11 @@ internal sealed partial class ReplayEvaluationRunner
         ctx.Store.WriteState(state);
         var meter = new ReplayCostMeter(ctx.Options, state.BudgetUsd, state.SpentUsd);
         var llm = new ReplayMeteredLlmClient(ctx.Llm, meter);
+        var retry = new ReplayTransientRetry(ctx.Options.TransientRetries, ctx.Options.EffectiveRetryBackoff, ctx.DelayAsync, this.logger);
         this.LogStarted(state.RunId, command, state.Points);
         try
         {
-            await this.RunCommandAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
+            await this.RunCommandAsync(ctx, run, state, meter, llm, retry, cancellationToken).ConfigureAwait(false);
             state.Status = ReplayRunStatuses.Completed;
             if (command != "simulate")
             {
@@ -231,7 +241,7 @@ internal sealed partial class ReplayEvaluationRunner
         catch (ReplayTransientFailureException ex)
         {
             Stop(state, command, ex.Message, "Simulation stopped: a reply or digest merge failed after every attempt. Simulate again to retry; finished simulations are kept.");
-            await run.Output.WriteLineAsync("stopped: digest merge or generation failed").ConfigureAwait(false);
+            await run.Output.WriteLineAsync("stopped: a step kept failing after every retry").ConfigureAwait(false);
             return ExitProvider;
         }
         catch (LabellingTransportException)
@@ -277,7 +287,7 @@ internal sealed partial class ReplayEvaluationRunner
             : null;
 
     private static LabellingLlm Labelling(ReplayRunnerContext ctx, ILlmClient llm) =>
-        new(llm, ctx.ProviderFor, new LabellingOptions { MaxCalls = int.MaxValue, MaxAttempts = ctx.Options.MaxAttempts, MinCallIntervalMs = 0 });
+        new(llm, ctx.ProviderFor, new LabellingOptions { MaxCalls = int.MaxValue, MaxAttempts = ctx.Options.MaxAttempts, MinCallIntervalMs = 0 }, delay: ctx.DelayAsync);
 
     private static ReplayModelLimits Limits(ReplayRunnerContext ctx, string model) =>
         ctx.LimitsFor(model) ?? new ReplayModelLimits(ReplayReconstructor.LiveWindow(ctx), TokenLimits.ResolveMaxOutput(ctx.LiveModel));
@@ -289,17 +299,17 @@ internal sealed partial class ReplayEvaluationRunner
         ctx.Store.WriteState(state);
     }
 
-    private async Task RunCommandAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    private async Task RunCommandAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, CancellationToken cancellationToken)
     {
         if (run.Args.Count > 0 && run.Args[0] == "simulate")
         {
-            await this.SimulateAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
+            await this.SimulateAsync(ctx, run, state, meter, llm, retry, cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        await this.GenerateAsync(ctx, state, meter, llm, run.Output, cancellationToken).ConfigureAwait(false);
-        await HygieneAsync(ctx, state, meter, llm, cancellationToken).ConfigureAwait(false);
-        await JudgeAsync(ctx, state, meter, llm, cancellationToken).ConfigureAwait(false);
+        await this.GenerateAsync(ctx, state, meter, llm, retry, run.Output, cancellationToken).ConfigureAwait(false);
+        await HygieneAsync(ctx, state, meter, llm, retry, cancellationToken).ConfigureAwait(false);
+        await JudgeAsync(ctx, state, meter, llm, retry, cancellationToken).ConfigureAwait(false);
         state.Phase = ReplayPhases.Report;
         state.SpentUsd = meter.Spent;
         ReplayReportBuilder.BuildFromStore(ctx.Store, ctx.Options, state, ctx.Time.GetUtcNow());
@@ -307,11 +317,11 @@ internal sealed partial class ReplayEvaluationRunner
     }
 
     /// <summary><c>simulate &lt;sessionIds…&gt;</c>: every configuration of each named confirmed session; finished simulations are skipped on a rerun.</summary>
-    private async Task SimulateAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    private async Task SimulateAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, CancellationToken cancellationToken)
     {
         try
         {
-            await this.SimulateSessionsAsync(ctx, run, state, meter, llm, cancellationToken).ConfigureAwait(false);
+            await this.SimulateSessionsAsync(ctx, run, state, meter, llm, retry, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -321,7 +331,7 @@ internal sealed partial class ReplayEvaluationRunner
         }
     }
 
-    private async Task SimulateSessionsAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    private async Task SimulateSessionsAsync(ReplayRunnerContext ctx, EvaluationRun run, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, CancellationToken cancellationToken)
     {
         state.Phase = ReplayPhases.Simulate;
         var options = ctx.Options;
@@ -330,12 +340,13 @@ internal sealed partial class ReplayEvaluationRunner
         var points = ctx.Store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? [];
         var simulator = new ReplaySimulator(
             ctx,
-            new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature),
+            new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature, ctx.DelayAsync),
             Labelling(ctx, llm),
             options.SimulatorModel ?? options.JudgeModel,
             ctx.WorkingMemory(llm),
-            meter);
-        var reconstructor = new ReplayReconstructor(ctx, llm, meter);
+            meter,
+            retry);
+        var reconstructor = new ReplayReconstructor(ctx, llm, meter, retry);
         var extras = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var session in sessions)
         {
@@ -377,15 +388,15 @@ internal sealed partial class ReplayEvaluationRunner
         state.Phase = ReplayPhases.Report;
     }
 
-    private async Task GenerateAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, TextWriter output, CancellationToken cancellationToken)
+    private async Task GenerateAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, TextWriter output, CancellationToken cancellationToken)
     {
         state.Phase = ReplayPhases.Generate;
         var options = ctx.Options;
         var sessions = ctx.Store.Read<List<ReplaySession>>(ReplayKinds.Sessions, "selected") ?? [];
         var points = ctx.Store.Read<List<DecisionPoint>>(ReplayKinds.Points, "all") ?? [];
         var configurations = ReplayMatrix.Configurations(options);
-        var generator = new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature);
-        var reconstructor = new ReplayReconstructor(ctx, llm, meter);
+        var generator = new ReplayGenerator(llm, meter, ctx.Time, options.MaxAttempts, ctx.Temperature, ctx.DelayAsync);
+        var reconstructor = new ReplayReconstructor(ctx, llm, meter, retry);
         var extras = new Dictionary<string, string>(StringComparer.Ordinal);
         var laterTouched = 0;
         foreach (var session in sessions)
@@ -411,14 +422,15 @@ internal sealed partial class ReplayEvaluationRunner
                         continue;
                     }
 
-                    var generation = await generator.GenerateAsync(point, configuration, request, ctx.ToolsFor(point.ConversationId), limits.MaxOutputTokens, cancellationToken).ConfigureAwait(false);
-
                     // A transient failure (429, 5xx, timeout, transport) after every attempt must not become a permanent
-                    // generation_failed: stop, resumable. Only data-caused rejections are stored as an error.
-                    if (generation.Error is { } error && !ReplayGenerator.IsDataCaused(error))
+                    // generation_failed: it is retried, then the run stops resumably. Only data-caused rejections are stored as an error.
+                    var generation = await retry.RunAsync("generation", async ct =>
                     {
-                        throw new ReplayTransientFailureException("Generation failed (" + error + ") after every attempt: the run stopped; resume to retry it.");
-                    }
+                        var attempt = await generator.GenerateAsync(point, configuration, request, ctx.ToolsFor(point.ConversationId), limits.MaxOutputTokens, ct).ConfigureAwait(false);
+                        return attempt.Error is { } error && !ReplayGenerator.IsDataCaused(error)
+                            ? throw new ReplayTransientFailureException("Generation failed (" + error + ") after every attempt: the run stopped; resume to retry it.")
+                            : attempt;
+                    }, cancellationToken).ConfigureAwait(false);
 
                     ctx.Store.Write(ReplayKinds.Generations, key, generation);
                     state.Generated++;
@@ -457,7 +469,7 @@ internal sealed partial class ReplayEvaluationRunner
         return (text, int.Parse(count, CultureInfo.InvariantCulture));
     }
 
-    private static async Task HygieneAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    private static async Task HygieneAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, CancellationToken cancellationToken)
     {
         state.Phase = ReplayPhases.Hygiene;
         var judge = new ReplayHygieneJudge(Labelling(ctx, llm), ctx.Options.JudgeModel);
@@ -470,13 +482,13 @@ internal sealed partial class ReplayEvaluationRunner
                 continue;
             }
 
-            ctx.Store.Write(ReplayKinds.Hygiene, key, await judge.JudgeAsync(point, generation, cancellationToken).ConfigureAwait(false));
+            ctx.Store.Write(ReplayKinds.Hygiene, key, await retry.RunAsync("hygiene check", ct => judge.JudgeAsync(point, generation, ct), cancellationToken).ConfigureAwait(false));
             state.HygieneChecked++;
             Save(ctx, state, meter);
         }
     }
 
-    private static async Task JudgeAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, CancellationToken cancellationToken)
+    private static async Task JudgeAsync(ReplayRunnerContext ctx, ReplayRunState state, ReplayCostMeter meter, ILlmClient llm, ReplayTransientRetry retry, CancellationToken cancellationToken)
     {
         state.Phase = ReplayPhases.Judge;
         var judge = new ReplayPairJudge(Labelling(ctx, llm), ctx.Options.JudgeModel, ctx.Zone);
@@ -499,7 +511,7 @@ internal sealed partial class ReplayEvaluationRunner
 
                 // The same evidence for both candidates and both orders: the private messages before the point.
                 var evidence = await EvidenceAsync(ctx, sessions, privateMessages, point, cancellationToken).ConfigureAwait(false);
-                ctx.Store.Write(ReplayKinds.Judgements, key, await judge.JudgeAsync(comparison, point, challenger, baseline, evidence, cancellationToken).ConfigureAwait(false));
+                ctx.Store.Write(ReplayKinds.Judgements, key, await retry.RunAsync("judgement", ct => judge.JudgeAsync(comparison, point, challenger, baseline, evidence, ct), cancellationToken).ConfigureAwait(false));
                 state.Judged++;
                 Save(ctx, state, meter);
             }

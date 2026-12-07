@@ -4,7 +4,7 @@ using Cortex.Contained.Contracts.Hub;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary><c>history_search</c> hybrid mode: fusion, verification, fallback and coverage (§4.2).</summary>
-public sealed class HistoryHybridSearchTests : IAsyncDisposable
+public sealed class HistoryHybridSearchTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new(new Dictionary<string, string>
     {
@@ -22,6 +22,10 @@ public sealed class HistoryHybridSearchTests : IAsyncDisposable
         this.h = new HistoryHarness(options, this.embedder);
         this.recall = new HistoryRecallService(this.h.Store, this.h.Projector, this.h.Gate, this.h.Status, this.h.Monitor, this.embedder, this.h.Time);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

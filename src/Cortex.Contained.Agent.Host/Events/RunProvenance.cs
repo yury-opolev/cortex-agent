@@ -31,6 +31,13 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
     /// <summary>The subagent whose completion this run processes (its runs' evidence backs the follow-up); null otherwise.</summary>
     public string? SourceSubagentId { get; init; }
 
+    /// <summary>
+    /// The channel this run's content comes from when it is not <see cref="ChannelId"/>: a subagent re-pointed by
+    /// <c>transfer_session</c> completes in the conversation it was moved to but keeps the channel it was started from.
+    /// Recorded as the <c>origin</c> of the rows the run stores; null = <see cref="ChannelId"/>.
+    /// </summary>
+    public string? OriginChannelId { get; init; }
+
     /// <summary>The run that processes <paramref name="message"/>.</summary>
     public static RunProvenance ForMessage(AgentMessage message)
     {
@@ -55,6 +62,7 @@ public sealed record RunProvenance(string RunId, string AuthorKind, string? Auth
                 message.SubagentTaskId is { } taskId ? $"completion of subagent {taskId}" : message.TriggerLabel)
             {
                 SourceSubagentId = message.SubagentTaskId,
+                OriginChannelId = message.OriginChannelId,
             },
             _ => new RunProvenance(runId, AuthorKinds.Main, null, message.ChannelId, message.TriggerLabel),
         };

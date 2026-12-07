@@ -11,6 +11,9 @@ public sealed class ConsolidationStepCaps
     /// <summary>Memory verify judge calls (one per transcript chunk with related memories).</summary>
     public int Verify { get; set; } = 12;
 
+    /// <summary>Memory index builds (one call; plus one retry when its answer is rejected).</summary>
+    public int Index { get; set; } = 2;
+
     /// <summary>Digest merges and rewrites.</summary>
     public int Digests { get; set; } = 15;
 
@@ -96,6 +99,12 @@ public sealed class ConsolidationOptions
     /// <summary>Owner messages shorter than this (trimmed) are not used as memory search queries.</summary>
     public int VerifyMinQueryChars { get; set; } = 12;
 
+    /// <summary>
+    /// memory_index output longer than this many characters is a malfunction: it is rejected and the previous index kept.
+    /// A guard, not a limit — the index is never truncated.
+    /// </summary>
+    public int MemoryIndexRunawayChars { get; set; } = 30_000;
+
     /// <summary>Parses the window; false when either time is not <c>HH:mm</c> or both are equal.</summary>
     public bool TryGetWindow(out TimeOnly start, out TimeOnly end)
     {
@@ -118,6 +127,7 @@ public sealed class ConsolidationOptions
     {
         [ConsolidationSteps.Hygiene] = this.StepCaps.Hygiene,
         [ConsolidationSteps.Verify] = this.StepCaps.Verify,
+        [ConsolidationSteps.Index] = this.StepCaps.Index,
         [ConsolidationSteps.Digests] = this.StepCaps.Digests,
         [ConsolidationSteps.Review] = this.StepCaps.Review,
         [ConsolidationSteps.Curate] = this.StepCaps.Curate,
@@ -142,7 +152,7 @@ public sealed class ConsolidationOptions
             errors.Add("maxLlmCalls must be between 0 and 500 and maxInputChars must not be negative.");
         }
 
-        if (this.StepCaps is null || this.StepCaps.Hygiene < 0 || this.StepCaps.Verify < 0 || this.StepCaps.Digests < 0 || this.StepCaps.Review < 0 || this.StepCaps.Curate < 0)
+        if (this.StepCaps is null || this.StepCaps.Hygiene < 0 || this.StepCaps.Verify < 0 || this.StepCaps.Index < 0 || this.StepCaps.Digests < 0 || this.StepCaps.Review < 0 || this.StepCaps.Curate < 0)
         {
             errors.Add("stepCaps must not be negative.");
         }
@@ -180,7 +190,7 @@ public sealed class ConsolidationOptions
 
         if (paused.Any(name => ConsolidationSteps.IndexOf(name) == int.MaxValue))
         {
-            errors.Add("pausedSteps may only name memory_hygiene, memory_verify, digests, review or curate.");
+            errors.Add("pausedSteps may only name memory_hygiene, memory_verify, memory_index, digests, review or curate.");
         }
 
         if (this.MaxVerifyChangesPerNight is < 0 or > 100)
@@ -191,6 +201,11 @@ public sealed class ConsolidationOptions
         if (this.VerifyMaxMemoriesPerChunk is < 1 or > 20 || this.VerifyMinQueryChars is < 1 or > 200)
         {
             errors.Add("verifyMaxMemoriesPerChunk must be between 1 and 20 and verifyMinQueryChars between 1 and 200.");
+        }
+
+        if (this.MemoryIndexRunawayChars is < 1_000 or > 1_000_000)
+        {
+            errors.Add("memoryIndexRunawayChars must be between 1000 and 1000000.");
         }
 
         return errors;

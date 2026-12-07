@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
-public sealed class ProposalExpiryHookTests : IAsyncDisposable
+public sealed class ProposalExpiryHookTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly TempMessageStore db = new();
     private readonly IEventLog log = Substitute.For<IEventLog>();
@@ -12,6 +12,10 @@ public sealed class ProposalExpiryHookTests : IAsyncDisposable
 
     public ProposalExpiryHookTests() =>
         this.log.AppendAsync(Arg.Do<EventDraft>(this.drafts.Add), Arg.Any<CancellationToken>()).Returns("ev_1");
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.db.DisposeAsync();
 

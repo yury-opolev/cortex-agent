@@ -41,6 +41,9 @@ public sealed class ReplayTransientFailureException : Exception
         : base(message, innerException)
     {
     }
+
+    /// <summary>The provider's label (<c>HTTP 400</c>, …) when known: a data-caused rejection is never retried. Never text from the provider.</summary>
+    public string? StatusLabel { get; init; }
 }
 
 /// <summary>Spent money of one run (thread-safe): every call's usage at the configured prices; a hard budget stop.</summary>

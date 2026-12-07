@@ -11,7 +11,7 @@ namespace Cortex.Contained.Agent.Host.Tests.History;
 /// D3 with memory sources: all recorded sources purged → dependent; some purged → not dependent and the purged
 /// references are pruned; no recorded sources → the time-window rule.
 /// </summary>
-public sealed class MemorySourcePurgeTests : IAsyncDisposable
+public sealed class MemorySourcePurgeTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = HistoryHarness.T0;
 
@@ -44,6 +44,10 @@ public sealed class MemorySourcePurgeTests : IAsyncDisposable
             ],
             this.h.Monitor, clock, NullLogger<HistoryPurgeService>.Instance, this.quarantine);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

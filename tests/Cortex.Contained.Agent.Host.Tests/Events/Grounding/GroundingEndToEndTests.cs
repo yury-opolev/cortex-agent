@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events.Grounding;
 
 /// <summary>The canonical case (spec §0): a scheduled task reads Fitbit data and sends a sleep summary.</summary>
-public sealed class GroundingEndToEndTests : IAsyncDisposable
+public sealed class GroundingEndToEndTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string Fitbit = """{"sleep":[{"dateOfSleep":"2026-11-29","startTime":"2026-11-29T23:10:00.000","minutesAsleep":467,"timeInBed":503}]}""";
     private const string Summary = "You slept 7h47m and fell asleep at 23:10, sleep score 92%";
@@ -38,6 +38,10 @@ public sealed class GroundingEndToEndTests : IAsyncDisposable
     }
 
     private static TimeZoneInfo NotifyZone => TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris");
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

@@ -21,6 +21,7 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
     private readonly ReplayRunStore store;
     private const string SessionId = "discord-dm:20261130T1000";
     private int ownerCalls;
+    private readonly List<TimeSpan> delays = [];
     private readonly ReplayMessage[] messages =
     [
         Owner(1, Dm, T0, "hi"),
@@ -71,6 +72,16 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         new LlmStreamChunk { IsComplete = true, Usage = new LlmTokenUsage { PromptTokens = 10, CompletionTokens = 5 } },
     ];
 
+    private Task RecordDelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        lock (this.delays)
+        {
+            this.delays.Add(delay);
+        }
+
+        return Task.CompletedTask;
+    }
+
     private ReplayEvaluationRunner Runner(ReplayKnowledgeBuilder? knowledge = null, ReplayOptions? options = null)
     {
         var models = Substitute.For<IModelProvider>();
@@ -93,7 +104,10 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
             new ConversationCompactionConfig(),
             0.7,
             TimeZoneInfo.Utc,
-            new FakeTimeProvider(T0.AddDays(1)));
+            new FakeTimeProvider(T0.AddDays(1)))
+        {
+            DelayOverride = this.RecordDelayAsync,
+        };
         return new ReplayEvaluationRunner(() => context, NullLogger<ReplayEvaluationRunner>.Instance);
     }
 
@@ -372,6 +386,66 @@ public sealed class ReplayEvaluationRunnerTests : IDisposable
         Assert.Empty(this.store.ReadAll<ReplayGeneration>(ReplayKinds.Generations));
         Assert.Contains(label, state.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("overloaded", state.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_GenerationFailsOnceTransiently_IsRetriedAfterFiveSeconds_AndTheRunCompletes()
+    {
+        var failures = 1;
+        this.llm.Stream = _ => Interlocked.Decrement(ref failures) >= 0 ? new[] { new LlmStreamChunk { ErrorMessage = "HTTP 529 overloaded: body" } } : TextChunks();
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(8, this.store.ReadState()!.Generated);
+        Assert.Equal([TimeSpan.FromSeconds(5)], this.delays);
+    }
+
+    [Fact]
+    public async Task RunAsync_GenerationFailsOnEveryRetry_StopsResumablyAfterFiveTwentyAndSixtySeconds()
+    {
+        this.llm.Stream = _ => [new LlmStreamChunk { ErrorMessage = "HTTP 529 overloaded: body" }];
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        Assert.Equal(ReplayRunStatuses.Stopped, this.store.ReadState()!.Status);
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60)], this.delays);
+    }
+
+    [Theory]
+    [InlineData("compare two candidate replies")]
+    [InlineData("check one reply")]
+    public async Task RunAsync_JudgeOrHygieneProviderFailsOnce_IsRetried_AndTheRunCompletes(string prompt)
+    {
+        var failures = 1;
+        var answer = this.llm.Complete;
+        this.llm.Complete = request => (request.Messages[0].Content ?? string.Empty).Contains(prompt, StringComparison.Ordinal) && Interlocked.Decrement(ref failures) >= 0
+            ? new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 529 overloaded" }
+            : answer(request);
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var state = this.store.ReadState()!;
+        Assert.Equal((8, 8), (state.Judged, state.HygieneChecked));
+        Assert.Contains(TimeSpan.FromSeconds(5), this.delays);
+    }
+
+    [Fact]
+    public async Task RunAsync_JudgeProviderRejectsTheRequest_IsNotRetried_AndTheRunStopsResumably()
+    {
+        var answer = this.llm.Complete;
+        this.llm.Complete = request => (request.Messages[0].Content ?? string.Empty).Contains("compare two candidate replies", StringComparison.Ordinal)
+            ? new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 400 bad request" }
+            : answer(request);
+
+        var exit = await this.Runner(options: new ReplayOptions { Models = ["claude-opus-5.5"], MaxAttempts = 1 }).RunAsync(Run(new StringWriter()), CancellationToken.None);
+
+        Assert.Equal(ReplayEvaluationRunner.ExitProvider, exit);
+        Assert.Equal(ReplayRunStatuses.Stopped, this.store.ReadState()!.Status);
+        Assert.DoesNotContain(TimeSpan.FromSeconds(5), this.delays);
+        Assert.DoesNotContain(TimeSpan.FromSeconds(20), this.delays);
     }
 
     [Fact]

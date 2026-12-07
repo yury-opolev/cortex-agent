@@ -19,6 +19,9 @@ public sealed record ReplayWorkingMemoryThread(
 public sealed record ReplayWorkingMemoryState(int Version, DateTimeOffset? UpdatedAt, IReadOnlyList<ReplayWorkingMemoryThread> Threads, string? LastFailure = null)
 {
     public static ReplayWorkingMemoryState Empty { get; } = new(0, null, []);
+
+    /// <summary>For an <c>llm_error</c>: the provider's label (<c>HTTP 400</c>, …), never its text; a data-caused rejection is not retried.</summary>
+    public string? FailureStatus { get; init; }
 }
 
 /// <summary>How much working memory a setting keeps: S1 7 concise threads, S2 12 richer threads.</summary>

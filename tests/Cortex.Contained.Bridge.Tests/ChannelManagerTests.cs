@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Bridge.Tests;
 
-public class ChannelManagerTests : IAsyncDisposable
+public class ChannelManagerTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly ChannelManager _manager;
 
@@ -14,6 +14,10 @@ public class ChannelManagerTests : IAsyncDisposable
     {
         _manager = new ChannelManager(NullLogger<ChannelManager>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

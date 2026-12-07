@@ -6,9 +6,13 @@ using Cortex.Contained.Agent.Host.Tests.Outbound;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class MuteRuleStoreTests : IAsyncDisposable
+public sealed class MuteRuleStoreTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

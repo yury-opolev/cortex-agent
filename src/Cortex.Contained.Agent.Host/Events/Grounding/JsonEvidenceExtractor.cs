@@ -157,7 +157,7 @@ public static partial class JsonEvidenceExtractor
     internal static bool IsTimeKey(string key) =>
         KeyWords(key).Any(word => word is "time" or "date" or "start" or "end" or "at" or "timestamp" or "ts");
 
-    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$", RegexOptions.CultureInvariant, 50)]
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$", RegexOptions.CultureInvariant, ValueExtractor.RegexTimeoutMs)]
     private static partial Regex IsoTimestampRegex();
 
     private static bool TryJson(string text, ExtractionContext context, int maxValues, List<EvidenceValue> values, State state)

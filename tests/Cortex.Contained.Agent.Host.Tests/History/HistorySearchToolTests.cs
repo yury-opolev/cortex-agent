@@ -6,7 +6,7 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
-public sealed class HistorySearchToolTests : IAsyncDisposable
+public sealed class HistorySearchToolTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string Boundary = "HBfixedboundary0001";
 
@@ -24,6 +24,10 @@ public sealed class HistorySearchToolTests : IAsyncDisposable
         this.tool = new HistorySearchTool(recall, this.toolsSwitch, this.h.Monitor, () => Boundary);
         this.readTool = new HistoryReadTool(this.h.Store, recall, this.toolsSwitch, this.h.Monitor, () => Boundary);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

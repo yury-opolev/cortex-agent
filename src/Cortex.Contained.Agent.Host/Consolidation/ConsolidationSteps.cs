@@ -12,6 +12,9 @@ public static class ConsolidationSteps
     /// <summary>(c2) Memory verify: related memories checked against the owner's words of the previous days.</summary>
     public const string Verify = "memory_verify";
 
+    /// <summary>(c3) Memory index: the topic map of what the memories are about, shown to the agent on every turn.</summary>
+    public const string Index = "memory_index";
+
     /// <summary>(b) Digest refresh of idle conversations.</summary>
     public const string Digests = "digests";
 
@@ -21,8 +24,11 @@ public static class ConsolidationSteps
     /// <summary>(d) Curate: lessons become line-level proposals.</summary>
     public const string Curate = "curate";
 
-    /// <summary>Run order: hygiene and verify run before digests so a digest never re-cites a fact invalidated or corrected the same night.</summary>
-    public static readonly IReadOnlyList<string> Order = [Hooks, Hygiene, Verify, Digests, Review, Curate];
+    /// <summary>
+    /// Run order: hygiene and verify run before digests so a digest never re-cites a fact invalidated or corrected the same
+    /// night; the index follows verify so it maps the memories as corrected that night.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Order = [Hooks, Hygiene, Verify, Index, Digests, Review, Curate];
 
     /// <summary>Position of <paramref name="stepName"/> in <see cref="Order"/>; unknown names sort last.</summary>
     public static int IndexOf(string stepName)

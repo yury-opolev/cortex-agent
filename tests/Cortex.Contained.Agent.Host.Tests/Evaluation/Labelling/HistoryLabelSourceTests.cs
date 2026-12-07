@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Labelling;
 
 /// <summary>The history label source on a real, embedded corpus copy (fake embedder, no Ollama).</summary>
-public sealed class HistoryLabelSourceTests : IAsyncDisposable
+public sealed class HistoryLabelSourceTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 1, 3, 9, 0, 0, TimeSpan.Zero);
 
@@ -28,6 +28,10 @@ public sealed class HistoryLabelSourceTests : IAsyncDisposable
     private long ferry;
     private long asked;
     private long later;
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

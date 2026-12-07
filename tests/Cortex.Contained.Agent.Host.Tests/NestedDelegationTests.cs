@@ -205,14 +205,14 @@ public sealed class NestedDelegationTests : IDisposable
     // ── Schema ───────────────────────────────────────────────────────
 
     [Fact]
-    public void Store_NewDatabase_IsSchemaVersion4()
+    public void Store_NewDatabase_IsCurrentSchemaVersion()
     {
         using var conn = new SqliteConnection($"Data Source={Path.Combine(this.tempDir, "subagents", "subagents.db")};Pooling=False");
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
 
-        Assert.Equal(4, Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(5, Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────

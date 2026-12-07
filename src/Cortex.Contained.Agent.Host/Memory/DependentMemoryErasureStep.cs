@@ -1,4 +1,5 @@
 using Cortex.Contained.Agent.Host.History;
+using Cortex.Contained.Agent.Host.MemoryIndex;
 
 namespace Cortex.Contained.Agent.Host.Memory;
 
@@ -13,7 +14,7 @@ namespace Cortex.Contained.Agent.Host.Memory;
 /// The batch is erased in chunks under the quarantine decision lock, re-reading the kept set per chunk, so a
 /// memory the owner keeps while the step runs is spared from every chunk that has not been deleted yet.
 /// </summary>
-public sealed class DependentMemoryErasureStep(MemoryQuarantine quarantine, IMemoryManagementService memories) : IErasureStep
+public sealed class DependentMemoryErasureStep(MemoryQuarantine quarantine, IMemoryManagementService memories, IMemoryIndexClearer? memoryIndex = null) : IErasureStep
 {
     /// <summary>Memories erased per <see cref="IMemoryManagementService.DeleteManyAsync"/> call.</summary>
     public const int ChunkSize = 250;
@@ -33,6 +34,7 @@ public sealed class DependentMemoryErasureStep(MemoryQuarantine quarantine, IMem
             ids = ids.Concat(task.SourceDependentMemoryIds.Where(quarantined.Contains)).ToHashSet(StringComparer.Ordinal);
         }
 
+        var deletedAny = false;
         foreach (var chunk in ids.Order(StringComparer.Ordinal).ToList().Chunk(ChunkSize))
         {
             await quarantine.WithDecisionLockAsync(
@@ -42,11 +44,18 @@ public sealed class DependentMemoryErasureStep(MemoryQuarantine quarantine, IMem
                     if (stillQuarantined.Count > 0)
                     {
                         await memories.DeleteManyAsync(stillQuarantined, ct).ConfigureAwait(false);
+                        deletedAny = true;
                     }
 
                     return true;
                 },
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        // The memory index keeps topic keywords of the deleted memories; drop it (the next night rebuilds it from scratch).
+        if (deletedAny && memoryIndex is not null)
+        {
+            await memoryIndex.ClearAsync(MemoryIndexClearReasons.HistoryPurge, cancellationToken).ConfigureAwait(false);
         }
 
         return true;

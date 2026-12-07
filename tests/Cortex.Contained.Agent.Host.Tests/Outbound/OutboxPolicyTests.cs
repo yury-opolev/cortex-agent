@@ -3,9 +3,13 @@ using Cortex.Contained.Agent.Host.Outbound;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound;
 
-public sealed class OutboxPolicyTests : IAsyncDisposable
+public sealed class OutboxPolicyTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new(new OutboxOptions { Breaker = new OutboxBreakerOptions { FailureThreshold = 2 } }, withPolicy: true);
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

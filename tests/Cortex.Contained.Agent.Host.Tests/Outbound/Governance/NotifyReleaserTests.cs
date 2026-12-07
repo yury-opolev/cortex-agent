@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class NotifyReleaserTests : IAsyncDisposable
+public sealed class NotifyReleaserTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
     private readonly NotifyEventRecorder events;
@@ -22,6 +22,10 @@ public sealed class NotifyReleaserTests : IAsyncDisposable
         this.releaser = new NotifyReleaser(this.h.Store, this.h.Store, this.h.Outbox, () => this.settings, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyReleaser>.Instance, this.events, mutes: this.h.Store, isPrivateOrigin: origin => origin is "discord-dm" or "webchat-default");
         this.h.Store.OutboxObserver = new NotifyDigestRequeuer(this.h.Store, this.h.Time, NullLogger<NotifyDigestRequeuer>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -33,14 +33,7 @@ public sealed class MemoryKeywordIndexTests : IDisposable
     {
         this.store.Dispose();
         SqliteConnection.ClearAllPools();
-        try
-        {
-            Directory.Delete(this.directory, recursive: true);
-        }
-        catch (IOException)
-        {
-            // best effort: a pooled handle may still be closing
-        }
+        TempDirectory.Delete(this.directory);
     }
 
     [Fact]

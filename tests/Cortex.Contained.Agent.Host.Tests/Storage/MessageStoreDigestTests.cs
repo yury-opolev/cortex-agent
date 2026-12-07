@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Storage;
 
-public sealed class MessageStoreDigestTests : IAsyncDisposable
+public sealed class MessageStoreDigestTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"digests-{Guid.NewGuid():N}");
@@ -16,6 +16,10 @@ public sealed class MessageStoreDigestTests : IAsyncDisposable
     {
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

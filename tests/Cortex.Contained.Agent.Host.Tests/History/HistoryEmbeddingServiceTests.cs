@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>The hosted projector loop embeds after applying the journal; embedder failures never halt it.</summary>
-public sealed class HistoryEmbeddingServiceTests : IAsyncDisposable
+public sealed class HistoryEmbeddingServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new();
     private readonly HistoryHarness h;
@@ -15,6 +15,10 @@ public sealed class HistoryEmbeddingServiceTests : IAsyncDisposable
         options.Dense.Enabled = true;
         this.h = new HistoryHarness(options, this.embedder);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

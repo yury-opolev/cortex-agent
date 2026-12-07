@@ -8,9 +8,13 @@ namespace Cortex.Contained.Agent.Host.Tests.Integrity;
 
 /// <summary>Purge during rebuild, restore, and incremental-equals-rebuild with the event log in play.</summary>
 [Trait("Category", "Integrity")]
-public sealed class ProjectionIntegrityTests : IAsyncDisposable
+public sealed class ProjectionIntegrityTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

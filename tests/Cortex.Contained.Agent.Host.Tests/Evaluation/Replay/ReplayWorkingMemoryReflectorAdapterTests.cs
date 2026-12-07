@@ -114,6 +114,16 @@ public sealed class ReplayWorkingMemoryReflectorAdapterTests
     }
 
     [Fact]
+    public async Task ApplyAsync_ProviderRejectsTheRequest_KeepsThePreviousWithTheStatusLabel()
+    {
+        this.llm.Complete = _ => new LlmCompletionResult { Success = false, ErrorMessage = "HTTP 400 prompt is too long: body" };
+
+        var next = await this.Adapter().ApplyAsync(Previous, Exchanges, Now, Profile, CancellationToken.None);
+
+        Assert.Equal(("llm_error", "HTTP 400"), (next.LastFailure, next.FailureStatus));
+    }
+
+    [Fact]
     public async Task ApplyAsync_NoExchanges_MakesNoCall()
     {
         var next = await this.Adapter().ApplyAsync(Previous, [], Now, Profile, CancellationToken.None);

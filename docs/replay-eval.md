@@ -44,8 +44,9 @@ only they create a thread or extend its life, and a thread with no owner message
 
 The input is read like live: your messages and Emma's, the tool-result and first-delivery lines of the event log
 (content-free, only events before the point: each is attached to the next turn of its channel to complete),
-proactive rows whose recorded origin run is outside the private channels left out and proactive rows with no recorded
-origin read as external text. A session whose private channels have no such events in the event log is counted in the
+proactive rows and replies whose recorded origin run is outside the private channels left out (a subagent started in the
+guild and re-pointed to a private conversation keeps that origin) and proactive rows with no recorded origin read as
+external text. A session whose private channels have no such events in the event log is counted in the
 report's limitations (message lines only). Differences from live, the same for every configuration:
 
 - The real reflector has no detail setting: S2's richer working memory differs from S1 only by its 12 rendered threads
@@ -55,7 +56,8 @@ report's limitations (message lines only). Differences from live, the same for e
 
 Like live, an update the reflector rejects (invalid or runaway output) keeps the previous version and **leaves its turns
 unread**: they are input of the next update (the result is cached, so a resume sees the same states). A provider failure
-or timeout is not a result: the run stops (resumable, exit code 4) and Resume retries that update; nothing is cached.
+or timeout is not a result: the update is retried (`TransientRetries`, 5 s, 20 s and 60 s apart); if it still fails the
+run stops (resumable, exit code 4) and Resume retries that update; nothing is cached.
 
 `WorkingMemoryImplementation = prototype` selects the harness's prototype reflector instead (its own prompt with edit
 operations, message lines only; S2 asks it for more detail) for an A/B against the real one; the block is rendered and
@@ -112,14 +114,19 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
 ## How to run it
 
 1. **Recall page → Replay evaluation → Find sessions.** One row per query: type (gym, AI topics, hardware, other), the
-   stored conversation (e.g. `discord-voice-default`, `discord-dm`), a time range (at most 92 days) and optionally a
+   stored conversation — the channel its messages are stored under: `discord-voice`, `discord-dm`, `webchat-default` or
+   `voice-default` (the voice conversation id `discord-voice-default` is accepted as an alias of `discord-voice`) — a
+   time range (at most 92 days) and optionally a
    topic (history search, e.g. "GPU / RTX / laptop"). Candidates show times and counts only — no message text leaves
    the agent for the list.
 2. **Choose and confirm** with the Bridge password and a budget (default 100 USD). The agent builds the decision points
    (at most 120, evenly sampled in time) and the cost estimate — an upper bound without cache discounts.
 3. **Start.** The run is the `replay-eval` evaluation job inside the agent and takes hours; you can close the page.
    Progress (replies, hygiene checks, judged pairs, spend) is polled while it runs. It **stops at the budget**,
-   resumably; provider failures also stop it resumably. **Resume** (password again, optionally a higher budget)
+   resumably. A transient failure (provider error, timeout, HTTP 429/5xx, transport) of a digest merge, reply,
+   working-memory update, judgement or hygiene check is retried `TransientRetries` (3) times, 5 s, 20 s and 60 s apart
+   (a replayed digest merge may take `DigestMergeTimeoutSeconds`, 5 minutes); only then does the run stop, resumably.
+   A rejected request (HTTP 400/413/422) or an invalid answer is never retried, in any step. **Resume** (password again, optionally a higher budget)
    continues where it stopped — every finished reply, check and judgement is kept. **Cancel** keeps progress too.
 4. **Calibrate** with the Bridge password (a 15-minute grading grant, as for the evaluation κ sample): choose A, B or
    tie for every pair, then **Submit calibration**.
@@ -178,7 +185,10 @@ error as its status message and every replay action (find, confirm, start, resum
 | `SimulatorModel` | the judge model | Plays you in closed-loop simulations |
 | `SimulationTurns` | 10 | Your simulated turns per simulation |
 | `BudgetUsd` | 100 | Default budget; the run stops resumably when the spend reaches the confirmed budget |
-| `MaxAttempts` | 3 | Attempts per generation or judgement (exponential backoff) |
+| `MaxAttempts` | 3 | Attempts within one generation or judgement call (invalid answers, quick 2–8 s backoff) |
+| `TransientRetries` | 3 | Retries of a step that still failed transiently (digest merge, reply, working-memory update, judgement, hygiene check) before the run stops resumably |
+| `RetryBackoffSeconds` | 5, 20, 60 | Waits before those retries; the last value repeats |
+| `DigestMergeTimeoutSeconds` | 300 | Timeout of one replayed digest merge (a live merge has 2 minutes) |
 | `PrivateChannels` | `webchat-default`, `discord-dm`, `discord-voice`, `voice-default` | Channels that feed working memory and the evidence (never `discord-guild`) |
 | `Prices` | opus 5/25, sonnet 3/15 USD per MTok | Per-model prices; cache reads ×0.1, cache writes ×1.25 of the input price |
 | `DefaultPrice` | 5/25 | Price of a model missing from `Prices` |

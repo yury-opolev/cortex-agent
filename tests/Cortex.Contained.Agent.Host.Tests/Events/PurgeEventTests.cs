@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Purges delete events in the same transaction, bump the purge generation and leave a tombstone.</summary>
-public sealed class PurgeEventTests : IAsyncDisposable
+public sealed class PurgeEventTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 21, 8, 0, 0, TimeSpan.Zero);
 
@@ -18,6 +18,10 @@ public sealed class PurgeEventTests : IAsyncDisposable
     {
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -17,7 +17,13 @@ public static partial class ValueExtractor
     /// <summary>Values returned at most per text.</summary>
     public const int DefaultMaxValues = 500;
 
-    private const int RegexTimeoutMs = 100;
+    /// <summary>
+    /// Match timeout of every grounding pattern (also <see cref="JsonEvidenceExtractor"/>'s). A backstop against a
+    /// pathological input only — the patterns are linear and the text is capped at <see cref="MaxTextChars"/>. The clock
+    /// also runs while the first call JIT-compiles a generated matcher and while the thread is not scheduled, so a tight
+    /// budget turns machine load into lost values (an observed 100 ms budget flaked under a full test run).
+    /// </summary>
+    internal const int RegexTimeoutMs = 1000;
 
     private const string Months =
         "jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch|ts)?|apr(?:il)?|may|maj|jun(?:e|i)?|jul(?:y|i)?|aug(?:ust)?|sep(?:t(?:ember)?)?|o[ck]t(?:ober)?|nov(?:ember)?|dec(?:ember)?";

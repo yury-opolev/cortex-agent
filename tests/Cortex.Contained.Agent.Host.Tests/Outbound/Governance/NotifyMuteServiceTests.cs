@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class NotifyMuteServiceTests : IAsyncDisposable
+public sealed class NotifyMuteServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
     private readonly NotifyMuteService service;
@@ -16,6 +16,10 @@ public sealed class NotifyMuteServiceTests : IAsyncDisposable
             this.h.Store, this.h.Time, NotifyTestKit.Paris, NullLogger<NotifyMuteService>.Instance,
             new NotifyEventRecorder(this.h.Store, this.h.Time, NullLogger<NotifyEventRecorder>.Instance));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

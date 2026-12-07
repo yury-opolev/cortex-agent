@@ -666,6 +666,7 @@ public sealed partial class MessageStore : IMessageStore, IHistorySource, IHisto
         this.InitializeEventsSchema();
         this.InitializeDigestSchema();
         this.InitializeWorkingMemorySchema();
+        this.InitializeMemoryIndexSchema();
         this.InitializeOutboxSchema();
         this.InitializeNotifyQueueSchema();
         this.InitializeMuteRuleSchema();

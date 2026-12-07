@@ -51,6 +51,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cortex.Contained.Channels.C
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cortex.Contained.Channels.CloudMessaging.Tests", "tests\Cortex.Contained.Channels.CloudMessaging.Tests\Cortex.Contained.Channels.CloudMessaging.Tests.csproj", "{FD80AE39-1C5B-4370-87AC-1BC64D6347E5}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cortex.Contained.TestSupport", "tests\Cortex.Contained.TestSupport\Cortex.Contained.TestSupport.csproj", "{6426B45C-234A-4D73-9DD6-B606B8F54E82}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -325,6 +327,18 @@ Global
 		{FD80AE39-1C5B-4370-87AC-1BC64D6347E5}.Release|x64.Build.0 = Release|Any CPU
 		{FD80AE39-1C5B-4370-87AC-1BC64D6347E5}.Release|x86.ActiveCfg = Release|Any CPU
 		{FD80AE39-1C5B-4370-87AC-1BC64D6347E5}.Release|x86.Build.0 = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|x64.Build.0 = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Debug|x86.Build.0 = Debug|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|x64.ActiveCfg = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|x64.Build.0 = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|x86.ActiveCfg = Release|Any CPU
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -352,5 +366,6 @@ Global
 		{C6EC1C19-A884-4BC6-9A20-C1FF471DCC4A} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{33F88E8C-88CE-45C0-9F9E-6408EFCFAB05} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{FD80AE39-1C5B-4370-87AC-1BC64D6347E5} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{6426B45C-234A-4D73-9DD6-B606B8F54E82} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

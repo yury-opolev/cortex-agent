@@ -47,13 +47,13 @@ public sealed class ReplayEvaluationApiTests : IDisposable
 
     private ReplayEvaluationApi Api() => this.ApiWith(this.jobs);
 
-    private ReplayEvaluationApi ApiWith(EvaluationJobService service, Func<ReplayOptions>? options = null)
+    private ReplayEvaluationApi ApiWith(EvaluationJobService service, Func<ReplayOptions>? options = null, ReplayMessage[]? messages = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
         models.MemoryModel.Returns("fast-model");
         models.ContextWindow.Returns(200_000);
-        var corpus = new ReplayCorpusReader(Store(this.messages));
+        var corpus = new ReplayCorpusReader(Store(messages ?? this.messages));
         return new ReplayEvaluationApi(
             this.store,
             service,
@@ -98,6 +98,18 @@ public sealed class ReplayEvaluationApiTests : IDisposable
         var json = JsonSerializer.Serialize(run);
         Assert.DoesNotContain("hello", json, StringComparison.Ordinal);
         Assert.DoesNotContain("zq", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Find_DiscordVoiceDefault_IsAnAliasOfTheStoredDiscordVoiceKey()
+    {
+        ReplayMessage[] voice = [Owner(1, "discord-voice", T0, "set done"), Emma(2, "discord-voice", T0.AddSeconds(5), "rest 90 s")];
+        var api = this.ApiWith(this.jobs, messages: voice);
+
+        var found = await api.FindAsync(new ReplayFindRequestDto { Queries = [new ReplaySessionQueryDto("gym", "discord-voice-default", T0.AddHours(-1), T0.AddHours(1), null)] }, CancellationToken.None);
+
+        var session = Assert.Single(found.Candidates);
+        Assert.Equal(("discord-voice", "discord-voice"), (session.ConversationId, session.ChannelId));
     }
 
     [Fact]

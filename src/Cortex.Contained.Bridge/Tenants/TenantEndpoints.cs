@@ -994,6 +994,9 @@ public static class TenantEndpoints
         // POST/GET /api/tenants/{tenantId}/memories/source-backfill — memory source backfill job (Recall page).
         app.MapMemorySourceBackfillEndpoints();
 
+        // GET /api/tenants/{tenantId}/memories/index — the nightly memory index, read-only (Recall page).
+        app.MapMemoryIndexEndpoints();
+
         // GET /api/tenants/{tenantId}/memories — list memories
         app.MapGet("/api/tenants/{tenantId}/memories", async (
             string tenantId, int? limit, int? offset, TenantRouter router) =>

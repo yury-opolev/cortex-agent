@@ -1516,6 +1516,25 @@
             </div>
             <!-- end Working Memory Card -->
 
+            <!-- Memory Index Card -->
+            <div class="card mb-3">
+                <div class="card-header d-flex align-items-center">
+                    <i class="bi bi-diagram-3 me-2"></i>What Emma knows about
+                    <span class="text-secondary small ms-auto" x-text="memoryIndexBuiltText()"></span>
+                </div>
+                <div class="card-body">
+                    <p class="text-secondary small mb-2">
+                        The topics of Emma's long-term memory (topics only, never the facts), rebuilt every night and shown to her on every
+                        turn so she knows when to search her memory. Read-only.
+                    </p>
+                    <div class="alert alert-warning small py-1 px-2" x-show="memoryIndexError" x-text="memoryIndexError"></div>
+                    <div class="text-secondary small mb-2" x-show="memoryIndex && !memoryIndex.available">Unavailable while storage is locked.</div>
+                    <div class="text-secondary small" x-show="memoryIndex && memoryIndex.available && !memoryIndex.content">Not built yet — the nightly job builds it. (Nothing is shown while there are no memories.)</div>
+                    <div class="small" style="white-space: pre-wrap;" x-show="memoryIndex && memoryIndex.content" x-text="memoryIndex ? memoryIndex.content : ''"></div>
+                </div>
+            </div>
+            <!-- end Memory Index Card -->
+
             <!-- Off-machine evaluation copies a deletion destroyed locally (D3): only the owner can delete them in SafeExchange. -->
             <div x-show="pendingOffsite.length > 0" class="alert alert-danger py-2">
                 <div class="fw-semibold mb-1"><i class="bi bi-cloud-slash me-1"></i>Delete these off-machine evaluation copies</div>
@@ -1962,7 +1981,7 @@
                                 </div>
                                 <div class="col-sm-3">
                                     <label class="form-label small mb-1">Conversation</label>
-                                    <input class="form-control form-control-sm" maxlength="200" placeholder="e.g. discord-voice-default" x-model="q.conversationId">
+                                    <input class="form-control form-control-sm" maxlength="200" placeholder="e.g. discord-voice or discord-dm" title="The channel the messages are stored under: discord-voice, discord-dm, webchat-default or voice-default" x-model="q.conversationId">
                                 </div>
                                 <div class="col-sm-2">
                                     <label class="form-label small mb-1">From</label>

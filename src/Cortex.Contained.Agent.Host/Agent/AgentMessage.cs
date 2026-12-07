@@ -70,6 +70,13 @@ public sealed record AgentMessage
     /// notification is redelivered — at-least-once, never silently dropped.
     /// </summary>
     public string? SubagentTaskId { get; init; }
+
+    /// <summary>
+    /// The channel the run behind this message started from when it is not <see cref="ChannelId"/>: a subagent
+    /// re-pointed by <c>transfer_session</c> completes in the conversation it was moved to but keeps its original
+    /// channel. Set by <see cref="SubagentExecutionCoordinator"/>; null = <see cref="ChannelId"/>.
+    /// </summary>
+    public string? OriginChannelId { get; init; }
 }
 
 /// <summary>

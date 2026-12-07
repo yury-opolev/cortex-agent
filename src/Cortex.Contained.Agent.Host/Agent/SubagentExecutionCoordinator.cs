@@ -618,6 +618,7 @@ public sealed partial class SubagentExecutionCoordinator : IHostedService, IDisp
             {
                 ConversationId = this.ResolveDeliverableParent(task),
                 ChannelId = task.ParentChannel,
+                OriginChannelId = task.OriginChannel,
                 Text = BuildCompletionTriggerText(task),
                 Source = AgentMessageSource.SubagentCompletion,
                 SubagentTaskId = task.TaskId,

@@ -76,6 +76,6 @@ internal sealed class HistoryHarness : IAsyncDisposable
     {
         this.Projector.Dispose();
         await this.Store.DisposeAsync();
-        try { Directory.Delete(this.Root, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(this.Root);
     }
 }

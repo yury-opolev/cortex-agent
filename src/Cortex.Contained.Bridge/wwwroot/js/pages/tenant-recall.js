@@ -63,8 +63,12 @@ function tenantRecallPage() {
         workingMemoryError: "",
         clearingWorkingMemory: false,
 
+        // ── Memory index ("What Emma knows about") ───────────────
+        memoryIndex: null,
+        memoryIndexError: "",
+
         async init() {
-            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill(), this.loadWorkingMemory()]);
+            await Promise.all([this.loadSettings(), this.loadStatus(), this.loadChannels(), this.loadQuarantine(), this.pollSourceBackfill(), this.loadWorkingMemory(), this.loadMemoryIndex()]);
             this.statusTimer = setInterval(() => { this.loadStatus(); this.loadWorkingMemory(); }, 5000);
             await this.refreshPreview();
         },
@@ -112,6 +116,23 @@ function tenantRecallPage() {
                 Alpine.store("toast").error(e.message);
             }
             this.clearingWorkingMemory = false;
+        },
+
+        // ── Memory index (read-only; rebuilt by the nightly memory_index step, so loaded once) ──
+        async loadMemoryIndex() {
+            try {
+                this.memoryIndex = await api.get(`/api/tenants/${encodeURIComponent(this.tenantId)}/memories/index`);
+                this.memoryIndexError = "";
+            } catch (e) {
+                this.memoryIndexError = "Memory index unavailable: " + e.message;
+            }
+        },
+
+        memoryIndexBuiltText() {
+            const mi = this.memoryIndex;
+            if (!mi || !mi.builtAt) return "";
+            const n = mi.memoryCount;
+            return `built ${new Date(mi.builtAt).toLocaleString()}, from ${n} ${n === 1 ? "memory" : "memories"}`;
         },
 
         // ── Settings ─────────────────────────────────────────────

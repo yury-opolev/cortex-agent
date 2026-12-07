@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.History;
 using Cortex.Contained.Agent.Host.Hubs;
+using Cortex.Contained.Agent.Host.MemoryIndex;
 using Cortex.Contained.Agent.Host.Scheduler;
 using Cortex.Contained.Contracts.Hub;
 using Microsoft.AspNetCore.SignalR;
@@ -11,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>Every hub delete/import path runs through <see cref="HistoryPurgeService"/>.</summary>
-public sealed class AgentHubHistoryTests : IAsyncDisposable
+public sealed class AgentHubHistoryTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] ClearedPair = ["a", "b"];
     private static readonly string[] ReplacedPair = ["old-1", "old-2"];
@@ -35,6 +36,10 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
         context.ConnectionAborted.Returns(CancellationToken.None);
         this.hub.Context = context;
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 
@@ -390,5 +395,56 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
     {
         Assert.False(await this.hub.SetHistoryRecallTools(false));
         Assert.True(await this.hub.SetHistoryRecallTools(true));
+    }
+
+    private async Task SeedMemoryIndexAsync()
+    {
+        Set("memoryIndex", new MemoryIndexControlService(this.h.Store, TimeProvider.System, NullLogger<MemoryIndexControlService>.Instance));
+        Assert.True(await this.h.Store.TryWriteMemoryIndexAsync(
+            new MemoryIndexVersion(1, "- Health: gym programme", "fp", 1, HistoryHarness.T0, MemoryIndexSources.Nightly), 0, CancellationToken.None));
+        var memoryService = Substitute.For<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>();
+        memoryService.ListAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryListResult { Items = [], TotalCount = 0 });
+        Set("memoryService", memoryService);
+    }
+
+    private async Task AssertMemoryIndexClearedAsync(string reason)
+    {
+        Assert.True((await this.h.Store.GetLatestMemoryIndexAsync(CancellationToken.None))!.IsMarker);
+        await using var connection = await this.h.Store.OpenReaderAsync(CancellationToken.None);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT json_extract(Payload, '$.reason') FROM Events WHERE Type = 'memory_index_cleared';";
+        Assert.Equal(reason, await cmd.ExecuteScalarAsync() as string);
+    }
+
+    [Fact]
+    public async Task ClearAllMemories_ClearsTheMemoryIndex()
+    {
+        await this.SeedMemoryIndexAsync();
+
+        await this.hub.ClearAllMemories();
+
+        await this.AssertMemoryIndexClearedAsync(MemoryIndexClearReasons.MemoryReset);
+    }
+
+    [Fact]
+    public async Task ClearAll_ClearsTheMemoryIndex()
+    {
+        await this.SeedMemoryIndexAsync();
+
+        await this.hub.ClearAll();
+
+        await this.AssertMemoryIndexClearedAsync(MemoryIndexClearReasons.ResetAll);
+    }
+
+    [Fact]
+    public async Task ImportMemories_ClearsTheMemoryIndex()
+    {
+        await this.SeedMemoryIndexAsync();
+
+        var result = await this.hub.ImportMemories(new ImportMemoriesRequest { ClearExisting = false, Items = [] });
+
+        Assert.True(result.Success, result.Error);
+        await this.AssertMemoryIndexClearedAsync(MemoryIndexClearReasons.Import);
     }
 }

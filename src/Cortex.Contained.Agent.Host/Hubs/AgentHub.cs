@@ -58,6 +58,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     private readonly Consolidation.ConsolidationControlService? consolidationControl;
     private readonly Cortex.Contained.Agent.Host.Evaluation.Replay.ReplayEvaluationApi? replayEvaluation;
     private readonly WorkingMemory.WorkingMemoryControlService? workingMemoryControl;
+    private readonly MemoryIndex.MemoryIndexControlService? memoryIndex;
     private readonly Cortex.Contained.Agent.Host.Mcp.McpToolStore mcpToolStore;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly AgentMetrics metrics;
@@ -107,8 +108,10 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         Outbound.Governance.NotifyControlService? notify = null,
         Consolidation.ConsolidationControlService? consolidationControl = null,
         WorkingMemory.WorkingMemoryControlService? workingMemoryControl = null,
-        Cortex.Contained.Agent.Host.Evaluation.Replay.ReplayEvaluationApi? replayEvaluation = null)
+        Cortex.Contained.Agent.Host.Evaluation.Replay.ReplayEvaluationApi? replayEvaluation = null,
+        MemoryIndex.MemoryIndexControlService? memoryIndex = null)
     {
+        this.memoryIndex = memoryIndex;
         this.replayEvaluation = replayEvaluation;
         this.workingMemoryControl = workingMemoryControl;
         this.deliveryReportSink = deliveryReportSink;
@@ -685,6 +688,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
     public async Task ClearAllMemories()
     {
         await this.DeleteListedMemoriesAsync(10000).ConfigureAwait(false);
+        await this.ClearMemoryIndexAsync(MemoryIndex.MemoryIndexClearReasons.MemoryReset).ConfigureAwait(false);
     }
 
     private async Task DeleteListedMemoriesAsync(int limit)
@@ -707,6 +711,7 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
             .ConfigureAwait(false);
 
         await this.DeleteListedMemoriesAsync(10000).ConfigureAwait(false);
+        await this.ClearMemoryIndexAsync(MemoryIndex.MemoryIndexClearReasons.ResetAll).ConfigureAwait(false);
 
         // Reset sessions
         await this.runtime.ResetAllSessionsAsync(Context.ConnectionAborted)
@@ -1068,6 +1073,11 @@ public sealed partial class AgentHub : Hub<IAgentHubClient>, IAgentHub
         catch (Exception ex)
         {
             return new ImportResult { Success = false, Error = ex.Message };
+        }
+        finally
+        {
+            // Even a partial import changed the memories.
+            await this.ClearMemoryIndexAsync(MemoryIndex.MemoryIndexClearReasons.Import).ConfigureAwait(false);
         }
     }
 

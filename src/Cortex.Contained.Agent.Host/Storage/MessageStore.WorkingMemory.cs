@@ -99,10 +99,12 @@ public sealed partial class MessageStore : IWorkingMemoryStore
         var channels = JsonSerializer.Serialize(query.Channels);
         var notBefore = SqliteDateTimeText.Format(query.NotBefore);
 
-        // A proactive (send_message) row is stored under its TARGET channel, but the text may derive from the run's own
-        // channel. Its insert event records that origin: a row from a run outside the private channels (a guild turn that
-        // sent to a private channel) is left out; a row with no recorded origin (stored before the marker existed, or
-        // outside any run) is kept but reported as unverified, so it is read as external text, not as Emma's own words.
+        // A proactive (send_message) row is stored under its TARGET channel and a re-pointed subagent's reply under the
+        // conversation it was moved to, but the text may derive from the run's own channel. Their insert event records
+        // that origin: a row from a run outside the private channels (a guild turn that sent to a private channel, a
+        // guild-started subagent completing in a private conversation) is left out. A proactive row with no recorded
+        // origin (stored before the marker existed, or outside any run) is kept but reported as unverified, so it is
+        // read as external text, not as Emma's own words; a reply with no recorded origin is an ordinary reply.
         var messages = new List<MessageRecord>();
         var unverified = new HashSet<long>();
         await using (var cmd = connection.CreateCommand())
@@ -112,7 +114,7 @@ public sealed partial class MessageStore : IWorkingMemoryStore
                        CASE WHEN Category = 3 AND Origin IS NULL THEN 1 ELSE 0 END AS Unverified
                 FROM (
                     SELECT m.Id, m.UserId, m.ChannelId, m.Role, m.Content, m.Timestamp, m.MessageId, m.Category, m.ToolCalls,
-                           CASE WHEN m.Category = 3
+                           CASE WHEN m.Category = 3 OR (m.Category = 0 AND m.Role = 'assistant')
                                 THEN (SELECT json_extract(e.Payload, '$.origin') FROM Events e
                                       WHERE e.MessageRowId = m.Id AND e.Type IN ('message_sent', 'internal_note') ORDER BY e.Seq LIMIT 1)
                            END AS Origin

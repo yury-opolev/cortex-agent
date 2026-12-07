@@ -78,6 +78,13 @@ public sealed class SubagentTask
     /// <summary>Channel ID for delivering results (e.g. "webchat-default").</summary>
     public required string ParentChannel { get; init; }
 
+    /// <summary>
+    /// The channel the task was started from, once <c>transfer_session</c> re-pointed it to another conversation
+    /// (<see cref="SubagentSessionStore.RepointParent"/>); null = <see cref="ParentChannel"/> is where it started. Its
+    /// completion run keeps this origin, so a guild-started task never feeds working memory from a private conversation.
+    /// </summary>
+    public string? OriginChannel { get; init; }
+
     /// <summary>Short human-readable description (3-5 words).</summary>
     public required string Description { get; init; }
 

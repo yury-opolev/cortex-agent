@@ -283,11 +283,15 @@ public sealed class CodaSessionPolicyTests
 /// via <see cref="CodaSessionPolicy.Resolve"/>. Also tests the hard allowlist gate
 /// and child-folder inheritance.
 /// </summary>
-public sealed class CodaSessionManagerCeilingTests
+public sealed class CodaSessionManagerCeilingTests : IDisposable
 {
-    private static CodingFoldersStore NewStore()
+    private readonly TempDirectory temp = new("coda-ceiling");
+
+    public void Dispose() => this.temp.Dispose();
+
+    private CodingFoldersStore NewStore()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+        var dir = this.temp.NewSubdirectory();
         return new CodingFoldersStore(Path.Combine(dir, "coding-folders.json"));
     }
 
@@ -313,7 +317,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void IsAllowed_returns_true_for_child_of_listed_folder()
     {
         var store = NewStore();
-        var root = Directory.CreateTempSubdirectory().FullName;
+            var root = this.temp.NewSubdirectory();
         store.Add(root, null, CodingPolicy.YoloSafe);
 
         var child = Path.Combine(root, "sub", "deep");
@@ -333,7 +337,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void GetCeiling_returns_parent_policy_for_child_path()
     {
         var store = NewStore();
-        var root = Directory.CreateTempSubdirectory().FullName;
+            var root = this.temp.NewSubdirectory();
         store.Add(root, null, CodingPolicy.YoloSafe);
 
         var child = Path.Combine(root, "nested", "project");
@@ -352,7 +356,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void PromptCeiling_folder_rejects_yolo_request()
     {
         var store = NewStore();
-        var folder = Directory.CreateTempSubdirectory().FullName;
+            var folder = this.temp.NewSubdirectory();
         store.Add(folder, label: "test", CodingPolicy.Prompt);
 
         var ceiling = store.GetCeiling(folder);
@@ -370,7 +374,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void YoloCeiling_folder_accepts_yolo_request()
     {
         var store = NewStore();
-        var folder = Directory.CreateTempSubdirectory().FullName;
+            var folder = this.temp.NewSubdirectory();
         store.Add(folder, label: "test", CodingPolicy.Yolo);
 
         var ceiling = store.GetCeiling(folder);
@@ -389,7 +393,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void YoloSafeCeiling_folder_default_resolves_to_yolo_safe_and_rejects_yolo()
     {
         var store = NewStore();
-        var folder = Directory.CreateTempSubdirectory().FullName;
+            var folder = this.temp.NewSubdirectory();
         store.Add(folder, label: "safe", CodingPolicy.YoloSafe);
 
         var ceiling = store.GetCeiling(folder);
@@ -432,7 +436,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void IsAllowed_reflects_store_contents()
     {
         var store = NewStore();
-        var folder = Directory.CreateTempSubdirectory().FullName;
+            var folder = this.temp.NewSubdirectory();
         store.Add(folder, null, CodingPolicy.YoloSafe);
 
         Assert.True(store.IsAllowed(Path.Combine(folder, "sub")));
@@ -446,7 +450,7 @@ public sealed class CodaSessionManagerCeilingTests
     public void ListFolders_returns_entries_with_label_and_policy()
     {
         var store = NewStore();
-        var folder = Directory.CreateTempSubdirectory().FullName;
+            var folder = this.temp.NewSubdirectory();
         store.Add(folder, label: "my-project", CodingPolicy.Yolo);
 
         var entries = store.Get();

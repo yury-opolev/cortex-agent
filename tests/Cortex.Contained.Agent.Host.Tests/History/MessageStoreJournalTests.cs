@@ -9,7 +9,7 @@ namespace Cortex.Contained.Agent.Host.Tests.History;
 /// The writer boundary (§8): every Messages mutation journals in the same transaction, and
 /// reads use separate connections.
 /// </summary>
-public sealed class MessageStoreJournalTests : IAsyncDisposable
+public sealed class MessageStoreJournalTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -21,6 +21,10 @@ public sealed class MessageStoreJournalTests : IAsyncDisposable
         this.tempDir = Path.Combine(Path.GetTempPath(), $"msgstore-journal-{Guid.NewGuid():N}");
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

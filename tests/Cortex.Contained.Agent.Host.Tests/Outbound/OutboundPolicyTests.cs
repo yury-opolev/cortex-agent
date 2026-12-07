@@ -5,9 +5,13 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound;
 
-public sealed class OutboundPolicyTests : IAsyncDisposable
+public sealed class OutboundPolicyTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

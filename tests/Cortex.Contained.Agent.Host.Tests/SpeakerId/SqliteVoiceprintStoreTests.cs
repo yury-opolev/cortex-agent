@@ -18,14 +18,7 @@ public sealed class SqliteVoiceprintStoreTests : IDisposable
     public void Dispose()
     {
         this.store.Dispose();
-        try
-        {
-            Directory.Delete(this.tempDir, recursive: true);
-        }
-        catch
-        {
-            // best-effort cleanup
-        }
+        TempDirectory.Delete(this.tempDir);
     }
 
     [Fact]

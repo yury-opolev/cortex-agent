@@ -1,6 +1,7 @@
 using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Agent.Context.Digest;
 using Cortex.Contained.Contracts.Llm;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Agent.Host.Tests.Agent.Context.Digest;
 
@@ -28,6 +29,36 @@ public sealed class DigestMergerTests
 
     private Task<DigestMergeResult> MergeAsync(ConversationDigest? previous = null, int maxChars = 8000) =>
         this.Merger().MergeAsync(previous, Segment(), "conv-1", 128_000, maxChars, T0.AddHours(1), CancellationToken.None);
+
+    [Fact]
+    public async Task MergeAsync_ConfiguredTimeout_IsMeasuredOnTheGivenClock()
+    {
+        var time = new FakeTimeProvider(T0);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        this.llm.CompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => HangAsync(started, call.Arg<CancellationToken>()));
+        var models = Substitute.For<IModelProvider>();
+        models.DefaultModel.Returns("test-model");
+        var merger = new DigestMerger(this.llm, models, TimeZoneInfo.Utc, TimeSpan.FromMinutes(5), time);
+
+        var merge = merger.MergeAsync(null, Segment(), "conv-1", 128_000, 8000, T0, CancellationToken.None);
+        await started.Task;
+        time.Advance(DigestMerger.MergeTimeout);
+
+        Assert.False(merge.IsCompleted);
+
+        time.Advance(TimeSpan.FromMinutes(3));
+        var result = await merge;
+
+        Assert.Equal("timeout", result.FailureReason);
+    }
+
+    private static async Task<LlmCompletionResult> HangAsync(TaskCompletionSource started, CancellationToken cancellationToken)
+    {
+        started.TrySetResult();
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        return new LlmCompletionResult { Success = false };
+    }
 
     [Fact]
     public async Task MergeAsync_ValidOutput_ReturnsTheTrimmedDigest()

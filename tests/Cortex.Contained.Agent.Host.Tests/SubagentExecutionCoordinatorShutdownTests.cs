@@ -19,17 +19,30 @@ namespace Cortex.Contained.Agent.Host.Tests;
 /// every test still reported as passed, which is how it stayed invisible.
 /// </para>
 /// </summary>
-public class SubagentExecutionCoordinatorShutdownTests
+public sealed class SubagentExecutionCoordinatorShutdownTests : IDisposable
 {
-    private static SubagentExecutionCoordinator NewCoordinator(string tempDir)
+    private readonly TempDirectory temp = new("subagent-shutdown");
+    private readonly SubagentSessionStore store;
+
+    public SubagentExecutionCoordinatorShutdownTests()
     {
-        var store = new SubagentSessionStore(tempDir, NullLogger<SubagentSessionStore>.Instance);
+        this.store = new SubagentSessionStore(this.temp.Path, NullLogger<SubagentSessionStore>.Instance);
+    }
+
+    public void Dispose()
+    {
+        this.store.Dispose();
+        this.temp.Dispose();
+    }
+
+    private SubagentExecutionCoordinator NewCoordinator()
+    {
         var registry = new SubagentRunnerRegistry(2, NullLogger<SubagentRunnerRegistry>.Instance);
         var executor = Substitute.For<ISubagentExecutor>();
         var channel = new AgentMessageChannel();
 
         return new SubagentExecutionCoordinator(
-            store,
+            this.store,
             registry,
             executor,
             _ => new SubagentRunner(
@@ -42,88 +55,49 @@ public class SubagentExecutionCoordinatorShutdownTests
             TimeSpan.FromSeconds(30));
     }
 
-    private static string NewTempDir()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), "subagent-shutdown-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
-
     [Fact]
     public async Task StopAsync_AfterDispose_DoesNotThrow()
     {
         // The container disposing the singleton before the host finishes stopping it is a real
         // ordering, not a contrived one — this is exactly what WebApplicationFactory teardown does.
-        var dir = NewTempDir();
-        try
-        {
-            var coordinator = NewCoordinator(dir);
-            await coordinator.StartAsync(CancellationToken.None);
+        var coordinator = this.NewCoordinator();
+        await coordinator.StartAsync(CancellationToken.None);
 
-            coordinator.Dispose();
+        coordinator.Dispose();
 
-            await coordinator.StopAsync(CancellationToken.None);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        await coordinator.StopAsync(CancellationToken.None);
     }
 
     [Fact]
     public async Task StopAsync_CalledTwice_DoesNotThrow()
     {
-        var dir = NewTempDir();
-        try
-        {
-            var coordinator = NewCoordinator(dir);
-            await coordinator.StartAsync(CancellationToken.None);
+        var coordinator = this.NewCoordinator();
+        await coordinator.StartAsync(CancellationToken.None);
 
-            await coordinator.StopAsync(CancellationToken.None);
-            await coordinator.StopAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
 
-            coordinator.Dispose();
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        coordinator.Dispose();
     }
 
     [Fact]
     public async Task Dispose_CalledTwice_DoesNotThrow()
     {
-        var dir = NewTempDir();
-        try
-        {
-            var coordinator = NewCoordinator(dir);
-            await coordinator.StartAsync(CancellationToken.None);
-            await coordinator.StopAsync(CancellationToken.None);
+        var coordinator = this.NewCoordinator();
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
 
-            coordinator.Dispose();
-            coordinator.Dispose();
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        coordinator.Dispose();
+        coordinator.Dispose();
     }
 
     [Fact]
     public async Task StopAsync_WithoutStart_DoesNotThrow()
     {
         // Shutdown can run after a startup failure, before StartAsync ever created the source.
-        var dir = NewTempDir();
-        try
-        {
-            var coordinator = NewCoordinator(dir);
+        var coordinator = this.NewCoordinator();
 
-            await coordinator.StopAsync(CancellationToken.None);
-            coordinator.Dispose();
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        await coordinator.StopAsync(CancellationToken.None);
+        coordinator.Dispose();
     }
 }

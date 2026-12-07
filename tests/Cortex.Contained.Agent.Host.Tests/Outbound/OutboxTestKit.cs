@@ -113,6 +113,6 @@ internal sealed class OutboxHarness : IAsyncDisposable
     {
         await this.Store.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(this.dir, recursive: true); } catch { /* best effort */ }
+        TempDirectory.Delete(this.dir);
     }
 }

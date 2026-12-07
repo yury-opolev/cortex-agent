@@ -16,10 +16,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cortex.Contained.Channels.Voice\Cortex.Contained.Channels.Voice.csproj" />
     <ProjectReference Include="..\..\src\Cortex.Contained.Speech\Cortex.Contained.Speech.csproj" />
+    <ProjectReference Include="..\Cortex.Contained.TestSupport\Cortex.Contained.TestSupport.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Cortex.Contained.TestSupport" />
     <Using Include="NSubstitute" />
   </ItemGroup>
 

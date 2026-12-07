@@ -104,4 +104,39 @@ public sealed class ConsolidationLlmTests : IDisposable
         Assert.Equal(StepStatus.Paused, result.StopStatus);
         Assert.Null(result.Content);
     }
+
+    [Fact]
+    public async Task Ok_ReturnsTheFinishReason()
+    {
+        this.llm.Handler = (_, _) => Task.FromResult(new LlmCompletionResult { Success = true, Content = "- Health: gym", FinishReason = "length" });
+
+        var result = await this.CallAsync();
+
+        Assert.True(result.IsOk);
+        Assert.Equal("length", result.FinishReason);
+    }
+
+    [Fact]
+    public async Task DefaultOverload_KeepsTheMediumOutputLimit_Unclamped()
+    {
+        this.llm.Answer((_, _) => "{}");
+
+        await this.CallAsync();
+
+        var request = Assert.Single(this.llm.Requests);
+        Assert.Equal(TokenLimits.Medium, request.MaxTokens);
+        Assert.False(request.ClampMaxTokensToModel);
+    }
+
+    [Fact]
+    public async Task MaxTokensOverload_AsksForMore_ClampedToTheModel()
+    {
+        this.llm.Answer((_, _) => "{}");
+
+        await this.Llm().CompleteAsync(ConsolidationSteps.Hygiene, "SYSTEM", "USER", this.Context(), 8_192, CancellationToken.None);
+
+        var request = Assert.Single(this.llm.Requests);
+        Assert.Equal(8_192, request.MaxTokens);
+        Assert.True(request.ClampMaxTokensToModel);
+    }
 }

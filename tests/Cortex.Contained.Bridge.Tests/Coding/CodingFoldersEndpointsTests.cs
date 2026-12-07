@@ -3,8 +3,12 @@ using Cortex.Contained.Contracts.Coding;
 
 namespace Cortex.Contained.Bridge.Tests.Coding;
 
-public sealed class CodingFoldersEndpointsTests
+public sealed class CodingFoldersEndpointsTests : IDisposable
 {
+    private readonly TempDirectory temp = new("coding-folders-endpoints");
+
+    public void Dispose() => this.temp.Dispose();
+
     private static readonly System.Text.Json.JsonSerializerOptions WebJson =
         new(System.Text.Json.JsonSerializerDefaults.Web);
 
@@ -13,7 +17,7 @@ public sealed class CodingFoldersEndpointsTests
     [Fact]
     public void ValidateAddRequest_AbsoluteExistingPath_ReturnsOk()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+            var dir = this.temp.NewSubdirectory();
 
         var (ok, error) = CodingFoldersEndpoints.ValidateAddRequest(dir, "YoloSafe");
 
@@ -64,7 +68,7 @@ public sealed class CodingFoldersEndpointsTests
     [Fact]
     public void ValidateAddRequest_InvalidPolicy_ReturnsError()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+            var dir = this.temp.NewSubdirectory();
 
         var (ok, error) = CodingFoldersEndpoints.ValidateAddRequest(dir, "NotAPolicy");
 
@@ -76,7 +80,7 @@ public sealed class CodingFoldersEndpointsTests
     [Fact]
     public void ValidateAddRequest_NullPolicy_DefaultsToYoloSafe()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+            var dir = this.temp.NewSubdirectory();
 
         var (ok, error) = CodingFoldersEndpoints.ValidateAddRequest(dir, null);
 
@@ -104,7 +108,7 @@ public sealed class CodingFoldersEndpointsTests
     [Fact]
     public void ToDto_MapsAllFields_ExistsTrue()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+            var dir = this.temp.NewSubdirectory();
         var entry = new CodingFolderEntry
         {
             Path = dir,
@@ -196,7 +200,7 @@ public sealed class CodingFoldersEndpointsTests
     [Fact]
     public void ToDto_SerializesWithNamedPropertiesAndPolicyAsString()
     {
-        var dir = Directory.CreateTempSubdirectory().FullName;
+            var dir = this.temp.NewSubdirectory();
         var entry = new CodingFolderEntry { Path = dir, Label = "lbl", DefaultPolicy = CodingPolicy.YoloSafe };
 
         var json = System.Text.Json.JsonSerializer.Serialize(

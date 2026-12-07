@@ -509,6 +509,18 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Agent.SubagentMessageR
 // --- Memory Services (MemoryMcp.Core) ---
 builder.Services.AddMemoryMcpCore(builder.Configuration);
 
+// A deleted memory or a title edit — owner, agent tools, consolidation, compaction — prunes the memory index, which keeps
+// topic keywords of the memories it was built from. Decorates the registered IMemoryService so all callers are covered; the
+// pruner is resolved lazily because it reads titles through the memory management service, which sits on this service.
+{
+    var memoryServiceDescriptor = builder.Services.Single(d => d.ServiceType == typeof(IMemoryService));
+    builder.Services.Remove(memoryServiceDescriptor);
+    builder.Services.AddSingleton<IMemoryService>(sp => new Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService(
+        (IMemoryService)ActivatorUtilities.CreateInstance(sp, memoryServiceDescriptor.ImplementationType!),
+        () => sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexPruner>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.IndexMaintainingMemoryService>>()));
+}
+
 // --- Encryption at rest of the memory store (memory.db + *.memory.data) under the tenant key (D4) ---
 if (storageEncryption.Enabled)
 {
@@ -908,7 +920,8 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.Memor
 // --- Recall page (Bridge): settings, status, purge preview, quarantine review ---
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Memory.QuarantineReviewService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>()));
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Recall.RecallControlService(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.Recall.RecallSettingsStore>(),
     sp.GetRequiredService<IOptionsMonitor<HistoryOptions>>(),
@@ -1092,6 +1105,32 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsoli
         sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationEventRecorder>(),
         sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryVerifyStep>>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(sp => sp.GetRequiredService<MessageStore>());
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexSource>(sp =>
+{
+    var quarantine = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemoryQuarantine>();
+    return new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSource(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.IMemoryManagementService>(),
+        ct => quarantine.GetQuarantinedIdsAsync(ct));
+});
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexPruner>(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexPruner(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexSource>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexPruner>>(),
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
+{
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    return new Cortex.Contained.Agent.Host.Consolidation.MemoryIndexStep(
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexSource>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+        sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationLlm>(),
+        () => memorySettings.IsMemoryEnabled,
+        sp.GetRequiredService<Func<Cortex.Contained.Agent.Host.Consolidation.ConsolidationOptions>>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Consolidation.MemoryIndexStep>>(),
         sp.GetRequiredService<Cortex.Contained.Agent.Host.Consolidation.ConsolidationMetrics>());
 });
 builder.Services.AddSingleton<Cortex.Contained.Agent.Host.Consolidation.IConsolidationStep>(sp =>
@@ -1468,6 +1507,18 @@ builder.Services.AddSingleton(sp => new WorkingMemoryTail(
     sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
     sp.GetRequiredService<ILogger<WorkingMemoryTail>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>>(),
+    sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexClearer>(sp =>
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService>());
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<IWorkingMemoryStore>(),
     sp.GetRequiredService<IWorkingMemoryRuntime>(),
@@ -1525,7 +1576,8 @@ builder.Services.AddSingleton(sp =>
         evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>(),
         subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>(),
         workingMemory: sp.GetRequiredService<IWorkingMemoryRuntime>(),
-        workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>()));
+        workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>(),
+        memoryIndex: sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes

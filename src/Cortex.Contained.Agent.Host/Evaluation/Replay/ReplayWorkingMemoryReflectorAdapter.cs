@@ -62,7 +62,7 @@ public sealed class ReplayWorkingMemoryReflectorAdapter : IReplayWorkingMemory
             WorkingMemoryOutcome.NoExchanges => previous,
             WorkingMemoryOutcome.InvalidOutput => previous with { LastFailure = "invalid_output" },
             WorkingMemoryOutcome.Runaway => previous with { LastFailure = "runaway" },
-            _ => previous with { LastFailure = reflection.FailureReason == "timeout" ? "timeout" : "llm_error" },
+            _ => previous with { LastFailure = reflection.FailureReason == "timeout" ? "timeout" : "llm_error", FailureStatus = reflection.FailureStatus },
         };
     }
 

@@ -11,7 +11,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Tool execution records call → result evidence attributed to the current run.</summary>
 [Collection("ToolOutputTruncator")]
-public sealed class ToolRegistryEventTests : IAsyncDisposable
+public sealed class ToolRegistryEventTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"tool-events-{Guid.NewGuid():N}");
     private readonly MessageStore store;
@@ -24,6 +24,10 @@ public sealed class ToolRegistryEventTests : IAsyncDisposable
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.secrets.Load(new LlmCredentials { Providers = [] });
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

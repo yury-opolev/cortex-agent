@@ -38,7 +38,7 @@ public class TokenGeneratorTests
     }
 }
 
-public class SecretManagerTests
+public sealed class SecretManagerTests : IDisposable
 {
     private readonly InMemorySecretStore _store;
     private readonly SecretManager _manager;
@@ -378,13 +378,9 @@ public class SecretManagerTests
 
     // ── Cleanup ───────────────────────────────────────────────────
 
-    private void Cleanup()
-    {
-        if (Directory.Exists(_tempDir))
-        {
-            Directory.Delete(_tempDir, recursive: true);
-        }
-    }
+    public void Dispose() => this.Cleanup();
+
+    private void Cleanup() => TempDirectory.Delete(_tempDir);
 }
 
 public class DpapiSecretStoreTests

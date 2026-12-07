@@ -38,7 +38,7 @@ The agent must obtain explicit user approval before transferring the conversatio
 - Everything before the boundary is summarized; verbatim messages from the boundary onward are carried directly.
 - The target channel's session is seeded with the summary + verbatim slice; its prior history is replaced.
 - A greeting is dispatched to the target channel naming the topic (Discord voice channels get a ring + invite if the user is absent).
-- In-flight subagents owned by the source conversation are filtered by topic before seeding. The slicer's boundary message timestamp is the watershed: subagents created at or after that timestamp follow the user to the target conversation/channel; subagents created earlier (during a prior topic) stay pinned to the source, so their completion notification lands where that conversation continues.
+- In-flight subagents owned by the source conversation are filtered by topic before seeding. The slicer's boundary message timestamp is the watershed: subagents created at or after that timestamp follow the user to the target conversation/channel; subagents created earlier (during a prior topic) stay pinned to the source, so their completion notification lands where that conversation continues. A subagent that follows the user keeps the channel it was started from as its origin (`origin_channel`): when that is the guild, its completion in a private conversation never feeds working memory (see `working-memory.md`) and is never injected into a turn already running there — it runs as its own turn. Only a **non-private** origin is held back this way: a subagent started in another private channel (e.g. dm → voice) is the owner's own, and its completion is injected mid-turn as usual.
 
 ## What you see in the UI
 

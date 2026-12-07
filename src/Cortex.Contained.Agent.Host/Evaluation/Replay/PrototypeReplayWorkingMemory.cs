@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Cortex.Contained.Agent.Host.Agent;
+using Cortex.Contained.Agent.Host.Llm;
 using Cortex.Contained.Agent.Host.Memory;
 using Cortex.Contained.Contracts.Llm;
 
@@ -75,7 +76,7 @@ public sealed class PrototypeReplayWorkingMemory : IReplayWorkingMemory
 
         if (!result.Success || string.IsNullOrWhiteSpace(result.Content))
         {
-            return previous with { LastFailure = "llm_error" };
+            return previous with { LastFailure = "llm_error", FailureStatus = result.Success ? null : ProviderErrorLabel.From(result.ErrorMessage) };
         }
 
         if (result.Content.Length > profile.RunawayChars)

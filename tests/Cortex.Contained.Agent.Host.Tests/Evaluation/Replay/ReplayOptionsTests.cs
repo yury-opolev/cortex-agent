@@ -48,6 +48,30 @@ public sealed class ReplayOptionsTests
     }
 
     [Fact]
+    public void Bind_ConfiguredRetryBackoff_ReplacesTheDefaultSteps()
+    {
+        var options = Bound(("RetryBackoffSeconds:0", "1"), ("RetryBackoffSeconds:1", "2"));
+
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)], options.EffectiveRetryBackoff);
+        Assert.Null(options.Validate());
+    }
+
+    [Theory]
+    [InlineData("TransientRetries", "-1")]
+    [InlineData("TransientRetries", "11")]
+    [InlineData("RetryBackoffSeconds:0", "0")]
+    [InlineData("RetryBackoffSeconds:0", "3601")]
+    [InlineData("DigestMergeTimeoutSeconds", "29")]
+    [InlineData("DigestMergeTimeoutSeconds", "3601")]
+    public void Validate_RetryOrTimeoutOutOfRange_NamesTheOption(string key, string value)
+    {
+        var error = Bound((key, value)).Validate();
+
+        Assert.NotNull(error);
+        Assert.Contains(key.Split(':')[0], error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Validate_DuplicateModels_ReturnsAnError()
     {
         Assert.NotNull(new ReplayOptions { Models = ["claude-opus-5.5", "Claude-Opus-5.5"] }.Validate());

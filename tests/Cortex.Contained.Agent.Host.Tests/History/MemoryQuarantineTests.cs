@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>D10: memories created in a purged window are hidden until the owner reviews them.</summary>
-public sealed class MemoryQuarantineTests : IAsyncDisposable
+public sealed class MemoryQuarantineTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -29,6 +29,10 @@ public sealed class MemoryQuarantineTests : IAsyncDisposable
             new MemoryCreationTime("after", T0.AddDays(3)),
         ]);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

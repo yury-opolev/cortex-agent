@@ -15,7 +15,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Integrity;
 /// describes text that is not in the source, and vector bytes are erased and encrypted like the index.
 /// </summary>
 [Trait("Category", "Integrity")]
-public sealed class DenseIntegrityTests : IAsyncDisposable
+public sealed class DenseIntegrityTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new();
     private readonly HistoryHarness h;
@@ -24,6 +24,10 @@ public sealed class DenseIntegrityTests : IAsyncDisposable
     {
         this.h = new HistoryHarness(DenseOptions(), this.embedder);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

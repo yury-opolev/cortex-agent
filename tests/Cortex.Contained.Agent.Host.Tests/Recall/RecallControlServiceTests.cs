@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 
 namespace Cortex.Contained.Agent.Host.Tests.Recall;
 
-public sealed class RecallControlServiceTests : IAsyncDisposable
+public sealed class RecallControlServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
     private readonly ServiceProvider provider;
@@ -54,6 +54,10 @@ public sealed class RecallControlServiceTests : IAsyncDisposable
             purge,
             frozen: this.frozen = new Cortex.Contained.Agent.Host.Evaluation.Frozen.FrozenCorpusStore(Path.Combine(this.h.Root, "state", "eval")));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

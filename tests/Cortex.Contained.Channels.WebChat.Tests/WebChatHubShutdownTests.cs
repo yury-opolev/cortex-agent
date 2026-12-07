@@ -11,7 +11,7 @@ namespace Cortex.Contained.Channels.WebChat.Tests;
 /// must therefore be refused once <see cref="IHostApplicationLifetime.ApplicationStopping"/>
 /// has fired.
 /// </summary>
-public class WebChatHubShutdownTests : IAsyncDisposable
+public class WebChatHubShutdownTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly WebChatChannel channel;
 
@@ -19,6 +19,10 @@ public class WebChatHubShutdownTests : IAsyncDisposable
     {
         this.channel = new WebChatChannel(NullLogger<WebChatChannel>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

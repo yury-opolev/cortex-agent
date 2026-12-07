@@ -9,7 +9,7 @@ using static Cortex.Contained.Agent.Host.Tests.WorkingMemory.WorkingMemoryTestKi
 
 namespace Cortex.Contained.Agent.Host.Tests.Storage;
 
-public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
+public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] Private = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"wm-{Guid.NewGuid():N}");
@@ -19,6 +19,10 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     {
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {
@@ -251,6 +255,28 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
         var rows = await this.ReadAsync();
 
         Assert.Equal([reply], rows.Messages.Select(m => m.Id));
+        Assert.Empty(rows.UnverifiedMessageIds);
+    }
+
+    [Fact]
+    public async Task ReadInput_RepliesOfARunFromTheGuild_AreLeftOut()
+    {
+        long fromGuild;
+        long ordinary;
+        using (RunScope.Begin(new RunProvenance("run_completion", AuthorKinds.Main, null, "discord-dm", null) { OriginChannelId = "discord-guild" }))
+        {
+            fromGuild = await this.SaveAsync("discord-dm", "assistant", "result of a subagent started in the guild", TimeSpan.FromMinutes(3));
+        }
+
+        using (RunScope.Begin(new RunProvenance("run_dm", AuthorKinds.Main, null, "discord-dm", null)))
+        {
+            ordinary = await this.SaveAsync("discord-dm", "assistant", "an ordinary reply", TimeSpan.FromMinutes(2));
+        }
+
+        var rows = await this.ReadAsync();
+
+        Assert.Equal([ordinary], rows.Messages.Select(m => m.Id));
+        Assert.DoesNotContain(fromGuild, rows.Messages.Select(m => m.Id));
         Assert.Empty(rows.UnverifiedMessageIds);
     }
 
