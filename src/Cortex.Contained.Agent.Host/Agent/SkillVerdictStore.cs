@@ -58,7 +58,7 @@ public sealed partial class SkillVerdictStore
                 File.WriteAllText(temp, JsonSerializer.Serialize(all, Json));
                 File.Move(temp, this.filePath, overwrite: true);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 var errorType = ex.GetType().Name;
                 this.LogSaveFailed(errorType);
@@ -79,7 +79,7 @@ public sealed partial class SkillVerdictStore
                 ? JsonSerializer.Deserialize<Dictionary<string, SkillVerdict>>(File.ReadAllText(this.filePath), Json) ?? []
                 : [];
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             var errorType = ex.GetType().Name;
             this.LogLoadFailed(errorType);

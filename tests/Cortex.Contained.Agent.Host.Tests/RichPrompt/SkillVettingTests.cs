@@ -128,10 +128,28 @@ public sealed class SkillVettingTests : IDisposable
 
         this.respond = _ => Safe;
         await this.BuildAndSettleAsync();
+        Assert.Single(this.calls);
+
+        this.time.Advance(RichPromptSource.EmptyPassCooldown);
+        await this.BuildAndSettleAsync();
 
         Assert.Equal(2, this.calls.Count);
         Assert.Equal(1, this.generation.Current);
         Assert.Equal(SkillTrust.Included, Assert.Single(await this.BuildAndSettleAsync()).Trust);
+    }
+
+    [Fact]
+    public async Task AnUnwritableVerdictFile_KeepsTheVerdictInMemory_AndThePassStillInvalidates()
+    {
+        this.Seed();
+        var blocked = Path.Combine(this.root, "blocked");
+        Directory.CreateDirectory(blocked);
+        var blockedSource = this.Source(new FakeVetter(this), new SkillVerdictStore(blocked, NullLogger<SkillVerdictStore>.Instance));
+
+        await this.BuildAndSettleAsync(blockedSource);
+
+        Assert.Equal(1, this.generation.Current);
+        Assert.Equal(SkillTrust.Included, Assert.Single(await this.BuildAndSettleAsync(blockedSource)).Trust);
     }
 
     [Fact]

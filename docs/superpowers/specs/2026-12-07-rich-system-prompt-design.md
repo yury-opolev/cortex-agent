@@ -238,3 +238,9 @@ need vetting it starts ONE background pass (`Interlocked` single flight; concurr
 calls `RichPromptGeneration.Invalidate("skill_vetted")` so the next turn rebuilds with the results. The pass uses the host's `ApplicationStopping` token (a stop leaves the
 skills pending); failures are logged by error type only and leave the skills pending; the next build starts a new pass (a pass that stored nothing does not invalidate, so there
 is no loop). `vetPending` is gone from `IRichPromptSource`.
+
+### A6 — Review fixes
+
+The vetter checks `evidence` against the text the model was shown (`</` already replaced by `‹/`), so a quote of a neutralised closing tag still counts. The verdict
+store also survives `UnauthorizedAccessException` (verdict kept in memory, pass continues and still invalidates). After a pass that stored nothing, no new pass starts for 10 minutes
+(`RichPromptSource.EmptyPassCooldown`, via `TimeProvider`).

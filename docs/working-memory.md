@@ -92,10 +92,11 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
   a turn: a build shows every skill with no verdict for its current text as pending and starts ONE background pass (single
   flight, sequential, stopped at shutdown) that vets them; when it stored a verdict it invalidates the snapshot, so the next
   turn includes the approved skills (the first build after deploy starts the pass for all existing skills; later only new or
-  changed ones; a failure stays pending and the next build retries). In the prompt:
+  changed ones; a failure stays pending and the next build retries, but not within 10 minutes of a pass that stored nothing). In the prompt:
   approved → full text; `rejected` → `### name (not included: failed the safety check)`; pending →
   `### name (not included: safety check pending)`. Logs carry a name hash, the verdict, rule names and sizes only.
-  Not covered: `run_command` can still reach the state volume (shell commands are not parsed; guild-tools follow-up).- **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
+  Not covered: `run_command` can still reach the state volume (shell commands are not parsed; guild-tools follow-up).
+- **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
   step ran (any outcome), a memory was deleted or its shown title changed, the memory index was cleared (memory reset,
   reset-all, import, quarantine delete, dependent-memory erasure), a history purge, a skill file write (`file_write` to
   `skills/*/SKILL.md`, consolidation rules), the switch going on, agent start. A refresh drops the snapshot at once;

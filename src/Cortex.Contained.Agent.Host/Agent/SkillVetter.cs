@@ -95,6 +95,7 @@ public sealed partial class SkillVetter : ISkillVetter
             return Pending;
         }
 
+        var shown = content.Replace("</", "‹/", StringComparison.Ordinal);
         var configured = this.options().Model;
         var request = new LlmCompletionRequest
         {
@@ -102,7 +103,7 @@ public sealed partial class SkillVetter : ISkillVetter
             Messages =
             [
                 new LlmMessage { Role = "system", Content = SystemPrompt },
-                new LlmMessage { Role = "user", Content = "<skill_document>\n" + content.Replace("</", "‹/", StringComparison.Ordinal) + "\n</skill_document>" },
+                new LlmMessage { Role = "user", Content = "<skill_document>\n" + shown + "\n</skill_document>" },
             ],
             Temperature = 0.0,
             MaxTokens = TokenLimits.Medium,
@@ -121,7 +122,7 @@ public sealed partial class SkillVetter : ISkillVetter
                 return Pending;
             }
 
-            var result = Parse(response.Content, content);
+            var result = Parse(response.Content, shown);
             if (result.Status == SkillVettingStatus.Pending)
             {
                 this.LogPending(nameHash, "unparseable", chars);

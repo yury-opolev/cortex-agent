@@ -37,6 +37,10 @@ public sealed partial class RichPromptSource : IRichPromptSource
     private readonly CancellationToken shutdown;
     private readonly ILogger<RichPromptSource> logger;
     private int running;
+    private long emptyPassTicks;
+
+    /// <summary>No new vetting pass starts this long after a pass that stored nothing.</summary>
+    internal static readonly TimeSpan EmptyPassCooldown = TimeSpan.FromMinutes(10);
 
     /// <summary>
     /// Creates the source; without a <paramref name="vetter"/> and <paramref name="verdicts"/> no skill text is included.
@@ -119,14 +123,18 @@ public sealed partial class RichPromptSource : IRichPromptSource
             listed.Add(new RichPromptSkill(skill.Name, trust == SkillTrust.Included ? skill.Content : string.Empty, trust));
         }
 
-        // Never waited for: a turn must not be delayed by vetting. One pass at a time; its results arrive through an invalidation.
-        if (needed.Count > 0 && this.vetter is not null && this.verdicts is not null && Interlocked.CompareExchange(ref this.running, 1, 0) == 0)
+        // Never waited for: a turn must not be delayed by vetting. One pass at a time (and none within the cooldown after a
+        // pass that stored nothing, so a failing LLM is not hammered); its results arrive through an invalidation.
+        if (needed.Count > 0 && this.vetter is not null && this.verdicts is not null && !this.CoolingDown() && Interlocked.CompareExchange(ref this.running, 1, 0) == 0)
         {
             this.VettingPass = Task.Run(() => this.VetPassAsync(needed), CancellationToken.None);
         }
 
         return Task.FromResult<IReadOnlyList<RichPromptSkill>>(listed);
     }
+
+    private bool CoolingDown() =>
+        Volatile.Read(ref this.emptyPassTicks) is var ticks && ticks != 0 && this.time.GetUtcNow().UtcTicks - ticks < EmptyPassCooldown.Ticks;
 
     private async Task VetPassAsync(List<(RichPromptSkill Skill, string Sha)> needed)
     {
@@ -144,6 +152,10 @@ public sealed partial class RichPromptSource : IRichPromptSource
             if (stored > 0)
             {
                 this.generation?.Invalidate(RichPromptRefreshReasons.SkillVetted);
+            }
+            else
+            {
+                Volatile.Write(ref this.emptyPassTicks, this.time.GetUtcNow().UtcTicks);
             }
 
             var total = needed.Count;
