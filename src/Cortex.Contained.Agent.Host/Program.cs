@@ -1484,6 +1484,10 @@ builder.Services.AddSingleton(sp => new WorkingMemoryTail(
     sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
     sp.GetRequiredService<ILogger<WorkingMemoryTail>>(),
     sp.GetRequiredService<IStorageState>()));
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection(
+    sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryIndexStore>(),
+    sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>>(),
+    sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<IWorkingMemoryStore>(),
     sp.GetRequiredService<IWorkingMemoryRuntime>(),
@@ -1541,7 +1545,8 @@ builder.Services.AddSingleton(sp =>
         evidenceCapture: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.Grounding.EvidenceCapture>(),
         subagentEvidence: sp.GetRequiredService<Cortex.Contained.Agent.Host.Events.SubagentEvidenceIndex>(),
         workingMemory: sp.GetRequiredService<IWorkingMemoryRuntime>(),
-        workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>()));
+        workingMemoryTail: sp.GetRequiredService<WorkingMemoryTail>(),
+        memoryIndex: sp.GetRequiredService<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>()));
 builder.Services.AddSingleton<IAgentRuntime>(sp => sp.GetRequiredService<AgentRuntime>());
 
 // Bootstrap context store removed — replaced by self-notes
