@@ -23,7 +23,7 @@ public sealed partial class MemoryIndexControlService : IMemoryIndexClearer
         this.storage = storage;
     }
 
-    /// <summary>The live index; empty (version 0) when nothing is built or it was cleared.</summary>
+    /// <summary>The live index; empty (version 0, no build time) when nothing is built, it was cleared or it is empty (no memories).</summary>
     public async Task<MemoryIndexViewDto> GetAsync(CancellationToken cancellationToken)
     {
         if (this.storage is { CanServeWithoutWaiting: false })
@@ -32,7 +32,7 @@ public sealed partial class MemoryIndexControlService : IMemoryIndexClearer
         }
 
         var latest = await this.store.GetLatestMemoryIndexAsync(cancellationToken).ConfigureAwait(false);
-        return latest is null || latest.IsMarker
+        return latest is null || latest.IsMarker || string.IsNullOrWhiteSpace(latest.Content)
             ? new MemoryIndexViewDto { Available = true }
             : new MemoryIndexViewDto
             {

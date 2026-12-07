@@ -1529,7 +1529,7 @@
                     </p>
                     <div class="alert alert-warning small py-1 px-2" x-show="memoryIndexError" x-text="memoryIndexError"></div>
                     <div class="text-secondary small mb-2" x-show="memoryIndex && !memoryIndex.available">Unavailable while storage is locked.</div>
-                    <div class="text-secondary small" x-show="memoryIndex && memoryIndex.available && !memoryIndex.content">Not built yet — the nightly job builds it.</div>
+                    <div class="text-secondary small" x-show="memoryIndex && memoryIndex.available && !memoryIndex.content">Not built yet — the nightly job builds it. (Nothing is shown while there are no memories.)</div>
                     <div class="small" style="white-space: pre-wrap;" x-show="memoryIndex && memoryIndex.content" x-text="memoryIndex ? memoryIndex.content : ''"></div>
                 </div>
             </div>

@@ -28,6 +28,7 @@ public sealed class MemoryIndexCardTests
         Assert.Contains("x-text=\"memoryIndex ? memoryIndex.content : ''\"", card, StringComparison.Ordinal);
         Assert.Contains("x-text=\"memoryIndexBuiltText()\"", card, StringComparison.Ordinal);
         Assert.Contains("Not built yet — the nightly job builds it.", card, StringComparison.Ordinal);
+        Assert.Contains("Nothing is shown while there are no memories.", card, StringComparison.Ordinal);
         Assert.DoesNotContain("x-html", card, StringComparison.Ordinal);
         Assert.DoesNotContain("x-for", card, StringComparison.Ordinal);
         Assert.DoesNotContain("@click", card, StringComparison.Ordinal);

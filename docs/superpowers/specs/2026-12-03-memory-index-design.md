@@ -128,7 +128,7 @@ the rest of the day.
 
 ### Owner view (read-only)
 
-- Hub method `GetMemoryIndex()` → `{ version, content, memoryCount, builtAt }` or empty.
+- Hub method `GetMemoryIndex()` → `{ version, content, memoryCount, builtAt }` or empty (also for an empty index of zero memories).
 - Bridge `GET /api/tenants/{tenantId}/memories/index` (authorized; 404 when the tenant is unavailable, 503 on hub
   failure).
 - Recall page: a "What Emma knows about" card showing the topic lines and "built *date*, from *N* memories", or "Not

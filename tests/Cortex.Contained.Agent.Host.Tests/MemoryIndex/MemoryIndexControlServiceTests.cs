@@ -34,6 +34,21 @@ public sealed class MemoryIndexControlServiceTests
     }
 
     [Fact]
+    public async Task Get_EmptyNightlyVersion_IsAnEmptyView_NotABuiltOne()
+    {
+        this.store.GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>())
+            .Returns(new MemoryIndexVersion(7, string.Empty, "fp", 0, Now, MemoryIndexSources.Nightly));
+
+        var view = await this.Service().GetAsync(CancellationToken.None);
+
+        Assert.True(view.Available);
+        Assert.Equal(0, view.Version);
+        Assert.Equal(string.Empty, view.Content);
+        Assert.Equal(0, view.MemoryCount);
+        Assert.Null(view.BuiltAt);
+    }
+
+    [Fact]
     public async Task Get_NothingStoredOrMarker_IsAnEmptyView()
     {
         MemoryIndexVersion?[] versions = [null, new MemoryIndexVersion(6, string.Empty, null, 0, Now, MemoryIndexSources.Cleared)];
