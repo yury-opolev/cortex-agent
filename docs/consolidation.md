@@ -78,7 +78,9 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    validates** and keeps the previous index on any failure: every line `- topic: keywords`, no real secret shape (the
    narrow `WorkingMemorySecretCheck`: provider key/token formats, secret-looking `password=…` assignments, credentialed
    URLs — so "password manager" or "token budget" are fine keywords), no digits (the prompt tells the model to drop
-   version numbers from product names), not empty while memories exist, not cut at the output-token limit, at most
+   version numbers from product names), topic names and keywords of at most five words with no sentence punctuation,
+   every keyword word present in a current title (`too_long`, `ungrounded`; topic names are exempt from grounding), not
+   empty while memories exist, not cut at the output-token limit, at most
    `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. A rejected answer
    gets **one retry** that names the broken rule (never the rejected text; `index_retried`, `index_retry_<rule>`); only
    when the retry fails too is the index rejected (`index_rejected`, `index_rejected_<rule>`) and the previous one kept. Versions live in the

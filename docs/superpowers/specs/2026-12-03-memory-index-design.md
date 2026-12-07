@@ -175,6 +175,12 @@ cleared).
   `history_purge` / `memory_delete`, only when at least one memory was really deleted) by a history purge with dependent
   memory deletion and by the Recall quarantine bulk delete; the builder prompt also says every keyword must come from a
   current title and to drop keywords no title supports.
+- **Grounded, short keywords (D22).** Code enforces "topics and short keywords only": a topic name or keyword has at most
+  five words, a keyword has no sentence punctuation (`.`/`!`/`?` at its end or followed by a space; `Node.js` is fine),
+  and every keyword word must appear in a current non-quarantined title (simple plurals matched both ways; topic names
+  are exempt from grounding). Violations are rejections (`too_long`, `ungrounded`), never truncation, and feed the one
+  retry. This also stops keywords of deleted memories surviving a rebuild that reuses the previous index, and keeps
+  injected sentences in titles from being copied as instructions.
 - **Single deletes and title edits (D23).** Every single memory deletion and every (effective) title edit also clears the
   index (reasons `memory_delete` / `memory_edit`), through a decorator on `IMemoryService` registered in `Program.cs`, so
   the hub, the agent's own `memory_delete` / `memory_update` tools, consolidation and compaction are all covered. The

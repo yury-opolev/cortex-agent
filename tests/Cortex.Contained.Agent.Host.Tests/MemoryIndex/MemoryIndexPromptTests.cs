@@ -68,6 +68,8 @@ public sealed class MemoryIndexPromptTests
     [InlineData(MemoryIndexRules.LineShape)]
     [InlineData(MemoryIndexRules.Digits)]
     [InlineData(MemoryIndexRules.Secret)]
+    [InlineData(MemoryIndexRules.TooLong)]
+    [InlineData(MemoryIndexRules.Ungrounded)]
     public void BuildRetryPrompt_NamesEveryRule(string rule)
     {
         Assert.Contains($"rule \"{rule}\"", MemoryIndexPrompt.BuildRetryPrompt("user", rule), StringComparison.Ordinal);
@@ -84,6 +86,7 @@ public sealed class MemoryIndexPromptTests
     {
         Assert.Contains("every keyword must come from a current title", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
         Assert.Contains("drop keywords no title supports", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
+        Assert.Contains("at most five words", MemoryIndexPrompt.SystemPrompt, StringComparison.Ordinal);
     }
 
     [Fact]

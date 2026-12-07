@@ -95,7 +95,7 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
             return StepResult.Done(counts.Snapshot());
         }
 
-        var validation = this.Validate(result, titles.Count);
+        var validation = this.Validate(result, titles);
         var rejectedChars = result.Content!.Length;
         if (!validation.IsValid)
         {
@@ -120,7 +120,7 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
             }
             else
             {
-                validation = this.Validate(retry, titles.Count);
+                validation = this.Validate(retry, titles);
                 rejectedChars = retry.Content!.Length;
             }
         }
@@ -141,8 +141,8 @@ public sealed partial class MemoryIndexStep : IConsolidationStep
     private Task<ConsolidationLlmResult> AskAsync(string userPrompt, StepContext context, CancellationToken cancellationToken) =>
         this.llm.CompleteAsync(this.Name, MemoryIndexPrompt.SystemPrompt, userPrompt, context, MemoryIndexPrompt.MaxOutputTokens, cancellationToken);
 
-    private MemoryIndexValidation Validate(ConsolidationLlmResult answer, int memoryCount) =>
-        MemoryIndexValidator.Validate(answer.Content!, memoryCount, this.options().MemoryIndexRunawayChars, answer.FinishReason);
+    private MemoryIndexValidation Validate(ConsolidationLlmResult answer, IReadOnlyList<MemoryIndexTitle> titles) =>
+        MemoryIndexValidator.Validate(answer.Content!, titles, this.options().MemoryIndexRunawayChars, answer.FinishReason);
 
     private async Task WriteAsync(MemoryIndexVersion version, int expected, StepCounts counts, CancellationToken cancellationToken)
     {

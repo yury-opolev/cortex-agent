@@ -230,6 +230,23 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
+    public async Task KeywordFromADeletedTitle_IsRetried_NamingTheUngroundedRule()
+    {
+        var answers = new Queue<string>(["- Health: gym programme, swimming lessons", GymIndex]);
+        this.model = _ => answers.Dequeue();
+
+        var result = await this.RunAsync();
+
+        Assert.Equal(2, this.llm.Requests.Count);
+        Assert.Equal(
+            MemoryIndexPrompt.BuildRetryPrompt(this.llm.Requests[0].Messages[1].Content!, MemoryIndexRules.Ungrounded),
+            this.llm.Requests[1].Messages[1].Content);
+        Assert.DoesNotContain("swimming", this.llm.Requests[1].Messages[1].Content!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(GymIndex, (await this.LatestAsync())!.Content);
+        Assert.Equal(1, result.Counts["index_retry_" + MemoryIndexRules.Ungrounded]);
+    }
+
+    [Fact]
     public async Task RejectedTwice_KeepsThePreviousIndex_AndCountsTheFinalRule()
     {
         await this.RunAsync();
@@ -352,7 +369,7 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
     public async Task LogsAndEvents_CarryNoTitleOrIndexText()
     {
         var logger = new CapturingLogger<MemoryIndexStep>();
-        this.source.Titles.Add(new MemoryIndexTitle("m3", "Zqtitle holiday plan"));
+        this.source.Titles.Add(new MemoryIndexTitle("m3", "Zqkeyword holiday plan"));
         this.model = _ => "- Zqtopic: zqkeyword";
         await this.RunAsync(logger);
         this.source.Titles.Add(new MemoryIndexTitle("m4", "Zqother"));

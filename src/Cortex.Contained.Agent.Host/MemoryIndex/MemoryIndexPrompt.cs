@@ -23,6 +23,7 @@ public static class MemoryIndexPrompt
         - Keep the previous index's topics, names and order wherever they still fit; add a topic only when new notes need
           one; drop topics no note belongs to any more.
         - Keywords: every keyword must come from a current title; drop keywords no title supports.
+        - Each topic name and each keyword is at most five words, with no sentence punctuation (no periods, "!" or "?").
         - Topics and short keywords only: no sentences, no numbers, no dates, no values, no secrets. Name security topics
           generically ("accounts", "devices"); never write passwords, keys or tokens.
         - No digits anywhere: drop version numbers from product names (PS5 → PlayStation, Windows 11 → Windows).
@@ -84,6 +85,8 @@ public static class MemoryIndexPrompt
         MemoryIndexRules.LineShape => "every line must be exactly `- topic: keyword, keyword, …` (a colon after the topic) with no other text.",
         MemoryIndexRules.Digits => "it contained a digit. Write no digits at all: drop version numbers from product names (PS5 → PlayStation, Windows 11 → Windows).",
         MemoryIndexRules.Secret => "it contained a secret-shaped token or credential. Use generic topic words only.",
+        MemoryIndexRules.TooLong => "a topic name or keyword was longer than five words or looked like a sentence. Use short labels only, no sentences.",
+        MemoryIndexRules.Ungrounded => "a keyword used a word that no current title contains. Every keyword must come from the words of a current title; drop the others.",
         _ => "it broke a format rule. Follow the output format exactly.",
     };
 }

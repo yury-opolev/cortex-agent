@@ -22,6 +22,12 @@ public static class MemoryIndexRules
 
     /// <summary>A line holds a real secret shape (<see cref="WorkingMemorySecretCheck"/>: key/token formats, secret-looking assignments, credentialed URLs).</summary>
     public const string Secret = "secret";
+
+    /// <summary>A topic name or keyword is longer than five words, or a keyword looks like a sentence (sentence punctuation).</summary>
+    public const string TooLong = "too_long";
+
+    /// <summary>A keyword uses a word that no current (non-quarantined) title contains.</summary>
+    public const string Ungrounded = "ungrounded";
 }
 
 /// <summary>The result of <see cref="MemoryIndexValidator.Validate"/>.</summary>
@@ -35,16 +41,26 @@ public sealed record MemoryIndexValidation(string? Rule, string Content)
 
 /// <summary>
 /// Code validation of the model's index (spec "Validate"). Normalisation only trims whitespace, drops blank lines and one
-/// wrapping code fence; nothing is ever truncated — an output over the runaway guard is rejected instead.
+/// wrapping code fence; nothing is ever truncated — an output over the runaway guard is rejected instead. The index is
+/// model-written text derived from owner data and shown to the agent on every turn, so besides the format it must stay a
+/// compact topic map: topic names and keywords are short (at most five words, no sentence punctuation) and every
+/// keyword word comes from a current title (so it can neither smuggle in text nor outlive the memory it came from).
 /// </summary>
 public static class MemoryIndexValidator
 {
     private const string Fence = "```";
 
-    /// <summary>Validates <paramref name="output"/>; rules in order: runaway, truncated, empty, line_shape, secret, digits.</summary>
-    public static MemoryIndexValidation Validate(string output, int memoryCount, int runawayChars, string? finishReason)
+    /// <summary>Most words in one topic name or one keyword.</summary>
+    public const int MaxWords = 5;
+
+    /// <summary>
+    /// Validates <paramref name="output"/> against the current <paramref name="titles"/>; rules in order: runaway, truncated,
+    /// empty, line_shape, secret, digits, too_long, ungrounded.
+    /// </summary>
+    public static MemoryIndexValidation Validate(string output, IReadOnlyList<MemoryIndexTitle> titles, int runawayChars, string? finishReason)
     {
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(titles);
         if (output.Length > runawayChars)
         {
             return Rejected(MemoryIndexRules.Runaway);
@@ -59,7 +75,7 @@ public static class MemoryIndexValidator
         var content = Normalize(output);
         if (content.Length == 0)
         {
-            return memoryCount > 0 ? Rejected(MemoryIndexRules.Empty) : new MemoryIndexValidation(null, string.Empty);
+            return titles.Count > 0 ? Rejected(MemoryIndexRules.Empty) : new MemoryIndexValidation(null, string.Empty);
         }
 
         var lines = content.Split('\n');
@@ -75,7 +91,21 @@ public static class MemoryIndexValidator
             return Rejected(MemoryIndexRules.Secret);
         }
 
-        return content.Any(char.IsDigit) ? Rejected(MemoryIndexRules.Digits) : new MemoryIndexValidation(null, content);
+        if (content.Any(char.IsDigit))
+        {
+            return Rejected(MemoryIndexRules.Digits);
+        }
+
+        var parsed = lines.Select(ParseLine).ToList();
+        if (parsed.Any(l => WordCount(l.Topic) > MaxWords || l.Keywords.Any(IsTooLong)))
+        {
+            return Rejected(MemoryIndexRules.TooLong);
+        }
+
+        var known = TitleForms(titles);
+        return parsed.Any(l => l.Keywords.Any(k => !IsGrounded(k, known)))
+            ? Rejected(MemoryIndexRules.Ungrounded)
+            : new MemoryIndexValidation(null, content);
     }
 
     /// <summary>LF line ends, every line trimmed, blank lines dropped, one wrapping <c>```</c> fence removed.</summary>
@@ -104,4 +134,78 @@ public static class MemoryIndexValidator
     }
 
     private static MemoryIndexValidation Rejected(string rule) => new(rule, string.Empty);
+
+    // A validated topic line: the topic name and its comma-separated keywords (blank ones dropped).
+    private static (string Topic, List<string> Keywords) ParseLine(string line)
+    {
+        var colon = line.IndexOf(':', 2);
+        var keywords = line[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        return (line[2..colon].Trim(), keywords);
+    }
+
+    private static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
+    // More than five words, or sentence punctuation: a trailing . ! ? or one followed by a space ("Node.js" is fine).
+    private static bool IsTooLong(string keyword) =>
+        WordCount(keyword) > MaxWords
+        || keyword.EndsWith('.') || keyword.EndsWith('!') || keyword.EndsWith('?')
+        || keyword.Contains(". ", StringComparison.Ordinal) || keyword.Contains("! ", StringComparison.Ordinal) || keyword.Contains("? ", StringComparison.Ordinal);
+
+    private static bool IsGrounded(string keyword, HashSet<string> titleForms) =>
+        Words(keyword).All(word => Forms(word).Any(titleForms.Contains));
+
+    private static HashSet<string> TitleForms(IReadOnlyList<MemoryIndexTitle> titles)
+    {
+        var forms = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var title in titles)
+        {
+            foreach (var word in Words(title.Title))
+            {
+                forms.UnionWith(Forms(word));
+            }
+        }
+
+        return forms;
+    }
+
+    // Lower-cased letter/digit runs: "Node.js" → node, js; "cortex-agent" → cortex, agent.
+    private static IEnumerable<string> Words(string text)
+    {
+        var start = -1;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsLetterOrDigit(text[i]))
+            {
+                if (start < 0)
+                {
+                    start = i;
+                }
+            }
+            else if (start >= 0)
+            {
+                yield return text[start..i].ToLowerInvariant();
+                start = -1;
+            }
+        }
+
+        if (start >= 0)
+        {
+            yield return text[start..].ToLowerInvariant();
+        }
+    }
+
+    // A word and its simple singular forms (trailing "s" / "es"), so "habits" matches "habit" in either direction.
+    private static IEnumerable<string> Forms(string word)
+    {
+        yield return word;
+        if (word.Length >= 3 && word.EndsWith('s'))
+        {
+            yield return word[..^1];
+        }
+
+        if (word.Length >= 4 && word.EndsWith("es", StringComparison.Ordinal))
+        {
+            yield return word[..^2];
+        }
+    }
 }
