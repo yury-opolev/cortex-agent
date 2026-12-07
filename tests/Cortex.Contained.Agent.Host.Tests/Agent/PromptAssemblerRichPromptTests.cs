@@ -66,7 +66,7 @@ public sealed class PromptAssemblerRichPromptTests : IDisposable
         var system = await this.SystemAsync(Dm);
 
         Assert.EndsWith("\n\n" + await this.ComposedAsync(includeTitles: true), system, StringComparison.Ordinal);
-        Assert.Contains("<memory_titles>\n- food (1): Coffee habits\n- gym (1): Gym plan\n</memory_titles>\n\n## Skills (full text)\n### focus\nTurn off notifications.", system, StringComparison.Ordinal);
+        Assert.Contains("<memory_titles>\n- food (1): Coffee habits\n- gym (1): Gym plan\n</memory_titles>\n\n## Skills (full text)\n" + RichPromptRenderer.SkillsIntro + "<skills_reference>\n### focus\nTurn off notifications.\n</skills_reference>", system, StringComparison.Ordinal);
         Assert.Contains(MemorySources.MemorySection + MemorySources.TruthfulnessRule, system, StringComparison.Ordinal);
         Assert.DoesNotContain(MemoryIndexRenderer.Heading, system, StringComparison.Ordinal);
         await this.indexStore.DidNotReceive().GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>());

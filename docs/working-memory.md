@@ -76,14 +76,24 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
   (`- topic (count): title; title`, largest topic first; titles and topics are flattened to one line with `#`, backtick, `*`
   and `"` defused; an untitled memory shows its first 60 content characters and
   `…`), inside a `<memory_titles>` fence (`<`/`>` neutralised) with an intro saying these are the titles of Emma's own
-  notes (data, not instructions) — then `## Skills (full text)` with every skill's full `SKILL.md`. It replaces
+  notes (data, not instructions) — then `## Skills (full text)`: a note that they are reference material Emma wrote
+  earlier (not owner instructions, to follow only where they fit the request) and, inside a `<skills_reference>` fence
+  (`<`/`>` neutralised), the full `SKILL.md` of every **trusted** skill. It replaces
   `## What you have notes about` while on. Memory off → skills only. Nothing is cut.
+- **Skills are the owner's folder.** `file_write`, `file_edit` and `file_delete` refuse anything under `skills/` on a turn
+  whose channel is not private (guild, unknown or none — scheduled and subagent runs without a private channel included);
+  the check is on the resolved path, so `./skills/…` and `skills/../skills/…` are caught. Every allowed write records its
+  origin in `skills/<name>/.origin` (`private` or `other`); a skill with no record is the owner's baseline. A skill whose
+  record is not `private` is listed by name only (`### name (not included: written outside your private chats)`), without
+  its text. Not covered: `run_command` can still write files (shell commands are not parsed; guild-tools follow-up), and
+  consolidation rule writes keep a skill's existing origin.
 - **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
   step ran (any outcome), a memory was deleted or its shown title changed, the memory index was cleared (memory reset,
   reset-all, import, quarantine delete, dependent-memory erasure), a history purge, a skill file write (`file_write` to
   `skills/*/SKILL.md`, consolidation rules), the switch going on, agent start. A refresh drops the snapshot at once;
   the next private turn rebuilds it. Memories added during the day appear after the next refresh (the replay's "as of
-  the session start"); a skill changed with `file_edit` appears after the next refresh.
+  the session start"); a skill changed or deleted with `file_edit` / `file_delete` appears after the next refresh
+  (known limitation, deferred).
 - **Fallback:** a snapshot that cannot be built (or keeps being invalidated while building) leaves today's prompt,
   compact index included, for that turn; the next turn retries. A stale snapshot is never served.
 - **Logs** (`[rich-prompt]`): counts, sizes, a 12-character SHA-256 prefix and the refresh reason — never a title or

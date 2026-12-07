@@ -94,7 +94,9 @@ public sealed class RichPromptSourceTests : IDisposable
         var unfenced = live
             .Replace(RichPromptRenderer.Intro(new DateOnly(2026, 11, 30)), ReplayIntro, StringComparison.Ordinal)
             .Replace(RichPromptRenderer.FenceOpen, string.Empty, StringComparison.Ordinal)
-            .Replace(RichPromptRenderer.FenceClose, string.Empty, StringComparison.Ordinal);
+            .Replace(RichPromptRenderer.FenceClose, string.Empty, StringComparison.Ordinal)
+            .Replace(RichPromptRenderer.SkillsIntro + RichPromptRenderer.SkillsFenceOpen, string.Empty, StringComparison.Ordinal)
+            .Replace(RichPromptRenderer.SkillsFenceClose, string.Empty, StringComparison.Ordinal);
         Assert.Equal(replay, unfenced);
     }
 }

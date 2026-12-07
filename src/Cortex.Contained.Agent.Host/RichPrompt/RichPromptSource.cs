@@ -68,6 +68,9 @@ public sealed class RichPromptSource : IRichPromptSource
         return memories;
     }
 
-    /// <inheritdoc />
-    public IReadOnlyList<RichPromptSkill> ListSkills() => RichPromptText.ReadSkills(this.skills);
+    /// <summary>Every skill by folder: the full text of those last written in a private chat (or baseline), only the name of the rest; by name.</summary>
+    public IReadOnlyList<RichPromptSkill> ListSkills() =>
+        this.skills is null
+            ? []
+            : [.. this.skills.ReadSkillDocuments().Select(d => new RichPromptSkill(d.Name, d.Trusted ? d.Content : string.Empty, d.Trusted))];
 }

@@ -575,11 +575,14 @@ var skillRegistry = new Cortex.Contained.Agent.Host.Agent.SkillRegistry(Path.Com
 builder.Services.AddSingleton(skillRegistry);
 
 // --- Agent Tools ---
+builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.Tools.SkillWriteGuard(
+    Path.Combine(sandboxRoot, "skills"),
+    channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId)));
 builder.Services.AddSingleton<IAgentTool>(new FileReadTool(sandboxRoot));
-builder.Services.AddSingleton<IAgentTool>(new FileWriteTool(sandboxRoot, skillRegistry));
-builder.Services.AddSingleton<IAgentTool>(new FileEditTool(sandboxRoot));
+builder.Services.AddSingleton<IAgentTool>(sp => new FileWriteTool(sandboxRoot, skillRegistry, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
+builder.Services.AddSingleton<IAgentTool>(sp => new FileEditTool(sandboxRoot, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
 builder.Services.AddSingleton<IAgentTool>(new FileListTool(sandboxRoot));
-builder.Services.AddSingleton<IAgentTool>(new FileDeleteTool(sandboxRoot));
+builder.Services.AddSingleton<IAgentTool>(sp => new FileDeleteTool(sandboxRoot, sp.GetRequiredService<Cortex.Contained.Agent.Host.Tools.SkillWriteGuard>()));
 builder.Services.AddSingleton<IAgentTool>(new FileFindTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new RunCommandTool(sandboxRoot));
 builder.Services.AddSingleton<IAgentTool>(new GrepTool(sandboxRoot));
