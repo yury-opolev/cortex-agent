@@ -7,11 +7,15 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>A hybrid configuration must be scored as hybrid: a degraded search fails the run instead of being counted as keyword-only.</summary>
-public sealed class HistoryEvalCorpusTests : IAsyncDisposable
+public sealed class HistoryEvalCorpusTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
     private readonly string root = Path.Combine(Path.GetTempPath(), $"history-eval-corpus-{Guid.NewGuid():N}");
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -3,7 +3,7 @@ using Cortex.Contained.Agent.Host.History;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary><c>/health → history.dense</c> reports the dense state and the embedding lag.</summary>
-public sealed class HistoryDenseHealthTests : IAsyncDisposable
+public sealed class HistoryDenseHealthTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly FakeHistoryEmbedder embedder = new();
     private readonly HistoryHarness h;
@@ -14,6 +14,10 @@ public sealed class HistoryDenseHealthTests : IAsyncDisposable
         options.Dense.Enabled = true;
         this.h = new HistoryHarness(options, this.embedder);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

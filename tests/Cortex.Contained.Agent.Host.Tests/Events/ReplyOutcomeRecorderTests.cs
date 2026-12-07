@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
-public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable
+public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] AllowedKeys = ["delivery", "into", "outboxId", "outcome", "rounds"];
 
@@ -19,6 +19,10 @@ public sealed class ReplyOutcomeRecorderTests : IAsyncDisposable
         this.store = new MessageStore(Path.Combine(this.dir, "messages.db"), NullLogger<MessageStore>.Instance);
         this.recorder = new ReplyOutcomeRecorder(this.store, TimeProvider.System, NullLogger<ReplyOutcomeRecorder>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

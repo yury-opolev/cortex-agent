@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Reranking;
 
 /// <summary><c>history-eval rerank-curve</c> and <c>gate-r</c> on a synthetic corpus with fake embedder and reranker.</summary>
-public sealed class HistoryRerankEvalTests : IAsyncDisposable
+public sealed class HistoryRerankEvalTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -22,6 +22,10 @@ public sealed class HistoryRerankEvalTests : IAsyncDisposable
         this.workspace = Path.Combine(this.root, "eval");
         this.source = Path.Combine(this.root, "messages.db");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

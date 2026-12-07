@@ -3,7 +3,7 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
-public sealed class HistoryRecallServiceTests : IAsyncDisposable
+public sealed class HistoryRecallServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
     private readonly HistoryRecallService recall;
@@ -12,6 +12,10 @@ public sealed class HistoryRecallServiceTests : IAsyncDisposable
     {
         this.recall = new HistoryRecallService(this.h.Store, this.h.Projector, this.h.Gate, this.h.Status, this.h.Monitor);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

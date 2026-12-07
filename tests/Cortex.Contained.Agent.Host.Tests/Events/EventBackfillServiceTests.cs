@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>The explicit event backfill (D2): idempotent, never resurrects purged rows.</summary>
-public sealed class EventBackfillServiceTests : IAsyncDisposable
+public sealed class EventBackfillServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
     private readonly EventBackfillService backfill;
@@ -16,6 +16,10 @@ public sealed class EventBackfillServiceTests : IAsyncDisposable
     {
         this.backfill = new EventBackfillService(this.h.Store, this.h.Gate, TimeProvider.System, NullLogger<EventBackfillService>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

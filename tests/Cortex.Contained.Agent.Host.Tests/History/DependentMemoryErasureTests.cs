@@ -7,7 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>The owner's per-purge choice to erase dependent memories instead of quarantining them.</summary>
-public sealed class DependentMemoryErasureTests : IAsyncDisposable
+public sealed class DependentMemoryErasureTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = HistoryHarness.T0;
 
@@ -33,6 +33,10 @@ public sealed class DependentMemoryErasureTests : IAsyncDisposable
             [new MessagesWalErasureStep(this.h.Store), new DependentMemoryErasureStep(this.quarantine, this.memories, this.index)],
             this.h.Monitor, clock, NullLogger<HistoryPurgeService>.Instance, this.quarantine);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

@@ -9,7 +9,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Index generations are encrypted too; plaintext generations are erased and rebuilt (D4).</summary>
 [Trait("Category", "Integrity")]
-public sealed class HistoryIndexEncryptionTests : IAsyncDisposable
+public sealed class HistoryIndexEncryptionTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 21, 8, 0, 0, TimeSpan.Zero);
 
@@ -27,6 +27,10 @@ public sealed class HistoryIndexEncryptionTests : IAsyncDisposable
             NullLogger<MessageStore>.Instance,
             new MessageStoreEncryption(this.ring, TimeSpan.FromSeconds(5)));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

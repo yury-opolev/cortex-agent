@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>The delivery report is rendered from the events of the send and its run.</summary>
-public sealed class DeliveryReportBuilderTests : IAsyncDisposable
+public sealed class DeliveryReportBuilderTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"delivery-report-{Guid.NewGuid():N}");
     private readonly MessageStore store;
@@ -22,6 +22,10 @@ public sealed class DeliveryReportBuilderTests : IAsyncDisposable
         this.recorder = new DeliveryRecorder(this.store, TimeProvider.System, NullLogger<DeliveryRecorder>.Instance);
         this.builder = new DeliveryReportBuilder(this.store, NullLogger<DeliveryReportBuilder>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

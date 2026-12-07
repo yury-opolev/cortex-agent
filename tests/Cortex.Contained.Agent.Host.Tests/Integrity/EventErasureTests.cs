@@ -15,7 +15,7 @@ namespace Cortex.Contained.Agent.Host.Tests.Integrity;
 /// <summary>Byte-level erasure including the event log and the spill files its tool results reference.</summary>
 [Trait("Category", "Integrity")]
 [Collection("ToolOutputTruncator")]
-public sealed class EventErasureTests : IAsyncDisposable
+public sealed class EventErasureTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
     private readonly string toolOutput;
@@ -38,6 +38,10 @@ public sealed class EventErasureTests : IAsyncDisposable
             TimeProvider.System,
             NullLogger<HistoryPurgeService>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

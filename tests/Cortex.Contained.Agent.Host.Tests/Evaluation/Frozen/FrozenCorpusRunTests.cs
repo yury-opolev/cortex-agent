@@ -11,10 +11,14 @@ using Microsoft.Data.Sqlite;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Frozen;
 
 /// <summary>history-eval and memory-eval on a frozen sanitised copy (<c>--corpus frozen:vN</c>).</summary>
-public sealed class FrozenCorpusRunTests : IAsyncDisposable
+public sealed class FrozenCorpusRunTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), $"frozen-run-{Guid.NewGuid():N}");
     private readonly EvalProtection protection = EvalProtection.Encrypted(EvalTestKeys.Ring());
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

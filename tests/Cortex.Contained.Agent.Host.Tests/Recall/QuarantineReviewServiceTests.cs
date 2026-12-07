@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Recall;
 
 /// <summary>Quarantine review: list with purge source, bulk keep, bulk delete through one batched delete.</summary>
-public sealed class QuarantineReviewServiceTests : IAsyncDisposable
+public sealed class QuarantineReviewServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -34,6 +34,10 @@ public sealed class QuarantineReviewServiceTests : IAsyncDisposable
             .Returns(call => call.Arg<IReadOnlyCollection<string>>().Count);
         this.review = new QuarantineReviewService(new MemoryQuarantine(this.store, this.times, TimeProvider.System), this.memories, this.index);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

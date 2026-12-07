@@ -7,7 +7,7 @@ namespace Cortex.Contained.Agent.Host.Tests;
 /// <summary>
 /// Tests for <see cref="MessageStore"/> bulk operations (GetAllMessagesAsync, BulkInsertAsync).
 /// </summary>
-public class MessageStoreBulkTests : IAsyncDisposable
+public class MessageStoreBulkTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _tempDir;
     private readonly MessageStore _store;
@@ -20,6 +20,10 @@ public class MessageStoreBulkTests : IAsyncDisposable
             Path.Combine(_tempDir, "messages.db"),
             NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

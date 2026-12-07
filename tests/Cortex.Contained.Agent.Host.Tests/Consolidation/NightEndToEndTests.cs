@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
 /// <summary>A whole night on temp stores with a scripted LLM (spec §11 integration).</summary>
-public sealed partial class NightEndToEndTests : IAsyncDisposable
+public sealed partial class NightEndToEndTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string dir = Path.Combine(Path.GetTempPath(), $"night-{Guid.NewGuid():N}");
     private readonly TempMessageStore db = new();
@@ -20,6 +20,10 @@ public sealed partial class NightEndToEndTests : IAsyncDisposable
     private readonly List<string> deleted = [];
 
     public NightEndToEndTests() => this.files.Files[RuleTargets.SelfNotes] = LineOpApplierTests.Notes;
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

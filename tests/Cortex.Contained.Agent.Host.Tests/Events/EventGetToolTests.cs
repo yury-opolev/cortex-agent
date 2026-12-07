@@ -10,7 +10,7 @@ using Cortex.Contained.Contracts.Hub;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary><c>event_get</c>: locator-only evidence under the recall result contract.</summary>
-public sealed class EventGetToolTests : IAsyncDisposable
+public sealed class EventGetToolTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string Boundary = "HBtest0001";
 
@@ -27,6 +27,10 @@ public sealed class EventGetToolTests : IAsyncDisposable
             this.h.Monitor,
             () => Boundary);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

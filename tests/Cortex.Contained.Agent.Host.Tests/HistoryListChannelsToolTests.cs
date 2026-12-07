@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests;
 
-public class HistoryListChannelsToolTests : IAsyncDisposable
+public class HistoryListChannelsToolTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly ToolExecutionContext _context = new()
     {
@@ -26,6 +26,10 @@ public class HistoryListChannelsToolTests : IAsyncDisposable
             Path.Combine(_tempDir, "messages.db"),
             NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

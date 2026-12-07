@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Labelling;
 
 /// <summary><c>history-eval label</c> end to end on a synthetic store: fake LLM, fake embedder, encrypted workspace.</summary>
-public sealed class LabelCliTests : IAsyncDisposable
+public sealed class LabelCliTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 2, 1, 9, 0, 0, TimeSpan.Zero);
 
@@ -23,6 +23,10 @@ public sealed class LabelCliTests : IAsyncDisposable
     private readonly EvalProtection protection;
 
     public LabelCliTests() => this.protection = EvalProtection.Encrypted(this.keys);
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

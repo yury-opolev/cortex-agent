@@ -5,9 +5,13 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class DeferredCategoryTests : IAsyncDisposable
+public sealed class DeferredCategoryTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

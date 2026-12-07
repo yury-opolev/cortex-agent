@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Storage;
 
-public sealed class MessageStoreOutboxTests : IAsyncDisposable
+public sealed class MessageStoreOutboxTests : IAsyncDisposable, IAsyncLifetime
 {
     internal static readonly DateTimeOffset T0 = new(2026, 11, 29, 9, 0, 0, TimeSpan.Zero);
 
@@ -18,6 +18,10 @@ public sealed class MessageStoreOutboxTests : IAsyncDisposable
     {
         this.store = new MessageStore(Path.Combine(this.dir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

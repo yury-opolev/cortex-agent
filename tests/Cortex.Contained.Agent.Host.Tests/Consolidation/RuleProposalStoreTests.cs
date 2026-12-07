@@ -4,9 +4,13 @@ using Cortex.Contained.Agent.Host.History;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
-public sealed class RuleProposalStoreTests : IAsyncDisposable
+public sealed class RuleProposalStoreTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly TempMessageStore db = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.db.DisposeAsync();
 

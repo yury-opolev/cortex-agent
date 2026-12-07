@@ -6,12 +6,16 @@ using Microsoft.Data.Sqlite;
 namespace Cortex.Contained.Agent.Host.Tests.Evaluation.Frozen;
 
 /// <summary>Export from an encrypted install, import elsewhere (here: a plaintext install), hashes verified.</summary>
-public sealed class FrozenCorpusPackageTests : IAsyncDisposable
+public sealed class FrozenCorpusPackageTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string Passphrase = "correct horse battery staple";
 
     private readonly string root = Path.Combine(Path.GetTempPath(), $"package-{Guid.NewGuid():N}");
     private readonly EvalProtection protection = EvalProtection.Encrypted(EvalTestKeys.Ring());
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

@@ -6,7 +6,7 @@ using Cortex.Contained.Agent.Host.Tools.BuiltIn;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary><c>history_search</c> mode parameter and hybrid rendering.</summary>
-public sealed class HistorySearchToolHybridTests : IAsyncDisposable
+public sealed class HistorySearchToolHybridTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly ToolExecutionContext Context = new() { ConversationId = "conv", ChannelId = "ch" };
 
@@ -23,6 +23,10 @@ public sealed class HistorySearchToolHybridTests : IAsyncDisposable
         var toolsSwitch = new HistoryToolsSwitch(this.h.Monitor);
         this.tool = new HistorySearchTool(recall, toolsSwitch, this.h.Monitor, () => "HBfixedboundary0002");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

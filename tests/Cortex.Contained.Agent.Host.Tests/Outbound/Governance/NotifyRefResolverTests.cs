@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class NotifyRefResolverTests : IAsyncDisposable
+public sealed class NotifyRefResolverTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
     private readonly NotifyRefResolver resolver;
@@ -16,6 +16,10 @@ public sealed class NotifyRefResolverTests : IAsyncDisposable
     {
         this.resolver = new NotifyRefResolver(this.h.Store, this.h.Store, this.h.Store);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

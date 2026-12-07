@@ -9,7 +9,7 @@ using static Cortex.Contained.Agent.Host.Tests.WorkingMemory.WorkingMemoryTestKi
 
 namespace Cortex.Contained.Agent.Host.Tests.Storage;
 
-public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
+public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] Private = ["webchat-default", "discord-dm", "discord-voice", "voice-default"];
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"wm-{Guid.NewGuid():N}");
@@ -19,6 +19,10 @@ public sealed class MessageStoreWorkingMemoryTests : IAsyncDisposable
     {
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
-public sealed class RuleCurateStepTests : IAsyncDisposable
+public sealed class RuleCurateStepTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string AddTip = """{"rationale":"Owner corrected 12-hour times twice.","ops":[{"op":"add","afterHeading":"Tips","text":"- Prefer 24-hour times"}]}""";
     private readonly TempMessageStore db = new();
@@ -27,6 +27,10 @@ public sealed class RuleCurateStepTests : IAsyncDisposable
         this.llm.Answer((system, _) => system.StartsWith(ReviewPrompts.CuratorMarker, StringComparison.Ordinal) ? this.curatorAnswer : null);
         this.log.AppendAsync(Arg.Do<EventDraft>(this.drafts.Add), Arg.Any<CancellationToken>()).Returns("ev_1");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.db.DisposeAsync();
 

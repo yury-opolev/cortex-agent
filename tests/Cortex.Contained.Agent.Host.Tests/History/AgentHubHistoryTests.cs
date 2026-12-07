@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>Every hub delete/import path runs through <see cref="HistoryPurgeService"/>.</summary>
-public sealed class AgentHubHistoryTests : IAsyncDisposable
+public sealed class AgentHubHistoryTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] ClearedPair = ["a", "b"];
     private static readonly string[] ReplacedPair = ["old-1", "old-2"];
@@ -36,6 +36,10 @@ public sealed class AgentHubHistoryTests : IAsyncDisposable
         context.ConnectionAborted.Returns(CancellationToken.None);
         this.hub.Context = context;
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

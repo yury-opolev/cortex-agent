@@ -629,7 +629,7 @@ public class AgentRuntimeToolCallStreamingTests : IAsyncLifetime
 /// persist the last text segment, so the UI history shows only "the last half"
 /// of what the user heard via TTS.
 /// </summary>
-public class AgentRuntimeHistoryPersistenceTests : IAsyncDisposable
+public class AgentRuntimeHistoryPersistenceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _tempDir;
     private readonly Cortex.Contained.Agent.Host.Storage.MessageStore _messageStore;
@@ -694,6 +694,10 @@ public class AgentRuntimeHistoryPersistenceTests : IAsyncDisposable
             imageAgingMonitor,
             messageStore: _messageStore);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {
@@ -1195,7 +1199,7 @@ public class AgentRuntimeParallelDispatchTests : IAsyncLifetime
 /// failure (LLM error, response-delivery failure, cancellation). Ordinary messages
 /// never touch the notification store.
 /// </summary>
-public sealed class AgentRuntimeSubagentCompletionTests : IAsyncDisposable
+public sealed class AgentRuntimeSubagentCompletionTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string _tempDir;
     private readonly SubagentSessionStore _subagentStore;
@@ -1269,6 +1273,10 @@ public sealed class AgentRuntimeSubagentCompletionTests : IAsyncDisposable
             imageAgingMonitor,
             subagentStore: _subagentStore);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

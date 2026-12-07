@@ -4,7 +4,7 @@ using Cortex.Contained.Contracts.Hub;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound;
 
-public sealed class OutboxReportTests : IAsyncDisposable
+public sealed class OutboxReportTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
 
@@ -12,6 +12,10 @@ public sealed class OutboxReportTests : IAsyncDisposable
     {
         this.h.Transport.SupportsDeliveryReports = true;
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

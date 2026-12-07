@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>A locked (key-less) encrypted store: health answers, background services wait, nothing halts.</summary>
-public sealed class StorageReadinessTests : IAsyncDisposable
+public sealed class StorageReadinessTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), $"storage-ready-{Guid.NewGuid():N}");
     private readonly IOptionsMonitor<HistoryOptions> monitor = Substitute.For<IOptionsMonitor<HistoryOptions>>();
@@ -27,6 +27,10 @@ public sealed class StorageReadinessTests : IAsyncDisposable
             NullLogger<MessageStore>.Instance,
             new MessageStoreEncryption(this.ring, TimeSpan.FromSeconds(30)));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

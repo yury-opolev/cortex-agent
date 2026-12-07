@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Agent;
 
-public sealed class TurnResponseDeliveryTests : IAsyncDisposable
+public sealed class TurnResponseDeliveryTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir;
     private readonly MessageStore store;
@@ -21,6 +21,10 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable
         Directory.CreateDirectory(this.tempDir);
         this.store = new MessageStore(Path.Combine(this.tempDir, "messages.db"), NullLogger<MessageStore>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

@@ -3,9 +3,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
-public sealed class HistoryHostedServicesTests : IAsyncDisposable
+public sealed class HistoryHostedServicesTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 

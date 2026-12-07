@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Outbound.Governance;
 
-public sealed class NotifyControlServiceTests : IAsyncDisposable
+public sealed class NotifyControlServiceTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly OutboxHarness h = new();
     private readonly string dir = Path.Combine(Path.GetTempPath(), "notify-control-" + Guid.NewGuid().ToString("N"));
@@ -30,6 +30,10 @@ public sealed class NotifyControlServiceTests : IAsyncDisposable
             this.h.Time,
             "Europe/Paris");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

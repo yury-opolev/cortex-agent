@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Agent.Host.Tests.Consolidation;
 
-public sealed class MemoryIndexStepTests : IAsyncDisposable
+public sealed class MemoryIndexStepTests : IAsyncDisposable, IAsyncLifetime
 {
     private const string GymIndex = "- Health: gym programme, rest timers";
     private readonly TempMessageStore temp = new();
@@ -25,6 +25,10 @@ public sealed class MemoryIndexStepTests : IAsyncDisposable
         this.source.Titles.AddRange([new MemoryIndexTitle("m1", "Gym programme"), new MemoryIndexTitle("m2", "Rest timers")]);
         this.llm.Answer((system, user) => system == MemoryIndexPrompt.SystemPrompt ? this.model(user) : null);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

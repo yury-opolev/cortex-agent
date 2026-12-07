@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cortex.Contained.Agent.Host.Tests.History;
 
 /// <summary>Smoke-evaluation harness (§14.2) on a synthetic corpus.</summary>
-public sealed class HistorySmokeCliTests : IAsyncDisposable
+public sealed class HistorySmokeCliTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 5, 4, 8, 0, 0, TimeSpan.Zero);
 
@@ -20,6 +20,10 @@ public sealed class HistorySmokeCliTests : IAsyncDisposable
         Directory.CreateDirectory(this.workspace.Directory);
         this.source = Path.Combine(this.root, "messages.db");
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync()
     {

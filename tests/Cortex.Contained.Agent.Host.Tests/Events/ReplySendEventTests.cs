@@ -8,7 +8,7 @@ using NSubstitute.ExceptionExtensions;
 namespace Cortex.Contained.Agent.Host.Tests.Events;
 
 /// <summary>Direct replies are sends too: attempted → acknowledged | unknown.</summary>
-public sealed class ReplySendEventTests : IAsyncDisposable
+public sealed class ReplySendEventTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"reply-sends-{Guid.NewGuid():N}");
     private readonly MessageStore store;
@@ -22,6 +22,10 @@ public sealed class ReplySendEventTests : IAsyncDisposable
             this.client, this.store, "reply-conv", "chan-1", "corr-1", useProactiveDelivery: false, NullLogger.Instance,
             new DeliveryRecorder(this.store, TimeProvider.System, NullLogger<DeliveryRecorder>.Instance));
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

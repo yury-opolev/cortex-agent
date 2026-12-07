@@ -6,9 +6,13 @@ namespace Cortex.Contained.Agent.Host.Tests.Integrity;
 
 /// <summary>Crash injection at every write stage of every mutation path leaves rows, journal and events consistent.</summary>
 [Trait("Category", "Integrity")]
-public sealed class CrashInjectionTests : IAsyncDisposable
+public sealed class CrashInjectionTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly HistoryHarness h = new();
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public ValueTask DisposeAsync() => this.h.DisposeAsync();
 
