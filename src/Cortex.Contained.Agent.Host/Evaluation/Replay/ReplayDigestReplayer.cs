@@ -16,14 +16,16 @@ internal sealed class ReplayDigestReplayer
     private readonly ReplayCostMeter meter;
     private readonly int contextWindow;
     private readonly int maxDigestChars;
+    private readonly ReplayTransientRetry retry;
 
-    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, ReplayCostMeter meter, int contextWindow, int maxDigestChars)
+    public ReplayDigestReplayer(DigestMerger merger, ReplayRunStore store, ReplayCostMeter meter, int contextWindow, int maxDigestChars, ReplayTransientRetry? retry = null)
     {
         this.merger = merger;
         this.store = store;
         this.meter = meter;
         this.contextWindow = contextWindow;
         this.maxDigestChars = maxDigestChars;
+        this.retry = retry ?? ReplayTransientRetry.None;
     }
 
     /// <summary>Merges made by this instance (not cached ones).</summary>
@@ -53,9 +55,26 @@ internal sealed class ReplayDigestReplayer
         }
 
         // DigestMerger swallows every provider exception (the budget stop included) into a failed result: check the
-        // budget before and after the call so a budget stop propagates instead of becoming a cached fallback digest.
-        this.meter.EnsureWithinBudget();
-        var merge = await this.merger.MergeAsync(previous, segment, conversationId, this.contextWindow, this.maxDigestChars, now, cancellationToken).ConfigureAwait(false);
+        // budget before and after each call so a budget stop propagates instead of becoming a cached fallback digest.
+        // A provider failure or timeout is transient: it is retried, and when every retry failed the run stops
+        // (resumable) — later digests would build on a fallback. An invalid answer is a property of the data and stays
+        // cached as a fallback.
+        var merge = await this.retry.RunAsync("digest merge", async ct =>
+        {
+            this.meter.EnsureWithinBudget();
+            var result = await this.merger.MergeAsync(previous, segment, conversationId, this.contextWindow, this.maxDigestChars, now, ct).ConfigureAwait(false);
+            if (!result.Success)
+            {
+                this.meter.EnsureWithinBudget();
+                if (!string.Equals(result.FailureReason, "invalid_output", StringComparison.Ordinal))
+                {
+                    throw new ReplayTransientFailureException("The digest merge failed (" + (result.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.");
+                }
+            }
+
+            return result;
+        }, cancellationToken).ConfigureAwait(false);
+
         ConversationDigest next;
         if (merge.Success)
         {
@@ -64,15 +83,6 @@ internal sealed class ReplayDigestReplayer
         }
         else
         {
-            this.meter.EnsureWithinBudget();
-
-            // A provider failure or timeout is transient: later digests would build on a fallback, so stop (resumable)
-            // and recompute on resume. An invalid answer is a property of the data and stays cached as a fallback.
-            if (!string.Equals(merge.FailureReason, "invalid_output", StringComparison.Ordinal))
-            {
-                throw new ReplayTransientFailureException("The digest merge failed (" + (merge.FailureReason ?? "unknown") + "): the run stopped; resume to retry it.");
-            }
-
             next = DigestCoverage.Extend(
                 previous,
                 segment,

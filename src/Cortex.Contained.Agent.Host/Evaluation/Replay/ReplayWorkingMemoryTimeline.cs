@@ -17,13 +17,15 @@ public sealed class ReplayWorkingMemoryTimeline
     private readonly IReplayWorkingMemory memory;
     private readonly ReplayRunStore store;
     private readonly TimeSpan lag;
+    private readonly ReplayTransientRetry retry;
     private readonly Dictionary<string, Cursor> cursors = new(StringComparer.Ordinal);
 
-    public ReplayWorkingMemoryTimeline(IReplayWorkingMemory memory, ReplayRunStore store, TimeSpan lag)
+    internal ReplayWorkingMemoryTimeline(IReplayWorkingMemory memory, ReplayRunStore store, TimeSpan lag, ReplayTransientRetry? retry = null)
     {
         this.memory = memory;
         this.store = store;
         this.lag = lag;
+        this.retry = retry ?? ReplayTransientRetry.None;
     }
 
     /// <summary>Updates made by this instance (not cached ones).</summary>
@@ -48,13 +50,16 @@ public sealed class ReplayWorkingMemoryTimeline
             var next = this.store.Read<ReplayWorkingMemoryState>(ReplayKinds.WorkingMemory, cacheKey);
             if (next is null)
             {
-                next = await this.memory.ApplyAsync(cursor.State, input, batch.FinishedAt, profile, cancellationToken).ConfigureAwait(false);
-
-                // A provider failure or timeout is not a result: stop, resumable, so Resume retries this update. Nothing is cached.
-                if (next.LastFailure is "llm_error" or "timeout")
+                // A provider failure or timeout is not a result: it is retried; when every retry failed the run stops
+                // (resumable) so Resume retries this update. Nothing is cached.
+                var previous = cursor.State;
+                next = await this.retry.RunAsync("working-memory update", async ct =>
                 {
-                    throw new ReplayTransientFailureException($"A working-memory update failed ({next.LastFailure}) after {input.Count} turns: the run stopped; resume to retry it.");
-                }
+                    var applied = await this.memory.ApplyAsync(previous, input, batch.FinishedAt, profile, ct).ConfigureAwait(false);
+                    return applied.LastFailure is "llm_error" or "timeout"
+                        ? throw new ReplayTransientFailureException($"A working-memory update failed ({applied.LastFailure}) after {input.Count} turns: the run stopped; resume to retry it.")
+                        : applied;
+                }, cancellationToken).ConfigureAwait(false);
 
                 this.store.Write(ReplayKinds.WorkingMemory, cacheKey, next);
                 this.Updates++;

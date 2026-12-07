@@ -25,7 +25,7 @@ public sealed class ReplayDigestReplayerTests : IDisposable
         }
     }
 
-    private ReplayDigestReplayer Replayer(ReplayCostMeter? meter = null)
+    private ReplayDigestReplayer Replayer(ReplayCostMeter? meter = null, ReplayTransientRetry? retry = null)
     {
         var models = Substitute.For<IModelProvider>();
         models.DefaultModel.Returns("claude-opus-5.5");
@@ -35,11 +35,32 @@ public sealed class ReplayDigestReplayerTests : IDisposable
             new ReplayRunStore(this.dir, () => EvalProtection.Plaintext),
             meter ?? new ReplayCostMeter(new ReplayOptions(), 100, 0),
             200_000,
-            8000);
+            8000,
+            retry);
     }
 
     private static List<LlmMessage> Segment() =>
         [new() { Role = "user", Content = "old question", Timestamp = Now.AddHours(-2) }, new() { Role = "assistant", Content = "old answer", Timestamp = Now.AddHours(-2).AddSeconds(5) }];
+
+    [Fact]
+    public async Task MergeAsync_ProviderFailsOnce_IsRetriedAfterFiveSeconds_AndMerged()
+    {
+        var failures = 1;
+        var merged = this.llm.Complete;
+        this.llm.Complete = request => Interlocked.Decrement(ref failures) >= 0 ? new LlmCompletionResult { Success = false, ErrorMessage = "boom" } : merged(request);
+        var delays = new List<TimeSpan>();
+        var retry = new ReplayTransientRetry(3, new ReplayOptions().EffectiveRetryBackoff, (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+        var digest = await this.Replayer(retry: retry).MergeAsync("k6", null, Segment(), "discord-dm", "discord-dm", Now, Now, CancellationToken.None);
+
+        Assert.Equal(DigestSources.Merge, digest!.Source);
+        Assert.Equal(2, this.llm.Requests.Count);
+        Assert.Equal([TimeSpan.FromSeconds(5)], delays);
+    }
 
     [Fact]
     public async Task MergeAsync_EmptySegment_ReturnsThePreviousWithoutACall()

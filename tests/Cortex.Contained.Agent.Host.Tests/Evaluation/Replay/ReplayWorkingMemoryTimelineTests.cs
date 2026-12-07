@@ -213,6 +213,25 @@ public sealed class ReplayWorkingMemoryTimelineTests : IDisposable
         Assert.Empty(this.Calls());
     }
 
+    [Fact]
+    public async Task StateAtAsync_UpdateTimesOutOnce_IsRetried_AndTheRunGoesOn()
+    {
+        this.SecondCallFails("timeout");
+        var delays = new List<TimeSpan>();
+        var retry = new ReplayTransientRetry(3, new ReplayOptions().EffectiveRetryBackoff, (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+        var timeline = new ReplayWorkingMemoryTimeline(this.memory, new ReplayRunStore(this.dir, () => EvalProtection.Plaintext), TimeSpan.FromSeconds(5), retry);
+
+        var state = await timeline.StateAtAsync("s|S1", ThreeTurns(), T0, Profile, CancellationToken.None);
+
+        Assert.Equal(3, state.Version);
+        Assert.Equal(4, this.Calls().Count);
+        Assert.Equal([TimeSpan.FromSeconds(5)], delays);
+    }
+
     [Theory]
     [InlineData("llm_error")]
     [InlineData("timeout")]
