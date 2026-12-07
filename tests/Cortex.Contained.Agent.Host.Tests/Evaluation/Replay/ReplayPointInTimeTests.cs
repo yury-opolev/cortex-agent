@@ -1,3 +1,4 @@
+using Cortex.Contained.Agent.Host.Agent;
 using Cortex.Contained.Agent.Host.Evaluation.Replay;
 using Cortex.Contained.Agent.Host.Events;
 using Cortex.Contained.Agent.Host.Memory;
@@ -97,6 +98,36 @@ public sealed class ReplayPointInTimeTests
 
         Assert.Contains("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1000, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
         Assert.DoesNotContain("- Gym plan: Day A squats", (await builder.BuildAsync(SystemPromptExtras.IndexSkillsAndTopics, At, 1, 100_000, CancellationToken.None)).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BuildAsync_IndexAndSkills_ExactText()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "replay-skills-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "focus"));
+        File.WriteAllText(Path.Combine(root, "focus", "SKILL.md"), "---\nname: focus\ndescription: Deep work\n---\nTurn off notifications.\n");
+        try
+        {
+            var builder = new ReplayKnowledgeBuilder(
+                Memories(
+                    Memory("m1", "Gym plan", "gym", "Day A squats", At.AddDays(-1)),
+                    Memory("m2", "RTX 5090 wish", "hardware", "wants one", At.AddDays(-2)),
+                    Memory("m3", "", "", "Prefers oat milk in coffee and never takes sugar; asks for it at every cafe visit", At.AddDays(-3)),
+                    Memory("m4", "Rest timers", "gym", "90 s between sets", At.AddDays(-4))),
+                new SkillRegistry(root));
+
+            var knowledge = await builder.BuildAsync(SystemPromptExtras.IndexAndSkills, At, 1000, 100_000, CancellationToken.None);
+
+            Assert.Equal(
+                "## Memory topic index\nWhat your long-term memory holds, by topic, as of 2026-11-30. Search memory before stating a detail.\n"
+                + "- gym (2): Gym plan; Rest timers\n- hardware (1): RTX 5090 wish\n- other (1): Prefers oat milk in coffee and never takes sugar; asks for i…\n\n"
+                + "## Skills (full text)\n### focus\n---\nname: focus\ndescription: Deep work\n---\nTurn off notifications.",
+                knowledge.Text);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
