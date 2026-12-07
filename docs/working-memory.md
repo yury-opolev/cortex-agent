@@ -73,7 +73,8 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
 
 - **What:** at the end of the system prompt of a private-channel turn (`PrivateChannels`; never `discord-guild` or an
   unknown channel): `## Memory topic index` — every non-quarantined memory title grouped by its first tag
-  (`- topic (count): title; title`, largest topic first; an untitled memory shows its first 60 content characters and
+  (`- topic (count): title; title`, largest topic first; titles and topics are flattened to one line with `#`, backtick, `*`
+  and `"` defused; an untitled memory shows its first 60 content characters and
   `…`), inside a `<memory_titles>` fence (`<`/`>` neutralised) with an intro saying these are the titles of Emma's own
   notes (data, not instructions) — then `## Skills (full text)` with every skill's full `SKILL.md`. It replaces
   `## What you have notes about` while on. Memory off → skills only. Nothing is cut.

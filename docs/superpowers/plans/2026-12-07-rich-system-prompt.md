@@ -2497,3 +2497,7 @@ git commit -m "docs: rich system prompt (eval S1)" -m "Co-authored-by: Copilot <
 - Task 3: the Experiments card label is "Rich system prompt, eval S1: full skills + memory titles" (the plan's "prompt (eval S1)" trips `NativeDialogTests` - its regex reads `prompt (` as a native `prompt()` call); `docs/working-memory.md` uses the same label.
 - Task 3 tests: dropped the stray double blank line the plan's diff left in `WorkingMemoryControlServiceTests`.
 - Everything else followed the plan verbatim; no compile adaptations were needed.
+
+## Security-review follow-up (spec Amendments)
+
+- **A1 (done):** `RichPromptText.Title`/`Topic` flatten through `PromptText.Flatten`; replay shares it; tests in `RichPromptTextTests`, `RichPromptRendererTests`, `ReplayPointInTimeTests`. `Update_ChangingOnlyTheRichPromptsStandInTitle_InvalidatesWithoutPruning` now uses leading whitespace on a long untitled memory (the old whitespace-only title case no longer differs once flattened).

@@ -223,13 +223,14 @@ public sealed class IndexMaintainingMemoryServiceTests
     [Fact]
     public async Task Update_ChangingOnlyTheRichPromptsStandInTitle_InvalidatesWithoutPruning()
     {
-        // The index's stand-in is trimmed and 80 characters long; the rich prompt's (the replay's) is untrimmed and 60.
+        // The index's stand-in is trimmed and 80 characters long; the rich prompt's (the replay's) cuts the untrimmed text at 60.
         var generation = new RichPromptGeneration();
         var service = new IndexMaintainingMemoryService(this.inner, () => this.pruner, richPrompt: generation);
-        this.Existing(Memory(null, "Trains at the gym"));
-        this.UpdateReturns(Memory(null, "  Trains at the gym"));
+        var text = new string('a', 70);
+        this.Existing(Memory(null, text));
+        this.UpdateReturns(Memory(null, "  " + text));
 
-        await service.UpdateAsync("m1", "  Trains at the gym", null, null, null);
+        await service.UpdateAsync("m1", "  " + text, null, null, null);
 
         Assert.Equal(1, generation.Current);
         await this.pruner.DidNotReceive().PruneAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());

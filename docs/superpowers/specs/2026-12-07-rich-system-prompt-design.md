@@ -138,3 +138,16 @@ date in the owner's zone, content-free logs, source paging/quarantine/duplicates
 resolve, overridden names, control service, switch-on invalidation), the assembler (private/guild/unknown/off/memory-off,
 byte-stability until invalidation, suffix order, fallback) and every trigger. The replay characterization test pins
 the replay's bytes across the refactor. Full `Cortex.Contained.Agent.Host.Tests` and the solution build at the end.
+
+## Amendments
+
+### A1 — Titles and topics are flattened (security review #2, MEDIUM)
+
+An owner-written title or tag could carry line breaks and markdown (`\n\n## Skills (full text)\n### x`) and so fake a section
+inside the system prompt, even within the `<memory_titles>` fence's data note. `RichPromptText.Title` and `Topic` now
+run every title, stand-in and topic through `PromptText.Flatten` (line breaks and tabs become spaces; `#`, backtick, `*` and
+`"` become `'`; `<`/`>` become `‹`/`›`). The replay uses the same helper, so it changes too: a flattened title
+is the one deliberate fidelity difference from the eval's S1 bytes (titles without such characters are unchanged, and the
+characterization test still passes; a new replay test pins the flattening). Two small side effects: the untitled stand-in is
+cut first and then flattened (so its trailing space, if any, is trimmed before the `…`), and a refresh also fires when
+only the flattened stand-in changes.

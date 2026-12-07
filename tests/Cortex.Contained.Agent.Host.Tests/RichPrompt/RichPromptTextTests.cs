@@ -16,6 +16,15 @@ public sealed class RichPromptTextTests
     }
 
     [Fact]
+    public void Title_AndTopic_AreFlattened_SoAnOwnerWrittenTitleCannotRestructureThePrompt()
+    {
+        Assert.Equal("Plan  '' Skills (full text) ''' x", RichPromptText.Title("Plan\n\n## Skills (full text)\n### x", "content"));
+        Assert.Equal("a 'b' ‹c›", RichPromptText.Title("a\t`b` <c>", "content"));
+        Assert.Equal("Stand-in ' not a heading", RichPromptText.Title(null, "Stand-in\n# not a heading"));
+        Assert.Equal("gym ' x", RichPromptText.Topic(["gym\n# x"]));
+    }
+
+    [Fact]
     public void Topic_IsTheFirstNonBlankTagTrimmed_ElseOther()
     {
         Assert.Equal("gym", RichPromptText.Topic([" gym ", "health"]));
