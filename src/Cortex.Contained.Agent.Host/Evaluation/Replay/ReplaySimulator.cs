@@ -107,8 +107,9 @@ internal sealed class ReplaySimulator
     private readonly string ownerModel;
     private readonly IReplayWorkingMemory memory;
     private readonly ReplayCostMeter meter;
+    private readonly ReplayTransientRetry retry;
 
-    public ReplaySimulator(ReplayRunnerContext context, ReplayGenerator generator, LabellingLlm owner, string ownerModel, IReplayWorkingMemory memory, ReplayCostMeter meter)
+    public ReplaySimulator(ReplayRunnerContext context, ReplayGenerator generator, LabellingLlm owner, string ownerModel, IReplayWorkingMemory memory, ReplayCostMeter meter, ReplayTransientRetry retry)
     {
         this.context = context;
         this.generator = generator;
@@ -116,6 +117,7 @@ internal sealed class ReplaySimulator
         this.ownerModel = ownerModel;
         this.memory = memory;
         this.meter = meter;
+        this.retry = retry;
     }
 
     public async Task<ReplaySimulation> SimulateAsync(ReplaySimulationInput input, CancellationToken cancellationToken)
@@ -137,13 +139,13 @@ internal sealed class ReplaySimulator
             var ownerMessage = input.First.OwnerMessage;
             if (turn > 0)
             {
-                var answer = await this.owner.CompleteJsonAsync<ReplayOwnerAnswer>(
+                var answer = await this.retry.RunAsync("simulated owner", ct => this.owner.CompleteJsonAsync<ReplayOwnerAnswer>(
                     this.ownerModel,
                     ReplaySimulatorPrompts.OwnerSystem,
                     ReplaySimulatorPrompts.OwnerUser(session.ChannelId, input.Goals, transcript),
                     OwnerMaxTokens,
                     a => a.Done == true || !string.IsNullOrWhiteSpace(a.Message),
-                    cancellationToken).ConfigureAwait(false);
+                    ct), cancellationToken).ConfigureAwait(false);
                 if (answer is null || answer.Done == true)
                 {
                     stop = answer is null ? ReplaySimulationStops.NoOwnerMessage : ReplaySimulationStops.OwnerDone;
@@ -166,12 +168,14 @@ internal sealed class ReplaySimulator
             var shown = profile is null ? null : new ReplayWorkingMemoryInput(memory, profile, this.context.Options.EffectivePrivateChannels);
             var request = await this.context.Requests.BuildAsync(
                 new ReplayRequestInput(point, input.Configuration, window, input.Start.Digest, shown, input.Extras, input.Limits), cancellationToken).ConfigureAwait(false);
-            var (generation, calls, rounds) = await this.ReplyAsync(point, input, request, tools, turn, cancellationToken).ConfigureAwait(false);
-            if (generation.Error is { } error && !ReplayGenerator.IsDataCaused(error))
+            // Like the replay: a transient failure after every attempt is retried, then stops the run resumably; nothing is stored.
+            var (generation, calls, rounds) = await this.retry.RunAsync("simulated reply", async ct =>
             {
-                // Like the replay: a transient failure after every attempt stops the run resumably; nothing is stored.
-                throw new ReplayTransientFailureException("Simulation reply failed (" + error + ") after every attempt: the run stopped; simulate again to retry it.");
-            }
+                var attempt = await this.ReplyAsync(point, input, request, tools, turn, ct).ConfigureAwait(false);
+                return attempt.Generation.Error is { } error && !ReplayGenerator.IsDataCaused(error)
+                    ? throw new ReplayTransientFailureException("Simulation reply failed (" + error + ") after every attempt: the run stopped; simulate again to retry it.")
+                    : attempt;
+            }, cancellationToken).ConfigureAwait(false);
 
             turns.Add(new ReplaySimulatedTurn(ownerMessage, generation.Text, calls, rounds));
             if (generation.Error is not null)
@@ -192,11 +196,14 @@ internal sealed class ReplaySimulator
             {
                 // No lag: the next simulated message comes a minute later, long after a background update would have finished.
                 IReadOnlyList<ReplayExchange> exchanges = [.. pending, new ReplayExchange(session.ConversationId, session.ChannelId, replyAt, ownerRow, [replyRow])];
-                memory = await this.memory.ApplyAsync(memory, exchanges, replyAt, profile, cancellationToken).ConfigureAwait(false);
-                if (memory.LastFailure is "llm_error" or "timeout")
+                var before = memory;
+                memory = await this.retry.RunAsync("simulated working-memory update", async ct =>
                 {
-                    throw new ReplayTransientFailureException("A working-memory update failed (" + memory.LastFailure + ") during a simulation: the run stopped; simulate again to retry it.");
-                }
+                    var applied = await this.memory.ApplyAsync(before, exchanges, replyAt, profile, ct).ConfigureAwait(false);
+                    return applied.LastFailure is "llm_error" or "timeout"
+                        ? throw new ReplayTransientFailureException("A working-memory update failed (" + applied.LastFailure + ") during a simulation: the run stopped; simulate again to retry it.")
+                        : applied;
+                }, cancellationToken).ConfigureAwait(false);
 
                 // A rejected update leaves its turns unread, like live: they are input of the next one.
                 pending = memory.LastFailure is null ? [] : exchanges;

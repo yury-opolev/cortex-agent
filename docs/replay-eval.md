@@ -55,7 +55,8 @@ report's limitations (message lines only). Differences from live, the same for e
 
 Like live, an update the reflector rejects (invalid or runaway output) keeps the previous version and **leaves its turns
 unread**: they are input of the next update (the result is cached, so a resume sees the same states). A provider failure
-or timeout is not a result: the run stops (resumable, exit code 4) and Resume retries that update; nothing is cached.
+or timeout is not a result: the update is retried (`TransientRetries`, 5 s, 20 s and 60 s apart); if it still fails the
+run stops (resumable, exit code 4) and Resume retries that update; nothing is cached.
 
 `WorkingMemoryImplementation = prototype` selects the harness's prototype reflector instead (its own prompt with edit
 operations, message lines only; S2 asks it for more detail) for an A/B against the real one; the block is rendered and
@@ -121,7 +122,10 @@ The replay is open-loop: your real next message reacted to Emma's real reply, so
    (at most 120, evenly sampled in time) and the cost estimate — an upper bound without cache discounts.
 3. **Start.** The run is the `replay-eval` evaluation job inside the agent and takes hours; you can close the page.
    Progress (replies, hygiene checks, judged pairs, spend) is polled while it runs. It **stops at the budget**,
-   resumably; provider failures also stop it resumably. **Resume** (password again, optionally a higher budget)
+   resumably. A transient failure (provider error, timeout, HTTP 429/5xx, transport) of a digest merge, reply,
+   working-memory update, judgement or hygiene check is retried `TransientRetries` (3) times, 5 s, 20 s and 60 s apart
+   (a replayed digest merge may take `DigestMergeTimeoutSeconds`, 5 minutes); only then does the run stop, resumably.
+   A rejected request (HTTP 400/413/422) or an invalid answer is never retried. **Resume** (password again, optionally a higher budget)
    continues where it stopped — every finished reply, check and judgement is kept. **Cancel** keeps progress too.
 4. **Calibrate** with the Bridge password (a 15-minute grading grant, as for the evaluation κ sample): choose A, B or
    tie for every pair, then **Submit calibration**.
@@ -180,7 +184,10 @@ error as its status message and every replay action (find, confirm, start, resum
 | `SimulatorModel` | the judge model | Plays you in closed-loop simulations |
 | `SimulationTurns` | 10 | Your simulated turns per simulation |
 | `BudgetUsd` | 100 | Default budget; the run stops resumably when the spend reaches the confirmed budget |
-| `MaxAttempts` | 3 | Attempts per generation or judgement (exponential backoff) |
+| `MaxAttempts` | 3 | Attempts within one generation or judgement call (invalid answers, quick 2–8 s backoff) |
+| `TransientRetries` | 3 | Retries of a step that still failed transiently (digest merge, reply, working-memory update, judgement, hygiene check) before the run stops resumably |
+| `RetryBackoffSeconds` | 5, 20, 60 | Waits before those retries; the last value repeats |
+| `DigestMergeTimeoutSeconds` | 300 | Timeout of one replayed digest merge (a live merge has 2 minutes) |
 | `PrivateChannels` | `webchat-default`, `discord-dm`, `discord-voice`, `voice-default` | Channels that feed working memory and the evidence (never `discord-guild`) |
 | `Prices` | opus 5/25, sonnet 3/15 USD per MTok | Per-model prices; cache reads ×0.1, cache writes ×1.25 of the input price |
 | `DefaultPrice` | 5/25 | Price of a model missing from `Prices` |
