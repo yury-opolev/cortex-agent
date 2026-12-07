@@ -67,7 +67,8 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    `UpdatedAt` changed. The cursor advances to the next chunk once a chunk is applied; if a step throws, the runner
    keeps the step's last checkpointed cursor so the next run resumes there.
 4. **memory_index** ([spec](superpowers/specs/2026-12-03-memory-index-design.md)) — a topic map of what the memories are
-   about, shown to the agent on every turn (`## What you have notes about`, right after `## Memory` in the system prompt)
+   about, shown to the agent on every turn of the private channels (`## What you have notes about`, right after `## Memory`
+   in the system prompt; never in `discord-guild` or an unknown channel, where other people read the replies)
    so it knows when a `memory_search` is worth doing. Topics and short keywords only, never facts. Memory disabled → the
    index is cleared, no call. Otherwise every non-quarantined memory's id and title is read (untitled: the first 80
    characters of its content); an unchanged set of (id, title) pairs (SHA-256 fingerprint stored with the index) → no

@@ -143,7 +143,7 @@ internal sealed partial class PromptAssembler
         // the topic index follows it and its bytes change only when the nightly step stores a new version.
         var memoryEnabled = this.memoryNote?.Invoke() == true;
         var memoryIndexSection = memoryEnabled && this.memoryIndex is not null
-            ? await this.memoryIndex.RenderAsync(ct).ConfigureAwait(false)
+            ? await this.memoryIndex.RenderAsync(channelId, ct).ConfigureAwait(false)
             : string.Empty;
         var systemPrompt = SystemPromptRenderer.Render(config.MainTemplate, values)
             + (memoryEnabled ? Memory.MemorySources.MemorySection + memoryIndexSection : string.Empty)

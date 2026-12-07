@@ -181,6 +181,10 @@ cleared).
   are exempt from grounding). Violations are rejections (`too_long`, `ungrounded`), never truncation, and feed the one
   retry. This also stops keywords of deleted memories surviving a rebuild that reuses the previous index, and keeps
   injected sentences in titles from being copied as instructions.
+- **Private channels only (D24).** The index is a map of the owner's personal notes, and a guild channel is read by other
+  people, so the section is rendered only on the private channels (the working-memory list, `WorkingMemory:PrivateChannels`,
+  default `webchat-default|discord-dm|discord-voice|voice-default`); `discord-guild` and unknown channels get no section
+  (and no store read). The system prompt is therefore byte-stable per channel, not across channels.
 - **Single deletes and title edits (D23).** Every single memory deletion and every (effective) title edit also clears the
   index (reasons `memory_delete` / `memory_edit`), through a decorator on `IMemoryService` registered in `Program.cs`, so
   the hub, the agent's own `memory_delete` / `memory_update` tools, consolidation and compaction are all covered. The

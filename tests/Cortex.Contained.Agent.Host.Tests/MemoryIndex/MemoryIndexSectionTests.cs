@@ -7,11 +7,14 @@ namespace Cortex.Contained.Agent.Host.Tests.MemoryIndex;
 public sealed class MemoryIndexSectionTests
 {
     private const string Index = "- Health: gym programme\n- Food: coffee habits";
+    private const string Dm = "discord-dm";
     private readonly IMemoryIndexStore store = Substitute.For<IMemoryIndexStore>();
 
     private static MemoryIndexVersion Nightly(string content) => new(4, content, "fp", 2, DateTimeOffset.UnixEpoch, MemoryIndexSources.Nightly);
 
-    private MemoryIndexSection Section(IStorageState? storage = null) => new(this.store, NullLogger<MemoryIndexSection>.Instance, storage);
+    private static bool IsPrivate(string? channelId) => channelId is "discord-dm" or "webchat-default";
+
+    private MemoryIndexSection Section(IStorageState? storage = null) => new(this.store, IsPrivate, NullLogger<MemoryIndexSection>.Instance, storage);
 
     [Fact]
     public void Render_NonEmpty_HeadingIntroAndTheLinesWholeInsideTheTopicsFence()
@@ -44,7 +47,19 @@ public sealed class MemoryIndexSectionTests
     {
         this.store.GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>()).Returns(Nightly(Index));
 
-        Assert.Equal(MemoryIndexRenderer.Render(Index), await this.Section().RenderAsync(CancellationToken.None));
+        Assert.Equal(MemoryIndexRenderer.Render(Index), await this.Section().RenderAsync(Dm, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("discord-guild")]
+    [InlineData("some-unknown-channel")]
+    [InlineData(null)]
+    public async Task RenderAsync_NonPrivateOrUnknownChannel_IsEmpty_WithoutReading(string? channelId)
+    {
+        this.store.GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>()).Returns(Nightly(Index));
+
+        Assert.Equal(string.Empty, await this.Section().RenderAsync(channelId, CancellationToken.None));
+        await this.store.DidNotReceive().GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -61,7 +76,7 @@ public sealed class MemoryIndexSectionTests
         {
             this.store.GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>()).Returns(version);
 
-            Assert.Equal(string.Empty, await this.Section().RenderAsync(CancellationToken.None));
+            Assert.Equal(string.Empty, await this.Section().RenderAsync(Dm, CancellationToken.None));
         }
     }
 
@@ -71,7 +86,7 @@ public sealed class MemoryIndexSectionTests
         var storage = Substitute.For<IStorageState>();
         storage.CanServeWithoutWaiting.Returns(false);
 
-        Assert.Equal(string.Empty, await this.Section(storage).RenderAsync(CancellationToken.None));
+        Assert.Equal(string.Empty, await this.Section(storage).RenderAsync(Dm, CancellationToken.None));
         await this.store.DidNotReceive().GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>());
     }
 
@@ -80,6 +95,6 @@ public sealed class MemoryIndexSectionTests
     {
         this.store.GetLatestMemoryIndexAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException<MemoryIndexVersion?>(new InvalidOperationException("locked")));
 
-        Assert.Equal(string.Empty, await this.Section().RenderAsync(CancellationToken.None));
+        Assert.Equal(string.Empty, await this.Section().RenderAsync(Dm, CancellationToken.None));
     }
 }
