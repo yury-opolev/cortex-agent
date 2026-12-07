@@ -10,7 +10,7 @@ namespace Cortex.Contained.Bridge.Tests.Coding;
 /// <see cref="CodaSession"/>) against a <see cref="FakeCodaServer"/> over an in-memory
 /// duplex stream pair.  No real process is spawned.
 /// </summary>
-public sealed class CodaSessionIntegrationTests : IAsyncDisposable
+public sealed class CodaSessionIntegrationTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
@@ -33,6 +33,10 @@ public sealed class CodaSessionIntegrationTests : IAsyncDisposable
             this.connection,
             NullLogger<CodaSession>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

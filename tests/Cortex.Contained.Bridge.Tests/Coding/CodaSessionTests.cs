@@ -13,7 +13,7 @@ namespace Cortex.Contained.Bridge.Tests.Coding;
 /// Unit tests for <see cref="CodaSession"/> using the internal test-seam constructor
 /// (injected <see cref="CodaJsonRpcConnection"/> over in-memory streams — no real process).
 /// </summary>
-public sealed class CodaSessionTests : IAsyncDisposable
+public sealed class CodaSessionTests : IAsyncDisposable, IAsyncLifetime
 {
     private static readonly string[] QuestionOptions = ["A", "B"];
 
@@ -66,6 +66,10 @@ public sealed class CodaSessionTests : IAsyncDisposable
     {
         return new JsonObject { ["protocolVersion"] = "1", ["sessionId"] = sessionId ?? Guid.NewGuid().ToString("N"), ["serverInfo"] = "fake-coda" };
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

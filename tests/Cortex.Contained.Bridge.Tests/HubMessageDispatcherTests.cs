@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Bridge.Tests;
 
-public class HubMessageDispatcherTests : IAsyncDisposable
+public class HubMessageDispatcherTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly ChannelManager _channelManager;
     private readonly HubClient _hubClient;
@@ -38,6 +38,10 @@ public class HubMessageDispatcherTests : IAsyncDisposable
             return Task.CompletedTask;
         };
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

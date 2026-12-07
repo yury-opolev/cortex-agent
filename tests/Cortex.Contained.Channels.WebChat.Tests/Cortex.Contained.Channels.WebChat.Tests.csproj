@@ -12,10 +12,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cortex.Contained.Channels.WebChat\Cortex.Contained.Channels.WebChat.csproj" />
+    <ProjectReference Include="..\Cortex.Contained.TestSupport\Cortex.Contained.TestSupport.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Cortex.Contained.TestSupport" />
     <Using Include="NSubstitute" />
   </ItemGroup>
 

@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Bridge.Tests;
 
-public class TenantRouterTests : IAsyncDisposable
+public class TenantRouterTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly TenantRouter _router;
 
@@ -20,6 +20,10 @@ public class TenantRouterTests : IAsyncDisposable
             NullLoggerFactory.Instance,
             NullLogger<TenantRouter>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {

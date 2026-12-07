@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Channels.WebChat.Tests;
 
-public class WebChatChannelTests : IAsyncDisposable
+public class WebChatChannelTests : IAsyncDisposable, IAsyncLifetime
 {
     private readonly WebChatChannel _sut;
 
@@ -13,6 +13,10 @@ public class WebChatChannelTests : IAsyncDisposable
     {
         _sut = new WebChatChannel(NullLogger<WebChatChannel>.Instance);
     }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+
+    Task IAsyncLifetime.DisposeAsync() => this.DisposeAsync().AsTask();
 
     public async ValueTask DisposeAsync()
     {
