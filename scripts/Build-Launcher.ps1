@@ -168,9 +168,14 @@ if ($signingThumbprint) {
     Write-Host "Signing cert: explicit thumbprint $signingThumbprint" -ForegroundColor Gray
 } else {
     $now = Get-Date
+    # Another MSIX project on this machine can mint a dev certificate with the same subject. Prefer a
+    # certificate Windows already trusts (Trusted People / Trusted Root), so an untrusted look-alike is
+    # never picked just because it expires later.
+    $trusted = @(Get-ChildItem Cert:\LocalMachine\TrustedPeople, Cert:\LocalMachine\Root, Cert:\CurrentUser\TrustedPeople, Cert:\CurrentUser\Root -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Thumbprint })
     $signingCert = Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -CodeSigningCert -ErrorAction SilentlyContinue |
         Where-Object { $_.Subject -eq $CertSubject -and $_.HasPrivateKey -and $_.NotAfter -gt $now } |
-        Sort-Object NotAfter -Descending |
+        Sort-Object @{ Expression = { $trusted -contains $_.Thumbprint }; Descending = $true }, @{ Expression = 'NotAfter'; Descending = $true } |
         Select-Object -First 1
 
     if (-not $signingCert) {

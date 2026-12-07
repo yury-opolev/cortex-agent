@@ -37,12 +37,15 @@ signing cert in this order:
 2. **Subject lookup** (default) — searches `Cert:\CurrentUser\My` and
    `Cert:\LocalMachine\My` for a Code Signing cert whose subject equals
    `$CertSubject` (default `CN=B4C4AA96-...`, override via `$env:CORTEX_SIGNING_SUBJECT`),
-   that **has a private key** and **has not expired**, and picks the one with the
-   **latest expiry**.
+   that **has a private key** and **has not expired**, and picks a certificate Windows
+   already **trusts** (Trusted People / Trusted Root) first, then the one with the
+   **latest expiry**. Another MSIX project on the same machine can mint a dev
+   certificate with the same subject; preferring trusted ones keeps that look-alike
+   from being picked just because it expires later.
 
 If nothing matches, the build fails with an actionable error rather than signing
 with the wrong identity. Because lookup is by subject, a renewed certificate with the
-same CN is picked up automatically — no script edit required.
+same CN is picked up automatically once it is trusted — no script edit required.
 
 ## Renewal procedure (before 2027-04-06)
 
