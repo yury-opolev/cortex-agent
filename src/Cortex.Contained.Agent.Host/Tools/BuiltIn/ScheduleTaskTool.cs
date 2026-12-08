@@ -17,11 +17,13 @@ internal sealed class ScheduleTaskTool : IAgentTool
 {
     private readonly SchedulerService scheduler;
     private readonly ActiveChannelStore activeChannelStore;
+    private readonly Func<string?, bool> isPrivateChannel;
 
-    public ScheduleTaskTool(SchedulerService scheduler, ActiveChannelStore activeChannelStore)
+    public ScheduleTaskTool(SchedulerService scheduler, ActiveChannelStore activeChannelStore, Func<string?, bool> isPrivateChannel)
     {
         this.scheduler = scheduler;
         this.activeChannelStore = activeChannelStore;
+        this.isPrivateChannel = isPrivateChannel;
     }
 
     public string Name => "schedule_task";
@@ -130,7 +132,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             return action switch
             {
                 "create" => HandleCreate(root, context),
-                "update" => HandleUpdate(root),
+                "update" => HandleUpdate(root, context),
                 "cancel" => HandleCancel(root),
                 "get" => HandleGet(root),
                 _ => Task.FromResult(AgentToolResult.Fail($"Unknown action: '{action}'. Valid actions: create, update, cancel, get")),
@@ -240,7 +242,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             $"Task scheduled: id={task.Id}, fires at {task.NextExecutionUtc:yyyy-MM-dd HH:mm:ss UTC}{recurrenceInfo}{maxExecInfo}{(urgent ? ", urgent" : string.Empty)}")));
     }
 
-    private Task<AgentToolResult> HandleUpdate(JsonElement root)
+    private Task<AgentToolResult> HandleUpdate(JsonElement root, ToolExecutionContext context)
     {
         if (!root.TryGetProperty("task_id", out var taskIdElement) ||
             string.IsNullOrWhiteSpace(taskIdElement.GetString()))
@@ -269,6 +271,15 @@ internal sealed class ScheduleTaskTool : IAgentTool
         if (task is null)
         {
             return Task.FromResult(AgentToolResult.Fail($"Task '{taskId}' not found."));
+        }
+
+        // The next run recalls owner memory with this text in a private context, so only the owner's private channels
+        // or the task's own run may rewrite it (a guild turn or another task's run is third-party input).
+        var ownRun = string.Equals(context.ConversationId, SchedulerService.RunConversationId(task.Id), StringComparison.Ordinal)
+            && string.Equals(context.ChannelId, SchedulerService.RunChannelId(task), StringComparison.Ordinal);
+        if (!ownRun && !this.isPrivateChannel(context.ChannelId))
+        {
+            return Task.FromResult(AgentToolResult.Fail($"Task '{taskId}' can only be updated from a private channel or by its own run."));
         }
 
         if (task.Status != ScheduledTaskStatus.Pending)

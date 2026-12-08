@@ -1237,7 +1237,10 @@ builder.Services.AddSingleton(sp =>
         ownerZone: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
 
 builder.Services.AddSingleton<IAgentTool>(sp =>
-    new ScheduleTaskTool(sp.GetRequiredService<SchedulerService>(), sp.GetRequiredService<ActiveChannelStore>()));
+    new ScheduleTaskTool(
+        sp.GetRequiredService<SchedulerService>(),
+        sp.GetRequiredService<ActiveChannelStore>(),
+        channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId)));
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new ListTasksTool(sp.GetRequiredService<SchedulerService>()));
 
