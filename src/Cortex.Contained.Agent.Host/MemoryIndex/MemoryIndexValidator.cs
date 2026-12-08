@@ -17,7 +17,7 @@ public static class MemoryIndexRules
     /// <summary>A line is not <c>- topic: keywords</c>.</summary>
     public const string LineShape = "line_shape";
 
-    /// <summary>The index contains a digit (no numbers, dates or values).</summary>
+    /// <summary>The index contains a number that no current title contains (product and model names the titles carry are allowed).</summary>
     public const string Digits = "digits";
 
     /// <summary>A line holds a real secret shape (<see cref="WorkingMemorySecretCheck"/>: key/token formats, secret-looking assignments, credentialed URLs).</summary>
@@ -91,7 +91,8 @@ public static class MemoryIndexValidator
             return Rejected(MemoryIndexRules.Secret);
         }
 
-        if (content.Any(char.IsDigit))
+        var known = MemoryIndexText.TitleForms(titles);
+        if (MemoryIndexText.HasUngroundedDigits(content, known))
         {
             return Rejected(MemoryIndexRules.Digits);
         }
@@ -102,7 +103,6 @@ public static class MemoryIndexValidator
             return Rejected(MemoryIndexRules.TooLong);
         }
 
-        var known = MemoryIndexText.TitleForms(titles);
         return parsed.Any(l => l.Keywords.Any(k => !MemoryIndexText.IsGrounded(k, known)))
             ? Rejected(MemoryIndexRules.Ungrounded)
             : new MemoryIndexValidation(null, content);
