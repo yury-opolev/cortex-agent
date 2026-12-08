@@ -488,6 +488,55 @@ public class SchedulerServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteDueTasksAsync_RecallsAtEveryRun_AndCarriesTheTaskId()
+    {
+        var recall = Substitute.For<IScheduledTaskRecall>();
+        recall.RecallAsync(Arg.Any<ScheduledTask>(), Arg.Any<CancellationToken>())
+            .Returns(
+                [new RecalledMemory("Quota renews on the 5th", null)],
+                [new RecalledMemory("Quota renews on the 7th", null)]);
+        using var scheduler = new SchedulerService(
+            _messageChannel, Path.Combine(_tempDir, "recall"), NullLogger<SchedulerService>.Instance, _timeProvider, recall);
+        scheduler.Schedule(new ScheduledTask
+        {
+            Id = "t-every",
+            Description = "Monthly book",
+            MessageText = "Pick a book",
+            ScheduledAtUtc = _timeProvider.GetUtcNow().AddMinutes(-1),
+            CronExpression = "*/5 * * * *",
+        });
+
+        await scheduler.ExecuteDueTasksAsync();
+        var first = await ReadOneMessage(_messageChannel, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        _timeProvider.Advance(TimeSpan.FromMinutes(5));
+        await scheduler.ExecuteDueTasksAsync();
+        var second = await ReadOneMessage(_messageChannel, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+
+        Assert.Contains("[Scheduled Task: t-every]", first!.Text, StringComparison.Ordinal);
+        Assert.Contains("- Quota renews on the 5th", first.Text, StringComparison.Ordinal);
+        Assert.Contains("- Quota renews on the 7th", second!.Text, StringComparison.Ordinal);
+        await recall.Received(2).RecallAsync(Arg.Any<ScheduledTask>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ExecuteDueTasksAsync_RecallThrows_TaskStillRuns()
+    {
+        var recall = Substitute.For<IScheduledTaskRecall>();
+        recall.RecallAsync(Arg.Any<ScheduledTask>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<RecalledMemory>>(_ => throw new InvalidOperationException("boom"));
+        using var scheduler = new SchedulerService(
+            _messageChannel, Path.Combine(_tempDir, "recall-throws"), NullLogger<SchedulerService>.Instance, _timeProvider, recall);
+        scheduler.Schedule(CreateOneShotTask("t-throws", "Still runs", minutesFromNow: -1));
+
+        await scheduler.ExecuteDueTasksAsync();
+        var enqueued = await ReadOneMessage(_messageChannel, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+
+        Assert.NotNull(enqueued);
+        Assert.DoesNotContain("recalled_memories", enqueued!.Text, StringComparison.Ordinal);
+        Assert.Equal(ScheduledTaskStatus.Completed, scheduler.GetTask("t-throws")!.Status);
+    }
+
+    [Fact]
     public async Task ExecuteDueTasksAsync_EnrichedText_AppearsInEnqueuedMessage()
     {
         var task = CreateOneShotTask("t-msg", "Test enrichment", minutesFromNow: -1);

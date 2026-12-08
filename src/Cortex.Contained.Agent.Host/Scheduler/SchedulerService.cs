@@ -19,7 +19,8 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
     private readonly ILogger<SchedulerService> logger;
     private readonly TimeProvider timeProvider;
     private readonly Timer timer;
-
+    private readonly IScheduledTaskRecall? memoryRecall;
+    private readonly TimeZoneInfo ownerZone;
     /// <summary>How often to check for due tasks.</summary>
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(10);
 
@@ -35,11 +36,15 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
         AgentMessageChannel messageQueue,
         string dataPath,
         ILogger<SchedulerService> logger,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IScheduledTaskRecall? memoryRecall = null,
+        TimeZoneInfo? ownerZone = null)
     {
         this.messageQueue = messageQueue;
         this.logger = logger;
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.memoryRecall = memoryRecall;
+        this.ownerZone = ownerZone ?? TimeZoneInfo.Utc;
 
         this.store = new SqliteTaskStore(dataPath);
 
@@ -180,8 +185,9 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
                 {
                     this.LogTaskExecuting(task.Id, task.Description);
 
-                    // Build enriched message text with task context
-                    var enrichedText = BuildEnrichedMessageText(task);
+                    // Build enriched message text with task context and the memories recalled for this run
+                    var recalled = await this.RecallForRunAsync(task).ConfigureAwait(false);
+                    var enrichedText = BuildEnrichedMessageText(task, recalled, this.ownerZone);
 
                     // Enqueue the task's message into the agent's processing queue.
                     // All scheduled tasks serialize on the "scheduled-tasks" lane in
@@ -343,6 +349,27 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
         return sb.ToString();
     }
 
+    /// <summary>The memories recalled for this run; empty without a recall component or on any failure.</summary>
+    private async Task<IReadOnlyList<RecalledMemory>> RecallForRunAsync(ScheduledTask task)
+    {
+        if (this.memoryRecall is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await this.memoryRecall.RecallAsync(task, CancellationToken.None).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Recall is optional: the task runs without it.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            this.LogRecallFailed(task.Id, ex.GetType().Name);
+            return [];
+        }
+    }
+
     /// <summary>
     /// Advances <see cref="ScheduledTask.NextExecutionUtc"/> using the cron expression,
     /// or marks the task completed if it's a one-shot (no cron).
@@ -415,4 +442,7 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Reset {Count} tasks from running to pending after restart")]
     private partial void LogTasksReset(int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Task {TaskId}: memory recall failed ({ErrorType}); running without it")]
+    private partial void LogRecallFailed(string taskId, string errorType);
 }
