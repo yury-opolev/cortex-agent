@@ -165,28 +165,36 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
                 }
             }
 
-            var dueTasks = this.store.GetDue(now);
-
-            if (dueTasks.Count == 0)
+            // Claim every due task up front, before any (slow) recall: a concurrent update is then refused
+            // ("firing right now") and a cancel is honoured, instead of being overwritten by this tick.
+            // The claimed stored rows, not start-of-tick copies, drive the runs.
+            var claimed = new List<ScheduledTask>();
+            foreach (var due in this.store.GetDue(now))
             {
-                return;
+                if (this.store.TryClaim(due.Id) is { } claimedTask)
+                {
+                    claimed.Add(claimedTask);
+                }
             }
 
-            foreach (var task in dueTasks)
+            foreach (var task in claimed)
             {
                 var enqueued = false;
 
-                // Mark as running and persist immediately, so a concurrent tick
-                // or process restart won't pick it up again.
-                task.Status = ScheduledTaskStatus.Running;
-                this.store.Upsert(task);
-
                 try
                 {
-                    this.LogTaskExecuting(task.Id, task.Description);
-
                     // Build enriched message text with task context and the memories recalled for this run
                     var recalled = await this.RecallForRunAsync(task).ConfigureAwait(false);
+
+                    // Cancelled while claimed (e.g. during an earlier task's recall): never fires.
+                    if (this.store.GetById(task.Id)?.Status != ScheduledTaskStatus.Running)
+                    {
+                        this.LogTaskSkippedNotRunning(task.Id);
+                        continue;
+                    }
+
+                    this.LogTaskExecuting(task.Id, task.Description);
+
                     var enrichedText = BuildEnrichedMessageText(task, recalled, this.ownerZone);
 
                     // Enqueue the task's message into the agent's processing queue.
@@ -257,7 +265,8 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
                         task.Status = ScheduledTaskStatus.Pending;
                     }
 
-                    this.store.Upsert(task);
+                    // Only the run-owned columns; a no-op if the task was cancelled meanwhile.
+                    this.store.SaveRunResult(task);
                 }
             }
         }
@@ -415,6 +424,9 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Task cancelled: {TaskId}")]
     private partial void LogTaskCancelled(string taskId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Task {TaskId} is no longer running (cancelled while queued); skipping")]
+    private partial void LogTaskSkippedNotRunning(string taskId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Task updated: {TaskId}, next execution={NextExecution}")]
     private partial void LogTaskUpdated(string taskId, DateTimeOffset nextExecution);

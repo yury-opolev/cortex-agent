@@ -151,6 +151,51 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
         }
     }
 
+    /// <summary>
+    /// Atomically moves a pending task to running and returns its stored row; null when the task is no longer pending
+    /// (cancelled, already claimed, ...). Concurrent edits are refused from here on, so the returned row is authoritative.
+    /// </summary>
+    public ScheduledTask? TryClaim(string taskId)
+    {
+        lock (this.syncLock)
+        {
+            using var claim = this.Connection.CreateCommand();
+            claim.CommandText = "UPDATE tasks SET status = 'running' WHERE id = $id AND status = 'pending'";
+            claim.Parameters.AddWithValue("$id", taskId);
+            if (claim.ExecuteNonQuery() == 0)
+            {
+                return null;
+            }
+
+            return this.GetById(taskId);
+        }
+    }
+
+    /// <summary>
+    /// Writes only the columns a run owns (status, next run, last run, count) for a task still claimed as running;
+    /// false when it was cancelled meanwhile. Fields edited concurrently are never overwritten.
+    /// </summary>
+    public bool SaveRunResult(ScheduledTask task)
+    {
+        lock (this.syncLock)
+        {
+            using var cmd = this.Connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE tasks
+                SET status = $status, next_execution_utc = $nextExecutionUtc,
+                    last_executed_at_utc = $lastExecutedAtUtc, execution_count = $executionCount
+                WHERE id = $id AND status = 'running'
+                """;
+            cmd.Parameters.AddWithValue("$id", task.Id);
+            cmd.Parameters.AddWithValue("$status", task.Status.ToStorageValue());
+            cmd.Parameters.AddWithValue("$nextExecutionUtc", FormatDto(task.NextExecutionUtc));
+            cmd.Parameters.AddWithValue("$lastExecutedAtUtc",
+                task.LastExecutedAtUtc.HasValue ? FormatDto(task.LastExecutedAtUtc.Value) : (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("$executionCount", task.ExecutionCount);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
     /// <summary>Tasks whose last execution is at or after <paramref name="since"/>, newest first.</summary>
     public List<ScheduledTask> GetRecentlyExecuted(DateTimeOffset since)
     {

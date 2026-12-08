@@ -554,6 +554,81 @@ public class SchedulerServiceTests : IDisposable
         Assert.Contains("Reminder: Test enrichment", enqueued.Text);
     }
 
+    // ── Concurrent edits while a tick is awaiting recall ─────────────────
+
+    private (SchedulerService Scheduler, TaskCompletionSource Release) CreateSchedulerBlockedOnFirstRecall(string subDir)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recall = Substitute.For<IScheduledTaskRecall>();
+        recall.RecallAsync(Arg.Any<ScheduledTask>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                if (call.Arg<ScheduledTask>().Id == "t-first")
+                {
+                    await release.Task;
+                }
+
+                return (IReadOnlyList<RecalledMemory>)[];
+            });
+        var scheduler = new SchedulerService(
+            _messageChannel, Path.Combine(_tempDir, subDir), NullLogger<SchedulerService>.Instance, _timeProvider, recall);
+        var first = CreateOneShotTask("t-first", "First", minutesFromNow: -2);
+        var second = CreateOneShotTask("t-second", "Second", minutesFromNow: -1);
+        second.Background = "old background";
+        scheduler.Schedule(first);
+        scheduler.Schedule(second);
+        return (scheduler, release);
+    }
+
+    [Fact]
+    public async Task ExecuteDueTasksAsync_UpdateOnLaterDueTaskDuringRecall_IsRefusedNotLost()
+    {
+        var (scheduler, release) = CreateSchedulerBlockedOnFirstRecall("update-during-recall");
+        using var owned = scheduler;
+        var tick = scheduler.ExecuteDueTasksAsync();
+
+        var updated = scheduler.UpdatePending(new ScheduledTask
+        {
+            Id = "t-second",
+            Description = "Second",
+            MessageText = "x",
+            ScheduledAtUtc = _timeProvider.GetUtcNow(),
+            Background = "new background",
+            NextExecutionUtc = _timeProvider.GetUtcNow().AddHours(1),
+        });
+        release.SetResult();
+        await tick;
+
+        Assert.False(updated);
+        var messages = new List<AgentMessage>();
+        for (var i = 0; i < 2; i++)
+        {
+            messages.Add((await ReadOneMessage(_messageChannel, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token))!);
+        }
+
+        Assert.Contains(messages, m => m.Text.Contains("old background", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExecuteDueTasksAsync_CancelOfLaterDueTaskDuringRecall_NeverFires()
+    {
+        var (scheduler, release) = CreateSchedulerBlockedOnFirstRecall("cancel-during-recall");
+        using var owned = scheduler;
+        var tick = scheduler.ExecuteDueTasksAsync();
+
+        var cancelled = scheduler.Cancel("t-second");
+        release.SetResult();
+        await tick;
+
+        Assert.True(cancelled);
+        var first = await ReadOneMessage(_messageChannel, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        Assert.Contains("[Scheduled Task: t-first]", first!.Text, StringComparison.Ordinal);
+        Assert.False(_messageChannel.TryRead(out _));
+        var after = scheduler.GetTask("t-second")!;
+        Assert.Equal(ScheduledTaskStatus.Cancelled, after.Status);
+        Assert.Equal(0, after.ExecutionCount);
+    }
+
     // ── Invalid cron expression ─────────────────────────────────────────
 
     [Fact]
