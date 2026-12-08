@@ -79,6 +79,7 @@ public sealed record ScheduledTaskDto
     public int ExecutionCount { get; init; }
     public string? ChannelId { get; init; }
     public string? OriginChannelId { get; init; }
+    public string? Background { get; init; }
 }
 
 /// <summary>Result of an import operation.</summary>

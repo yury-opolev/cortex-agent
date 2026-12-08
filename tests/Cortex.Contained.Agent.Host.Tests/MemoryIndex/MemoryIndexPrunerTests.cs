@@ -77,6 +77,24 @@ public sealed class MemoryIndexPrunerTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
+    public void Prune_DropsALineWhoseTopicNameKeepsANumberNoTitleHasAnymore()
+    {
+        const string content = "- RTX 5090 laptops: shopping, gaming\n- Food: coffee";
+
+        var pruned = MemoryIndexPruner.Prune(content, [Title("m1", "Shopping for gaming"), Title("m2", "Coffee")]);
+
+        Assert.Equal("- Food: coffee", pruned);
+    }
+
+    [Fact]
+    public void Prune_KeepsDigitsThatACurrentTitleStillHas()
+    {
+        const string content = "- RTX 5090 laptops: shopping";
+
+        Assert.Equal(content, MemoryIndexPruner.Prune(content, [Title("m1", "RTX 5090 shopping")]));
+    }
+
+    [Fact]
     public async Task Prune_NothingLosesSupport_WritesNothing()
     {
         await this.SeedAsync("- Health: gym programme\n- Food: coffee habits");

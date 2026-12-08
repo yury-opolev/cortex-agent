@@ -75,6 +75,12 @@ public sealed class ScheduledTask
     public bool Urgent { get; set; }
 
     /// <summary>
+    /// The agent's note, written from the conversation when the task was scheduled: why the owner asked and what a
+    /// good result looks like. Shown in every run's instruction. Null for tasks scheduled without one.
+    /// </summary>
+    public string? Background { get; set; }
+
+    /// <summary>
     /// Whether this task uses cron-based recurrence.
     /// </summary>
     internal bool IsRecurring => !string.IsNullOrWhiteSpace(CronExpression);

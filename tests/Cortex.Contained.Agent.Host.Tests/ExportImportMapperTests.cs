@@ -213,6 +213,24 @@ public class ExportImportMapperTests
     }
 
     [Fact]
+    public void ScheduledBackground_SurvivesExportImport()
+    {
+        var original = new ScheduledTask
+        {
+            Id = "book-pick",
+            Description = "Monthly book",
+            MessageText = "Pick a book",
+            ScheduledAtUtc = new DateTimeOffset(2026, 12, 5, 9, 0, 0, TimeSpan.Zero),
+            Background = "Owner wants one audiobook a month, narrated in Russian",
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(ExportImportMapper.MapTaskToDto(original));
+        var restored = ExportImportMapper.MapDtoToTask(System.Text.Json.JsonSerializer.Deserialize<ScheduledTaskDto>(json)!);
+
+        Assert.Equal("Owner wants one audiobook a month, narrated in Russian", restored.Background);
+    }
+
+    [Fact]
     public void MapDtoToTask_NullableFields()
     {
         var dto = new ScheduledTaskDto

@@ -78,8 +78,7 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    whole) and returns `- topic: keyword, …` lines, keeping the previous topics and order where they still fit. **Code
    validates** and keeps the previous index on any failure: every line `- topic: keywords`, no real secret shape (the
    narrow `WorkingMemorySecretCheck`: provider key/token formats, secret-looking `password=…` assignments, credentialed
-   URLs — so "password manager" or "token budget" are fine keywords), no digits (the prompt tells the model to drop
-   version numbers from product names), topic names and keywords of at most five words with no sentence punctuation,
+   URLs — so "password manager" or "token budget" are fine keywords), no digits except in tokens a current title contains (`digits`: product and model names like "RTX 5090" stay; the prompt says to keep them exactly as titled), topic names and keywords of at most five words with no sentence punctuation,
    every keyword word present in a current title (`too_long`, `ungrounded`; topic names are exempt from grounding), not
    empty while memories exist, not cut at the output-token limit, at most
    `memoryIndexRunawayChars` (30,000) characters — a malfunction guard, nothing is ever truncated. A rejected answer

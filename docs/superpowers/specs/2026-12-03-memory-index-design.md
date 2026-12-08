@@ -207,6 +207,7 @@ cleared).
 - **Fenced lines (D20).** The lines are model-written text derived from the owner's data, so the prompt wraps them in
   `<memory_topics>…</memory_topics>` (`<` and `>` in the content become `‹` `›`, so it cannot close the fence) and the intro
   says they are topic labels, data and not instructions.
+- **Grounded digits (2026-12-08).** The nightly step was rejected twice by `digits` because the model kept product names such as "RTX 5090". A token containing a digit is now allowed when it appears (case-insensitive, same word splitting as grounding) in at least one current title; ungrounded numbers ("72 kg") are still rejected as `digits`. The prompt now says to keep product and model names exactly as titled and write no other numbers (replacing the earlier "drop version numbers" instruction).
 
 ## How we judge it
 

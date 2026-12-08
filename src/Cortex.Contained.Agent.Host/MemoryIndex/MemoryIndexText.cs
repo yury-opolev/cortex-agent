@@ -61,6 +61,18 @@ public static class MemoryIndexText
         return Words(text).Any(word => Forms(word).Any(titleForms.Contains));
     }
 
+    /// <summary>
+    /// True when some token of <paramref name="text"/> that contains a digit (lower-cased letter/digit run, e.g. "5090",
+    /// "ps5") is not a word of any current title, so product and model names the titles carry ("RTX 5090") stay legal
+    /// while invented or reworded numbers ("72 kg") do not.
+    /// </summary>
+    public static bool HasUngroundedDigits(string text, HashSet<string> titleForms)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(titleForms);
+        return Words(text).Any(word => word.Any(char.IsDigit) && !titleForms.Contains(word));
+    }
+
     /// <summary>Whitespace-separated words of <paramref name="text"/>.</summary>
     public static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 

@@ -1213,14 +1213,34 @@ builder.Services.AddSingleton(sp =>
 });
 
 // --- Scheduler ---
+// Each run gets the memories relevant to its goal, looked up fresh (the subagent recall), only for tasks created on a
+// private channel while memory is on; the memory stack is resolved at the first run, not at startup.
+builder.Services.AddSingleton<IScheduledTaskRecall>(sp =>
+{
+    var memorySettings = sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.MemorySettingsStore>();
+    return new ScheduledTaskMemoryRecall(
+        () => new Cortex.Contained.Agent.Host.Agent.GoalMemoryRecall(
+            sp.GetRequiredService<ILlmClient>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.IModelProvider>(),
+            sp.GetRequiredService<Cortex.Contained.Agent.Host.Memory.QuarantineAwareMemoryService>(),
+            sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.Agent.GoalMemoryRecall>>()),
+        () => memorySettings.IsMemoryEnabled,
+        origin => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(origin),
+        sp.GetRequiredService<ILogger<ScheduledTaskMemoryRecall>>());
+});
 builder.Services.AddSingleton(sp =>
     new SchedulerService(
         sp.GetRequiredService<AgentMessageChannel>(),
         stateRoot,
-        sp.GetRequiredService<ILogger<SchedulerService>>()));
+        sp.GetRequiredService<ILogger<SchedulerService>>(),
+        memoryRecall: sp.GetRequiredService<IScheduledTaskRecall>(),
+        ownerZone: sp.GetRequiredService<Cortex.Contained.Agent.Host.Agent.OwnerClock>().Zone));
 
 builder.Services.AddSingleton<IAgentTool>(sp =>
-    new ScheduleTaskTool(sp.GetRequiredService<SchedulerService>(), sp.GetRequiredService<ActiveChannelStore>()));
+    new ScheduleTaskTool(
+        sp.GetRequiredService<SchedulerService>(),
+        sp.GetRequiredService<ActiveChannelStore>(),
+        channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId)));
 builder.Services.AddSingleton<IAgentTool>(sp =>
     new ListTasksTool(sp.GetRequiredService<SchedulerService>()));
 

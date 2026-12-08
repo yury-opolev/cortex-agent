@@ -66,6 +66,22 @@ public sealed class MemoryIndexValidatorTests
         Assert.Equal(MemoryIndexRules.LineShape, result.Rule);
     }
 
+    [Fact]
+    public void Validate_DigitsGroundedInATitle_AreAccepted()
+    {
+        var result = Validate("- Hardware: RTX 5090 laptops", [.. DefaultTitles, "Shopping for RTX 5090 laptops"]);
+
+        Assert.True(result.IsValid, result.Rule);
+    }
+
+    [Fact]
+    public void Validate_DigitsNotInAnyTitle_AreRejected()
+    {
+        var result = Validate("- Health: weight 72 kg", [.. DefaultTitles, "Weight in kg"]);
+
+        Assert.Equal(MemoryIndexRules.Digits, result.Rule);
+    }
+
     [Theory]
     [InlineData("- Health: 5k runs, rest timers")]
     [InlineData("- Gaming: PS5, Windows 11")]

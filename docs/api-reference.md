@@ -414,7 +414,7 @@ server, the action resolves to `outcome_unknown`, never `cancelled`.
 
 | Tool | Description |
 |------|-------------|
-| `schedule_task` | Create a one-shot or recurring task |
+| `schedule_task` | Create a one-shot or recurring task (optional `background` note: durable intent, shown at every run), `update` a pending task's background or timing, `cancel`, `get` |
 | `list_tasks` | List all tasks with status and next execution |
 
 ### Communication

@@ -6,6 +6,7 @@ using Cortex.Contained.Agent.Host.Reminders;
 using Cortex.Contained.Agent.Host.Scheduler;
 using Cortex.Contained.Agent.Host.Storage;
 using Cortex.Contained.Agent.Host.Tools.BuiltIn;
+using Cortex.Contained.Agent.Host.WorkingMemory;
 using Cortex.Contained.Agent.Host.Tools;
 using Cortex.Contained.Contracts.Config;
 using Cortex.Contained.Contracts.Hub;
@@ -171,7 +172,7 @@ public sealed class TimerComposerRuntimeTests : IAsyncLifetime
             string taskId;
             using (var scheduler = new SchedulerService(this.messageChannel, path, NullLogger<SchedulerService>.Instance, time))
             {
-                var tool = new ScheduleTaskTool(scheduler, new ActiveChannelStore());
+                var tool = new ScheduleTaskTool(scheduler, new ActiveChannelStore(), new WorkingMemoryOptions().IsPrivateChannel);
                 var arguments = new Dictionary<string, object>
                 {
                     ["action"] = "create",
