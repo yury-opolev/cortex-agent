@@ -63,6 +63,12 @@ public sealed partial class MemoryIndexPruner : IMemoryIndexPruner, IDisposable
                 continue;
             }
 
+            // A number from a deleted title could survive in a topic name (names are exempt from keyword grounding).
+            if (MemoryIndexText.HasUngroundedDigits(line, known))
+            {
+                continue;
+            }
+
             var (topic, keywords) = MemoryIndexText.ParseLine(line);
             var supported = keywords.Where(k => MemoryIndexText.IsGrounded(k, known)).ToList();
             if (supported.Count == keywords.Count)
