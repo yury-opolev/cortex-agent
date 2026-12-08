@@ -38,13 +38,15 @@ internal sealed class ScheduleTaskTool : IAgentTool
                   "is processed through the LLM in a fresh isolated session. " +
                   "Task output is NOT delivered to the user automatically — you must use send_message explicitly to notify them. " +
                   "Supports one-shot and recurring (cron-based) tasks. " +
-                  "Actions: 'create' (schedule new task), 'cancel' (cancel a task), 'get' (get task details). " +
+                  "Actions: 'create' (schedule new task), 'update' (change a pending task's background note or timing), 'cancel' (cancel a task), 'get' (get task details). " +
+                  "When creating, add a short 'background' note from this conversation (why the owner asked, what a good result looks like) — durable intent only, not facts that can change. " +
                   $"Available channels: {channelList}."
                 : "Schedule a task to execute at a future time. When the task fires, its message " +
                   "is processed through the LLM in a fresh isolated session. " +
                   "Task output is NOT delivered to the user automatically — you must use send_message explicitly to notify them. " +
                   "Supports one-shot and recurring (cron-based) tasks. " +
-                  "Actions: 'create' (schedule new task), 'cancel' (cancel a task), 'get' (get task details).";
+                  "Actions: 'create' (schedule new task), 'update' (change a pending task's background note or timing), 'cancel' (cancel a task), 'get' (get task details). " +
+                  "When creating, add a short 'background' note from this conversation (why the owner asked, what a good result looks like) — durable intent only, not facts that can change.";
         }
     }
 
@@ -61,7 +63,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
                   "properties": {
                     "action": {
                       "type": "string",
-                      "enum": ["create", "cancel", "get"],
+                      "enum": ["create", "update", "cancel", "get"],
                       "description": "The action to perform"
                     },
                     "description": {
@@ -72,17 +74,21 @@ internal sealed class ScheduleTaskTool : IAgentTool
                       "type": "string",
                       "description": "The message/instruction text sent to the LLM when the task fires (for 'create')"
                     },
+                    "background": {
+                      "type": "string",
+                      "description": "Optional note every run of this task will see (for 'create' and 'update'). Fill it from the current conversation: why the owner asked, what a good result looks like, the format they want. Durable intent only — do NOT put facts that can change here (dates, amounts, prices, quotas, preferences that may change): those live in memory and are recalled fresh at every run. Short, no secrets. For 'update', an empty string removes the note."
+                    },
                     "scheduled_at": {
                       "type": "string",
-                      "description": "ISO 8601 datetime for the first execution (for 'create'). e.g. '2026-03-01T15:00:00Z'"
+                      "description": "ISO 8601 datetime for the first execution (for 'create'), or the new next execution (for 'update'). e.g. '2026-03-01T15:00:00Z'"
                     },
                     "delay_minutes": {
                       "type": "number",
-                      "description": "Alternative to scheduled_at: delay in minutes from now (for 'create')"
+                      "description": "Alternative to scheduled_at: delay in minutes from now (for 'create' and 'update')"
                     },
                     "cron": {
                       "type": "string",
-                      "description": "Standard 5-field cron expression for recurring tasks (min hour dom month dow). Examples: '30 9 * * *' = daily 9:30 AM UTC, '*/15 * * * *' = every 15 min, '0 */2 * * *' = every 2 hours, '0 9 * * 1' = Mondays 9 AM. Omit for one-shot tasks."
+                      "description": "Standard 5-field cron expression for recurring tasks (min hour dom month dow). Examples: '30 9 * * *' = daily 9:30 AM UTC, '*/15 * * * *' = every 15 min, '0 */2 * * *' = every 2 hours, '0 9 * * 1' = Mondays 9 AM. Omit for one-shot tasks. For 'update', the new recurrence; without scheduled_at/delay_minutes the next run is its next occurrence."
                     },
                     "max_executions": {
                       "type": "integer",
@@ -98,7 +104,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
                     },
                     "task_id": {
                       "type": "string",
-                      "description": "Task ID (for 'cancel' and 'get')"
+                      "description": "Task ID (for 'update', 'cancel' and 'get')"
                     }
                   },
                   "required": ["action"]
@@ -124,9 +130,10 @@ internal sealed class ScheduleTaskTool : IAgentTool
             return action switch
             {
                 "create" => HandleCreate(root, context),
+                "update" => HandleUpdate(root),
                 "cancel" => HandleCancel(root),
                 "get" => HandleGet(root),
-                _ => Task.FromResult(AgentToolResult.Fail($"Unknown action: '{action}'. Valid actions: create, cancel, get")),
+                _ => Task.FromResult(AgentToolResult.Fail($"Unknown action: '{action}'. Valid actions: create, update, cancel, get")),
             };
         }
         catch (JsonException ex)
@@ -150,54 +157,20 @@ internal sealed class ScheduleTaskTool : IAgentTool
             return Task.FromResult(AgentToolResult.Fail("Missing required parameter: message"));
         }
 
-        // Determine schedule time
-        DateTimeOffset scheduledAt;
-        if (root.TryGetProperty("scheduled_at", out var scheduledAtElement))
+        if (!TryReadStart(root, out var start, out var startError))
         {
-            var dtString = scheduledAtElement.GetString() ?? string.Empty;
-            if (!DateTimeOffset.TryParse(dtString, CultureInfo.InvariantCulture, DateTimeStyles.None, out scheduledAt))
-            {
-                return Task.FromResult(AgentToolResult.Fail($"Invalid scheduled_at format: '{dtString}'. Use ISO 8601 (e.g. '2026-03-01T15:00:00Z')."));
-            }
+            return Task.FromResult(AgentToolResult.Fail(startError!));
         }
-        else if (root.TryGetProperty("delay_minutes", out var delayElement) &&
-                 delayElement.TryGetDouble(out var delayMinutes))
-        {
-            if (delayMinutes <= 0)
-            {
-                return Task.FromResult(AgentToolResult.Fail("delay_minutes must be positive"));
-            }
 
-            scheduledAt = DateTimeOffset.UtcNow.AddMinutes(delayMinutes);
-        }
-        else
+        if (start is not { } scheduledAt)
         {
             return Task.FromResult(AgentToolResult.Fail("Must provide either 'scheduled_at' (ISO 8601) or 'delay_minutes'"));
         }
 
         // Optional cron expression for recurrence (standard 5-field: min hour dom month dow)
-        string? cronExpression = null;
-        if (root.TryGetProperty("cron", out var cronElement))
+        if (!TryReadCron(root, out var cronExpression, out var cronError))
         {
-            cronExpression = cronElement.GetString();
-            if (!string.IsNullOrWhiteSpace(cronExpression))
-            {
-                // Validate the cron expression
-                try
-                {
-                    CronosExpression.Parse(cronExpression);
-                }
-#pragma warning disable CA1031 // Catch general exception from Cronos parsing to return user-friendly error
-                catch (Exception ex)
-#pragma warning restore CA1031
-                {
-                    return Task.FromResult(AgentToolResult.Fail($"Invalid cron expression '{cronExpression}': {ex.Message}. Use standard 5-field format: min hour dom month dow (e.g. '30 9 * * *' for daily 9:30 AM)."));
-                }
-            }
-            else
-            {
-                cronExpression = null;
-            }
+            return Task.FromResult(AgentToolResult.Fail(cronError!));
         }
 
         // Optional max executions (only meaningful with cron)
@@ -235,6 +208,9 @@ internal sealed class ScheduleTaskTool : IAgentTool
         }
 
         var urgent = root.TryGetProperty("urgent", out var urgentElement) && urgentElement.ValueKind == JsonValueKind.True;
+        var background = root.TryGetProperty("background", out var backgroundElement) && backgroundElement.ValueKind == JsonValueKind.String
+            ? backgroundElement.GetString()
+            : null;
         var task = new ScheduledTask
         {
             Id = Guid.NewGuid().ToString("N")[..8],
@@ -247,6 +223,7 @@ internal sealed class ScheduleTaskTool : IAgentTool
             ChannelId = channelId,
             OriginChannelId = context.ChannelId,
             Urgent = urgent,
+            Background = string.IsNullOrWhiteSpace(background) ? null : background,
         };
 
         this.scheduler.Schedule(task);
@@ -261,6 +238,138 @@ internal sealed class ScheduleTaskTool : IAgentTool
 
         return Task.FromResult(AgentToolResult.Ok(string.Create(CultureInfo.InvariantCulture,
             $"Task scheduled: id={task.Id}, fires at {task.NextExecutionUtc:yyyy-MM-dd HH:mm:ss UTC}{recurrenceInfo}{maxExecInfo}{(urgent ? ", urgent" : string.Empty)}")));
+    }
+
+    private Task<AgentToolResult> HandleUpdate(JsonElement root)
+    {
+        if (!root.TryGetProperty("task_id", out var taskIdElement) ||
+            string.IsNullOrWhiteSpace(taskIdElement.GetString()))
+        {
+            return Task.FromResult(AgentToolResult.Fail("Missing required parameter: task_id"));
+        }
+
+        var taskId = taskIdElement.GetString()!;
+        var hasBackground = root.TryGetProperty("background", out var backgroundElement) && backgroundElement.ValueKind == JsonValueKind.String;
+        if (!TryReadStart(root, out var start, out var startError))
+        {
+            return Task.FromResult(AgentToolResult.Fail(startError!));
+        }
+
+        if (!TryReadCron(root, out var cronExpression, out var cronError))
+        {
+            return Task.FromResult(AgentToolResult.Fail(cronError!));
+        }
+
+        if (!hasBackground && start is null && cronExpression is null)
+        {
+            return Task.FromResult(AgentToolResult.Fail("Nothing to update: provide 'background', 'scheduled_at', 'delay_minutes' or 'cron'."));
+        }
+
+        var task = this.scheduler.GetTask(taskId);
+        if (task is null)
+        {
+            return Task.FromResult(AgentToolResult.Fail($"Task '{taskId}' not found."));
+        }
+
+        if (task.Status != ScheduledTaskStatus.Pending)
+        {
+            return Task.FromResult(AgentToolResult.Fail(task.Status == ScheduledTaskStatus.Running
+                ? $"Task '{taskId}' is firing right now; try the update again in a minute."
+                : $"Task '{taskId}' is {task.Status.ToStorageValue()} and can no longer be updated; schedule a new task instead."));
+        }
+
+        if (hasBackground)
+        {
+            var background = backgroundElement.GetString();
+            task.Background = string.IsNullOrWhiteSpace(background) ? null : background;
+        }
+
+        if (cronExpression is not null)
+        {
+            task.CronExpression = cronExpression;
+        }
+
+        if (start is { } next)
+        {
+            task.NextExecutionUtc = next;
+        }
+        else if (cronExpression is not null)
+        {
+            var occurrence = CronosExpression.Parse(cronExpression).GetNextOccurrence(DateTime.UtcNow, inclusive: false);
+            if (occurrence is null)
+            {
+                return Task.FromResult(AgentToolResult.Fail($"Cron expression '{cronExpression}' has no future run."));
+            }
+
+            task.NextExecutionUtc = new DateTimeOffset(occurrence.Value, TimeSpan.Zero);
+        }
+
+        if (!this.scheduler.UpdatePending(task))
+        {
+            return Task.FromResult(AgentToolResult.Fail($"Task '{taskId}' changed while updating (it may be firing); try again in a minute."));
+        }
+
+        var recurrence = task.IsRecurring ? $", cron: {task.CronExpression}" : " (one-shot)";
+        return Task.FromResult(AgentToolResult.Ok(string.Create(CultureInfo.InvariantCulture,
+            $"Task updated: id={task.Id}, next run {task.NextExecutionUtc:yyyy-MM-dd HH:mm:ss UTC}{recurrence}{(task.Background is null ? string.Empty : ", has background")}")));
+    }
+
+    /// <summary>Reads 'scheduled_at' or 'delay_minutes'; <paramref name="start"/> is null when neither is given.</summary>
+    private static bool TryReadStart(JsonElement root, out DateTimeOffset? start, out string? error)
+    {
+        start = null;
+        error = null;
+        if (root.TryGetProperty("scheduled_at", out var scheduledAtElement))
+        {
+            var dtString = scheduledAtElement.GetString() ?? string.Empty;
+            if (!DateTimeOffset.TryParse(dtString, CultureInfo.InvariantCulture, DateTimeStyles.None, out var scheduledAt))
+            {
+                error = $"Invalid scheduled_at format: '{dtString}'. Use ISO 8601 (e.g. '2026-03-01T15:00:00Z').";
+                return false;
+            }
+
+            start = scheduledAt;
+        }
+        else if (root.TryGetProperty("delay_minutes", out var delayElement) &&
+                 delayElement.TryGetDouble(out var delayMinutes))
+        {
+            if (delayMinutes <= 0)
+            {
+                error = "delay_minutes must be positive";
+                return false;
+            }
+
+            start = DateTimeOffset.UtcNow.AddMinutes(delayMinutes);
+        }
+
+        return true;
+    }
+
+    /// <summary>Reads and validates an optional 'cron'; <paramref name="cronExpression"/> is null when absent or blank.</summary>
+    private static bool TryReadCron(JsonElement root, out string? cronExpression, out string? error)
+    {
+        cronExpression = null;
+        error = null;
+        if (!root.TryGetProperty("cron", out var cronElement) || string.IsNullOrWhiteSpace(cronElement.GetString()))
+        {
+            return true;
+        }
+
+        var candidate = cronElement.GetString()!;
+        try
+        {
+            CronosExpression.Parse(candidate);
+        }
+#pragma warning disable CA1031 // Catch general exception from Cronos parsing to return user-friendly error
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            error = $"Invalid cron expression '{candidate}': {ex.Message}. Use standard 5-field format: min hour dom month dow (e.g. '30 9 * * *' for daily 9:30 AM).";
+            return false;
+        }
+
+        cronExpression = candidate;
+        return true;
     }
 
     private Task<AgentToolResult> HandleCancel(JsonElement root)
@@ -304,6 +413,11 @@ internal sealed class ScheduleTaskTool : IAgentTool
         sb.AppendLine(CultureInfo.InvariantCulture, $"Task {task.Id}:");
         sb.AppendLine(CultureInfo.InvariantCulture, $"  Description: {task.Description}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"  Message: {task.MessageText}");
+        if (task.Background is not null)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Background: {task.Background}");
+        }
+
         sb.AppendLine(CultureInfo.InvariantCulture, $"  Status: {status}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"  Channel: {task.ChannelId ?? "(not specified)"}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"  Origin channel: {task.OriginChannelId ?? "(unknown)"}");
