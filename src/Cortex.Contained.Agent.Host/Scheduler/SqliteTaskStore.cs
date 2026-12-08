@@ -196,6 +196,34 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
         }
     }
 
+    /// <summary>
+    /// Puts claimed tasks that were never processed back to pending (only those still running, so a cancel or a saved
+    /// result is never undone). Returns how many were reset.
+    /// </summary>
+    public int ReleaseClaims(IReadOnlyCollection<string> taskIds)
+    {
+        ArgumentNullException.ThrowIfNull(taskIds);
+        if (taskIds.Count == 0)
+        {
+            return 0;
+        }
+
+        lock (this.syncLock)
+        {
+            using var cmd = this.Connection.CreateCommand();
+            var names = new List<string>();
+            foreach (var id in taskIds)
+            {
+                var name = "$id" + names.Count;
+                names.Add(name);
+                cmd.Parameters.AddWithValue(name, id);
+            }
+
+            cmd.CommandText = $"UPDATE tasks SET status = 'pending' WHERE status = 'running' AND id IN ({string.Join(", ", names)})";
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>Tasks whose last execution is at or after <paramref name="since"/>, newest first.</summary>
     public List<ScheduledTask> GetRecentlyExecuted(DateTimeOffset since)
     {

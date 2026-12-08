@@ -629,6 +629,53 @@ public class SchedulerServiceTests : IDisposable
         Assert.Equal(0, after.ExecutionCount);
     }
 
+    // ── Failures while a tick is running ─────────────────────────────────
+
+    private void ExecuteSql(string subDir, string sql)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_tempDir, subDir, "scheduler", "tasks.db")};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private SchedulerService CreateSchedulerWithTwoDueTasks(string subDir)
+    {
+        var scheduler = new SchedulerService(
+            _messageChannel, Path.Combine(_tempDir, subDir), NullLogger<SchedulerService>.Instance, _timeProvider);
+        scheduler.Schedule(CreateOneShotTask("t-a", "A", minutesFromNow: -2));
+        scheduler.Schedule(CreateOneShotTask("t-b", "B", minutesFromNow: -1));
+        return scheduler;
+    }
+
+    [Fact]
+    public async Task ExecuteDueTasksAsync_SavingTheResultFails_DoesNotStrandTasksAsRunning()
+    {
+        using var scheduler = CreateSchedulerWithTwoDueTasks("save-fails");
+        ExecuteSql("save-fails", "CREATE TRIGGER no_complete BEFORE UPDATE ON tasks WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'disk'); END;");
+
+        await scheduler.ExecuteDueTasksAsync();
+
+        Assert.True(_messageChannel.TryRead(out _));
+        Assert.True(_messageChannel.TryRead(out _));
+        Assert.All(scheduler.GetAll(), t => Assert.Equal(ScheduledTaskStatus.Pending, t.Status));
+    }
+
+    [Fact]
+    public async Task ExecuteDueTasksAsync_ClaimFailsForOneTask_OthersStillRun_AndNothingStaysRunning()
+    {
+        using var scheduler = CreateSchedulerWithTwoDueTasks("claim-fails");
+        ExecuteSql("claim-fails", "CREATE TRIGGER no_claim BEFORE UPDATE ON tasks WHEN NEW.id = 't-b' AND NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'disk'); END;");
+
+        await scheduler.ExecuteDueTasksAsync();
+
+        Assert.True(_messageChannel.TryRead(out var fired));
+        Assert.Contains("[Scheduled Task: t-a]", fired!.Text, StringComparison.Ordinal);
+        Assert.Equal(ScheduledTaskStatus.Completed, scheduler.GetTask("t-a")!.Status);
+        Assert.Equal(ScheduledTaskStatus.Pending, scheduler.GetTask("t-b")!.Status);
+    }
+
     // ── Invalid cron expression ─────────────────────────────────────────
 
     [Fact]

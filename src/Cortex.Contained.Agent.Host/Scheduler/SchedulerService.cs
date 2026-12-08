@@ -141,6 +141,8 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
             return;
         }
 
+        // Claimed and not yet saved: whatever is left when the tick ends is handed back, so a failure never strands a task as running.
+        var unprocessed = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             var now = this.timeProvider.GetUtcNow();
@@ -171,9 +173,23 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
             var claimed = new List<ScheduledTask>();
             foreach (var due in this.store.GetDue(now))
             {
-                if (this.store.TryClaim(due.Id) is { } claimedTask)
+                unprocessed.Add(due.Id);
+                try
                 {
-                    claimed.Add(claimedTask);
+                    if (this.store.TryClaim(due.Id) is { } claimedTask)
+                    {
+                        claimed.Add(claimedTask);
+                    }
+                    else
+                    {
+                        unprocessed.Remove(due.Id);
+                    }
+                }
+#pragma warning disable CA1031 // One unclaimable task must not stop the others
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    this.LogClaimFailed(due.Id, ex.GetType().Name);
                 }
             }
 
@@ -266,13 +282,43 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
                     }
 
                     // Only the run-owned columns; a no-op if the task was cancelled meanwhile.
-                    this.store.SaveRunResult(task);
+                    try
+                    {
+                        this.store.SaveRunResult(task);
+                        unprocessed.Remove(task.Id);
+                    }
+#pragma warning disable CA1031 // A failed save must not abort the other tasks; the task is handed back below
+                    catch (Exception ex)
+#pragma warning restore CA1031
+                    {
+                        this.LogSaveRunFailed(task.Id, ex.GetType().Name);
+                    }
                 }
             }
         }
         finally
         {
+            this.ReleaseUnprocessed(unprocessed);
             Interlocked.Exchange(ref this.executing, 0);
+        }
+    }
+
+    private void ReleaseUnprocessed(HashSet<string> taskIds)
+    {
+        if (taskIds.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            this.store.ReleaseClaims(taskIds);
+        }
+#pragma warning disable CA1031 // Best effort: the next restart resets running tasks anyway
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            this.LogReleaseFailed(ex.GetType().Name);
         }
     }
 
@@ -430,6 +476,15 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Task cancelled: {TaskId}")]
     private partial void LogTaskCancelled(string taskId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Task {TaskId} could not be claimed: {ErrorType}")]
+    private partial void LogClaimFailed(string taskId, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Task {TaskId} result could not be saved: {ErrorType}; it is handed back to pending")]
+    private partial void LogSaveRunFailed(string taskId, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Unprocessed tasks could not be handed back to pending: {ErrorType}")]
+    private partial void LogReleaseFailed(string errorType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Task {TaskId} is no longer running (cancelled while queued); skipping")]
     private partial void LogTaskSkippedNotRunning(string taskId);
