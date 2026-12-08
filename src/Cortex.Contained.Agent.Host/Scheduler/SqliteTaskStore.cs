@@ -14,7 +14,7 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
     private static readonly TimeSpan CleanupAge = TimeSpan.FromDays(7);
 
     /// <summary>Current schema version. Bump when adding migrations.</summary>
-    private const int CurrentSchemaVersion = 5;
+    private const int CurrentSchemaVersion = 6;
 
     /// <summary>
     /// Initialises the task store, opening the SQLite database at <paramref name="dataPath"/>/scheduler/tasks.db.
@@ -73,13 +73,27 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
             version = 4;
         }
 
-        if (version < CurrentSchemaVersion)
+        if (version < 5)
         {
             // Existing schedules are not urgent.
             using var transaction = this.Connection.BeginTransaction();
             using var command = this.Connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = "ALTER TABLE tasks ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0";
+            command.ExecuteNonQuery();
+            command.CommandText = "PRAGMA user_version = 5";
+            command.ExecuteNonQuery();
+            transaction.Commit();
+            version = 5;
+        }
+
+        if (version < CurrentSchemaVersion)
+        {
+            // Existing schedules have no background note (no backfill).
+            using var transaction = this.Connection.BeginTransaction();
+            using var command = this.Connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "ALTER TABLE tasks ADD COLUMN background TEXT";
             command.ExecuteNonQuery();
             command.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion}";
             command.ExecuteNonQuery();
@@ -98,12 +112,12 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
                     (id, description, message_text, scheduled_at_utc,
                      cron_expression, max_executions,
                      created_at_utc, status, last_executed_at_utc,
-                     next_execution_utc, execution_count, channel_id, origin_channel_id, urgent)
+                     next_execution_utc, execution_count, channel_id, origin_channel_id, urgent, background)
                 VALUES
                     ($id, $description, $messageText, $scheduledAtUtc,
                      $cronExpression, $maxExecutions,
                      $createdAtUtc, $status, $lastExecutedAtUtc,
-                                          $nextExecutionUtc, $executionCount, $channelId, $originChannelId, $urgent)
+                                          $nextExecutionUtc, $executionCount, $channelId, $originChannelId, $urgent, $background)
                 """;
             BindTaskParameters(cmd, task);
             cmd.ExecuteNonQuery();
@@ -190,6 +204,28 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
     }
 
     /// <summary>
+    /// Writes the editable fields (background, cron, next run) of a task that is still pending; false when the task is
+    /// missing or not pending (a firing task's row is rewritten by the tick, which would undo the edit).
+    /// </summary>
+    public bool UpdatePending(ScheduledTask task)
+    {
+        lock (this.syncLock)
+        {
+            using var cmd = this.Connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE tasks
+                SET background = $background, cron_expression = $cronExpression, next_execution_utc = $nextExecutionUtc
+                WHERE id = $id AND status = 'pending'
+                """;
+            cmd.Parameters.AddWithValue("$id", task.Id);
+            cmd.Parameters.AddWithValue("$background", (object?)task.Background ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cronExpression", (object?)task.CronExpression ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$nextExecutionUtc", FormatDto(task.NextExecutionUtc));
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    /// <summary>
     /// Reset any tasks stuck in 'running' status back to 'pending'.
     /// Called on startup to recover from a crash mid-execution.
     /// </summary>
@@ -255,6 +291,7 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
         cmd.Parameters.AddWithValue("$channelId", (object?)task.ChannelId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$originChannelId", (object?)task.OriginChannelId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$urgent", task.Urgent ? 1 : 0);
+        cmd.Parameters.AddWithValue("$background", (object?)task.Background ?? DBNull.Value);
     }
 
     private static List<ScheduledTask> ReadTasks(SqliteCommand cmd)
@@ -289,6 +326,9 @@ internal sealed class SqliteTaskStore : SqliteStoreBase
                     ? null
                     : reader.GetString(reader.GetOrdinal("origin_channel_id")),
                 Urgent = reader.GetInt64(reader.GetOrdinal("urgent")) != 0,
+                Background = reader.IsDBNull(reader.GetOrdinal("background"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("background")),
             });
         }
 

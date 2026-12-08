@@ -70,6 +70,7 @@ public static class ExportImportMapper
             ExecutionCount = task.ExecutionCount,
             ChannelId = task.ChannelId,
             OriginChannelId = task.OriginChannelId,
+            Background = task.Background,
         };
     }
 
@@ -90,6 +91,7 @@ public static class ExportImportMapper
             ExecutionCount = dto.ExecutionCount,
             ChannelId = dto.ChannelId,
             OriginChannelId = dto.OriginChannelId,
+            Background = dto.Background,
         };
     }
 }

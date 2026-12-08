@@ -77,6 +77,20 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
         return cancelled;
     }
 
+    /// <summary>
+    /// Saves a pending task's edited background, cron and next run. False when the task is missing or not pending.
+    /// </summary>
+    public bool UpdatePending(ScheduledTask task)
+    {
+        var updated = this.store.UpdatePending(task);
+        if (updated)
+        {
+            this.LogTaskUpdated(task.Id, task.NextExecutionUtc);
+        }
+
+        return updated;
+    }
+
     /// <summary>Get all tasks (including completed/cancelled).</summary>
     public IReadOnlyList<ScheduledTask> GetAll()
     {
@@ -344,6 +358,9 @@ public sealed partial class SchedulerService : IScheduledTaskReader, IDisposable
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Task cancelled: {TaskId}")]
     private partial void LogTaskCancelled(string taskId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Task updated: {TaskId}, next execution={NextExecution}")]
+    private partial void LogTaskUpdated(string taskId, DateTimeOffset nextExecution);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Executing task {TaskId}: {DescriptionRef}")]
     private partial void LogTaskExecuting(string taskId, ContentRef descriptionRef);
