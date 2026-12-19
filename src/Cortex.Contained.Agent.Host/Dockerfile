@@ -16,12 +16,16 @@ COPY ["lib/memory-mcp/src/MemoryMcp.Core/MemoryMcp.Core.csproj", "lib/memory-mcp
 COPY ["lib/memory-mcp/Directory.Build.props", "lib/memory-mcp/"]
 COPY ["lib/Directory.Packages.props", "lib/"]
 COPY ["Directory.Build.props", "."]
+COPY ["Directory.Build.targets", "."]
 COPY ["Directory.Packages.props", "."]
+COPY ["tools/Cortex.CodeQuality/Cortex.CodeQuality.csproj", "tools/Cortex.CodeQuality/"]
 RUN dotnet restore "src/Cortex.Contained.Agent.Host/Cortex.Contained.Agent.Host.csproj"
 
 # Copy source and build (restore is cached from layer above; NuGet audit
 # runs here and requires network access)
 COPY src/ src/
+COPY tools/Cortex.CodeQuality/ tools/Cortex.CodeQuality/
+COPY quality/ quality/
 COPY lib/memory-mcp/src/MemoryMcp.Core/ lib/memory-mcp/src/MemoryMcp.Core/
 WORKDIR /src/src/Cortex.Contained.Agent.Host
 RUN dotnet build -c Release -o /app/build

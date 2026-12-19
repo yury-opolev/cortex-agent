@@ -8,6 +8,7 @@
 # for nothing. Exclude paths the Dockerfile never references.
 
 .git/
+.worktrees/
 .gitignore
 artifacts/
 **/bin/

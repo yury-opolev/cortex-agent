@@ -45,6 +45,38 @@ Browser / Discord / Voice
 | Testing | xUnit, NSubstitute |
 | Logging | Serilog (with sensitive-data redaction) |
 
+## Source quality
+
+Normal first-party C# builds enforce inclusive limits of **15 cyclomatic complexity,
+80 code lines per function, 500 per class, and 6 declared parameters**. Code under
+`tests/` keeps complexity 15 and allows 160/1000/12 for the other limits.
+The checker uses the installed SDK's Roslyn parser; no source leaves the machine.
+
+Run the whole-source check with `.\scripts\Test-CodeQuality.ps1`. Add
+`-IncludeSpeechSidecars` to check initialized `whisper-stt` and `uni-voices`
+submodules with their own Python quality gates. Third-party submodules, build
+outputs and generated `obj` files are not first-party source.
+
+Counts are syntax-based, not file-length estimates: blank/comment-only lines do
+not count; multiline literals do. Partial C# type declarations are aggregated.
+Methods, constructors (including primary-constructor parameters), accessors,
+local functions and lambdas are checked. Complexity is one plus decisions:
+conditionals, loops, catches, nondefault switch arms/cases, guards, short-circuit
+Boolean/null operators, conditional access and binary patterns. Nested functions
+have their own complexity; their code still contributes to enclosing source size.
+Conditional-compilation variants are checked exhaustively (up to eight symbols
+per file; more fails explicitly). These defined metrics need not equal CA1502's
+score for every C# construct.
+
+`quality/baseline.json` records existing violations, not exemptions for new code.
+New violations and increases fail builds. PR CI rejects new/increased baseline
+allowances relative to the base branch. After reducing debt, shrink the baseline:
+`dotnet run --project tools\Cortex.CodeQuality -- ratchet --root .`
+Bootstrap `create-baseline` refuses to overwrite an existing baseline. Use the
+`report` command with `--report artifacts\quality\csharp.json` for a full inventory.
+Exceeding a limit should prompt a cohesive refactoring, not arbitrary helper
+extraction or parameter-bag objects that hide responsibilities.
+
 ## Requirements
 
 - Windows 10/11
