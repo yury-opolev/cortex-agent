@@ -1,0 +1,52 @@
+name: source-quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source-quality:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Test Python source checker
+        run: python -m unittest discover -s tests\source_quality -p test_source_quality.py
+      - name: Check first-party Python and baseline ratchet
+        env:
+          QUALITY_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: pwsh
+        run: |
+          $arguments = @("check", "--report", "artifacts\quality\python.json")
+          if ($env:QUALITY_BASE) { $arguments += @("--base", $env:QUALITY_BASE) }
+          python scripts\source_quality.py @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test quality checker
+        run: dotnet test tests\Cortex.CodeQuality.Tests --configuration Release
+      - name: Check every first-party C# source and legacy allowances
+        env:
+          QUALITY_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: pwsh
+        run: |
+          $arguments = @("check", "--root", (Get-Location).Path, "--report", "artifacts\quality\csharp.json")
+          if ($env:QUALITY_BASE) { $arguments += @("--base", $env:QUALITY_BASE) }
+          dotnet run --project tools\Cortex.CodeQuality --configuration Release --no-build -- @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify ordinary builds enforce the gate
+        run: dotnet build src\Cortex.Contained.Contracts --configuration Release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-quality-report
+          path: artifacts/quality/
