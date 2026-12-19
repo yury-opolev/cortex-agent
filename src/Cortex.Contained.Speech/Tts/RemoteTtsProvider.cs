@@ -27,6 +27,7 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
     private readonly ILogger<RemoteTtsProvider> logger;
     private readonly List<TtsVoiceInfo> voices;
     private readonly ISpeechSidecarFaultListener? faultListener;
+    private readonly SpeechStreamTimeouts streamTimeouts;
     // Optimistically ready so CompositeTtsEngine routes language→engine without a
     // separate probe; a failed/just-down sidecar simply yields no audio for that
     // sentence (no crash). CheckReadyAsync flips this to the live /health state
@@ -38,7 +39,8 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
         HttpClient http,
         ILoggerFactory loggerFactory,
         IReadOnlyList<TtsVoiceInfo> voices,
-        ISpeechSidecarFaultListener? faultListener = null)
+        ISpeechSidecarFaultListener? faultListener = null,
+        SpeechStreamTimeouts? streamTimeouts = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(engineName);
         this.engineName = engineName;
@@ -46,6 +48,7 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
         this.logger = loggerFactory.CreateLogger<RemoteTtsProvider>();
         this.voices = [.. voices];
         this.faultListener = faultListener;
+        this.streamTimeouts = streamTimeouts ?? SpeechStreamTimeouts.Default;
     }
 
     /// <inheritdoc />
@@ -96,30 +99,46 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A stream that fails part-way is discarded entirely (empty result, fault already
+    /// reported) so the caller's fallback can act instead of playing a truncated clip.
+    /// </remarks>
     public async Task<byte[]> SynthesizeAsync(
         string text, string voiceName, CancellationToken cancellationToken = default)
     {
-        using var buffer = new MemoryStream();
-        await foreach (var chunk in this.SynthesizeStreamingAsync(text, voiceName, cancellationToken).ConfigureAwait(false))
+        try
         {
-            buffer.Write(chunk);
+            using var buffer = new MemoryStream();
+            await foreach (var chunk in this.SynthesizeStreamingAsync(text, voiceName, cancellationToken).ConfigureAwait(false))
+            {
+                buffer.Write(chunk);
+            }
+
+            return buffer.ToArray();
         }
-        return buffer.ToArray();
+        catch (Exception ex) when (SpeechFaultClassifier.Classify(ex, duringStream: true, cancellationToken) is not null)
+        {
+            return [];
+        }
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Success is reported only when the stream completes with at least one sample and
+    /// no dangling byte — not when headers arrive. An empty stream reports a fault and
+    /// yields nothing (so a fallback may act); a stream that breaks after audio was
+    /// yielded reports a fault and throws, so the caller never replays the prefix.
+    /// </remarks>
     public async IAsyncEnumerable<byte[]> SynthesizeStreamingAsync(
         string text, string voiceName,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, "/v1/synthesize/stream")
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/synthesize/stream")
         {
             Content = JsonContent.Create(new SynthesizeDto(this.engineName, voiceName, text, 48000)),
         };
 
-        using var resp = await this.http
-            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var resp = await this.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!resp.IsSuccessStatusCode)
         {
@@ -128,19 +147,25 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
             yield break;
         }
 
-        this.faultListener?.OnSidecarSuccess(SpeechSidecar.Tts);
-
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        // Owned deadlines, distinct from the caller's token: HttpClient.Timeout only covers
+        // the wait for headers here, so a stalled body must be cut by us (and reported as a
+        // sidecar Timeout), while a caller/barge-in cancel stays neutral.
+        var bodyClock = new System.Diagnostics.Stopwatch();
+        await using var stream = await this.GuardAsync(
+            ct => resp.Content.ReadAsStreamAsync(ct), bodyClock, cancellationToken).ConfigureAwait(false);
         var buffer = new byte[8192];
         byte[]? carry = null; // 0 or 1 leftover byte to keep 16-bit sample alignment
+        var totalBytes = 0L;
         while (true)
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var read = await this.GuardAsync(
+                ct => stream.ReadAsync(buffer, ct).AsTask(), bodyClock, cancellationToken).ConfigureAwait(false);
             if (read <= 0)
             {
                 break;
             }
 
+            totalBytes += read;
             var total = (carry?.Length ?? 0) + read;
             var combined = new byte[total];
             var offset = 0;
@@ -164,8 +189,67 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
                 carry = [combined[total - 1]];
             }
         }
+
+        if (totalBytes == 0 || carry is not null)
+        {
+            this.faultListener?.OnSidecarFault(SpeechSidecar.Tts, this.engineName, SpeechSidecarFaultKind.Stream);
+            if (carry is not null)
+            {
+                throw new InvalidDataException($"uni-voices {this.engineName}: audio stream ended mid-sample");
+            }
+
+            yield break;
+        }
+
+        this.faultListener?.OnSidecarSuccess(SpeechSidecar.Tts);
     }
 
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.http
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SpeechFaultClassifier.Report(this.faultListener, SpeechSidecar.Tts, this.engineName, ex, duringStream: false, cancellationToken);
+            throw;
+        }
+    }
+
+    // Deadlines count sidecar reads, not playback/backpressure between yielded chunks.
+    private async Task<T> GuardAsync<T>(
+        Func<CancellationToken, Task<T>> read,
+        System.Diagnostics.Stopwatch bodyClock,
+        CancellationToken caller)
+    {
+        using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(caller);
+        try
+        {
+            var remaining = TimeSpan.FromTicks(Math.Max(0, (this.streamTimeouts.Overall - bodyClock.Elapsed).Ticks));
+            bodyCts.CancelAfter(remaining < this.streamTimeouts.Idle ? remaining : this.streamTimeouts.Idle);
+            if (remaining == TimeSpan.Zero)
+            {
+                bodyCts.Cancel();
+                bodyCts.Token.ThrowIfCancellationRequested();
+            }
+
+            bodyClock.Start();
+            return await read(bodyCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SpeechFaultClassifier.Report(
+                this.faultListener, SpeechSidecar.Tts, this.engineName, ex, duringStream: true, caller);
+            throw;
+        }
+        finally
+        {
+            bodyClock.Stop();
+        }
+    }
     /// <inheritdoc />
     public void Dispose()
     {

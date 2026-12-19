@@ -65,7 +65,7 @@ public class StreamingSttCoordinatorTests
     }
 
     [Fact]
-    public async Task FinalizeAsync_WhenStreaming_CallsStreamingGetFinalThenReset()
+    public async Task FinalizeAsync_WhenStreaming_CallsStreamingGetFinalWithoutResettingNextUtterance()
     {
         var batch = Substitute.For<ISpeechToText>();
         var streaming = new StreamingSttFake { FinalResult = "hello world" };
@@ -75,7 +75,7 @@ public class StreamingSttCoordinatorTests
 
         Assert.Equal("hello world", result);
         Assert.Equal(1, streaming.GetFinalResultCallCount);
-        Assert.Equal(1, streaming.ResetCallCount);
+        Assert.Equal(0, streaming.ResetCallCount);
         await batch.DidNotReceive().TranscribeAsync(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
     }
 

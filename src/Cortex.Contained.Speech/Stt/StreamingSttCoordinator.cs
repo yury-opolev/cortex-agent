@@ -14,8 +14,12 @@ namespace Cortex.Contained.Speech.Stt;
 /// </remarks>
 public sealed class StreamingSttCoordinator
 {
+    /// <summary>Whole-finalization budget (gate wait + decode); above the 60 s sidecar HttpClient timeout so a hung sidecar is reported by the client first.</summary>
+    public static readonly TimeSpan DefaultFinalizationBudget = TimeSpan.FromSeconds(90);
+
     private readonly ISpeechToText batchStt;
     private readonly IStreamingSpeechToText? streamingStt;
+    private readonly TimeSpan finalizationBudget;
 
     /// <summary>
     /// Creates a coordinator.
@@ -24,11 +28,17 @@ public sealed class StreamingSttCoordinator
     /// is false OR no streaming STT is available.</param>
     /// <param name="streaming">Optional streaming STT. May be null if
     /// streaming is not configured in the host.</param>
+    /// <param name="finalizationBudget">Upper bound for one <see cref="FinalizeAsync"/>; null uses <see cref="DefaultFinalizationBudget"/>.</param>
     /// <param name="useStreaming">Feature flag. Only takes effect when
     /// <paramref name="streaming"/> is also non-null — otherwise the
     /// coordinator silently falls back to batch.</param>
-    public StreamingSttCoordinator(ISpeechToText batchStt, IStreamingSpeechToText? streaming, bool useStreaming)
+    public StreamingSttCoordinator(
+        ISpeechToText batchStt,
+        IStreamingSpeechToText? streaming,
+        bool useStreaming,
+        TimeSpan? finalizationBudget = null)
     {
+        this.finalizationBudget = finalizationBudget ?? DefaultFinalizationBudget;
         this.batchStt = batchStt ?? throw new ArgumentNullException(nameof(batchStt));
         this.streamingStt = streaming;
         this.IsStreaming = useStreaming && streaming is not null;
@@ -54,20 +64,30 @@ public sealed class StreamingSttCoordinator
     }
 
     /// <summary>
-    /// Finalize the current utterance. In streaming mode, asks the streaming
-    /// STT for its final result and resets it for the next utterance. In batch
-    /// mode, runs a single TranscribeAsync on <paramref name="pcm16kFullUtterance"/>.
-    /// Returns null when no speech was recognized (unifying the two backends).
+    /// Finalize the current utterance. In streaming mode, asks the streaming STT for its
+    /// final result; that call detaches the utterance itself, so audio fed meanwhile is
+    /// kept for the next one (no Reset here). In batch mode, runs a single TranscribeAsync
+    /// on <paramref name="pcm16kFullUtterance"/>. The whole call is bounded by the
+    /// finalization budget (<see cref="TimeoutException"/>); caller cancellation surfaces as
+    /// <see cref="OperationCanceledException"/>. Returns null when no speech was recognized.
     /// </summary>
     public async Task<string?> FinalizeAsync(byte[] pcm16kFullUtterance, CancellationToken cancellationToken = default)
     {
-        if (this.IsStreaming)
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(this.finalizationBudget);
+        try
         {
-            var text = await this.streamingStt!.GetFinalResultAsync(cancellationToken).ConfigureAwait(false);
-            this.streamingStt.Reset();
-            return string.IsNullOrWhiteSpace(text) ? null : text;
-        }
+            if (this.IsStreaming)
+            {
+                var text = await this.streamingStt!.GetFinalResultAsync(budget.Token).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
 
-        return await this.batchStt.TranscribeAsync(pcm16kFullUtterance, cancellationToken).ConfigureAwait(false);
+            return await this.batchStt.TranscribeAsync(pcm16kFullUtterance, budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            throw new TimeoutException($"STT finalization exceeded its {this.finalizationBudget.TotalSeconds:0}s budget.");
+        }
     }
 }

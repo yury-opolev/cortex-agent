@@ -80,7 +80,7 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     {
         ArgumentNullException.ThrowIfNull(pcmData);
 
-        using var response = await this.PostPcmAsync("/v1/transcribe", pcmData, prompt: null, cancellationToken)
+        using var response = await this.SendPcmAsync("/v1/transcribe", pcmData, prompt: null, cancellationToken)
             .ConfigureAwait(false);
         this.ReportOutcome("/v1/transcribe", response);
         if (response.StatusCode == HttpStatusCode.NoContent)
@@ -103,7 +103,7 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     {
         ArgumentNullException.ThrowIfNull(pcmData);
 
-        using var response = await this.PostPcmAsync("/v1/transcribe/detailed", pcmData, prompt, cancellationToken)
+        using var response = await this.SendPcmAsync("/v1/transcribe/detailed", pcmData, prompt, cancellationToken)
             .ConfigureAwait(false);
         this.ReportOutcome("/v1/transcribe/detailed", response);
         if (response.StatusCode == HttpStatusCode.NoContent)
@@ -148,6 +148,22 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
         {
             this.ready = false;
             return false;
+        }
+    }
+
+    // Reports the client's own timeout / transport failures before rethrowing; a caller
+    // cancellation (barge-in, finalization budget) is never a sidecar fault.
+    private async Task<HttpResponseMessage> SendPcmAsync(
+        string path, byte[] pcm, string? prompt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.PostPcmAsync(path, pcm, prompt, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SpeechFaultClassifier.Report(this.faultListener, SpeechSidecar.Stt, path, ex, duringStream: false, cancellationToken);
+            throw;
         }
     }
 

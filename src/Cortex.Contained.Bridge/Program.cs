@@ -1095,7 +1095,7 @@ builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.IRerankerComposeRun
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.DanishTtsLifecycle>();
 // Restarts uni-voices / whisper-stt when they report healthy but fail every request
 // (poisoned CUDA context) — otherwise voice stays dead until someone notices by ear.
-builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.SpeechSidecarFaultRecovery>();
+Cortex.Contained.Bridge.Speech.SpeechSidecarRecoveryRegistration.AddSpeechSidecarRecovery(builder.Services);
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.SttSidecarLifecycle>();
 builder.Services.AddSingleton(sp => new Cortex.Contained.Bridge.Speech.EmbeddingsSidecarLifecycle(
     sp.GetRequiredService<Cortex.Contained.Bridge.Speech.IEmbeddingsComposeRunner>(),

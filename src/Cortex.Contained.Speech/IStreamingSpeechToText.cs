@@ -32,8 +32,10 @@ public interface IStreamingSpeechToText : IDisposable
 
     /// <summary>
     /// Flush any pending audio, run a final transcription pass, and return
-    /// the complete transcription for the current utterance. The caller should
-    /// typically call <see cref="Reset"/> afterwards to start the next utterance.
+    /// the complete transcription for the current utterance. The call consumes the
+    /// utterance: implementations must detach its audio/state before waiting or
+    /// doing I/O, so audio fed meanwhile belongs to the next utterance and callers
+    /// must NOT <see cref="Reset"/> afterwards (that would erase the next speech).
     /// </summary>
     Task<string> GetFinalResultAsync(CancellationToken cancellationToken = default);
 
