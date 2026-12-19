@@ -64,6 +64,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
 
     // Audio buffer (protected by stateLock). Holds all PCM since last Reset.
     private readonly List<byte> audioBuffer = new();
+    private long totalAccepted; // cumulative; the buffer always holds the last audioBuffer.Count of it
 
     // Serializes calls into the underlying batch Whisper to match its internal gate.
     private readonly SemaphoreSlim transcribeGate = new(1, 1);
@@ -106,6 +107,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
         lock (this.stateLock)
         {
             this.audioBuffer.AddRange(copy);
+            this.totalAccepted += copy.Length;
 
             if (this.autoTranscribeThresholdBytes <= 0)
             {
@@ -568,6 +570,38 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Background streaming transcription failed: {ErrorMessage}")]
     private partial void LogBackgroundTranscriptionFailed(string errorMessage);
+
+    /// <inheritdoc />
+    public long BytesAccepted
+    {
+        get
+        {
+            lock (this.stateLock)
+            {
+                return this.totalAccepted;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void DiscardThrough(long mark)
+    {
+        ObjectDisposedException.ThrowIf(this.disposed, this);
+
+        lock (this.stateLock)
+        {
+            var bufferStart = this.totalAccepted - this.audioBuffer.Count;
+            var drop = (int)Math.Clamp(mark - bufferStart, 0, this.audioBuffer.Count);
+            if (drop == 0)
+            {
+                return;
+            }
+
+            var kept = this.audioBuffer.GetRange(drop, this.audioBuffer.Count - drop);
+            this.ClearUtteranceLocked();
+            this.audioBuffer.AddRange(kept);
+        }
+    }
 
     /// <inheritdoc />
     public void Reset()

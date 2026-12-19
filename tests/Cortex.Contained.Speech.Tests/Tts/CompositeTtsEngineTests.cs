@@ -62,6 +62,59 @@ public sealed class CompositeTtsEngineTests
         }
     }
 
+    private sealed class NoSpeechProvider(AudioFormat format) : ITtsProvider
+    {
+        public string Name => "kokoro";
+
+        public IReadOnlyList<TtsVoiceInfo> Voices { get; } = [new TtsVoiceInfo("af_heart", "en", VoiceGender.Female)];
+
+        public bool IsReady => true;
+
+        public string StatusDetail => "ready";
+
+        public AudioFormat OutputFormat => format;
+
+        public bool SupportsStreaming => true;
+
+        public Task<byte[]> SynthesizeAsync(string text, string voiceName, CancellationToken cancellationToken = default)
+            => Task.FromResult(TtsAudio.NoSpeech);
+
+        public async IAsyncEnumerable<byte[]> SynthesizeStreamingAsync(
+            string text, string voiceName, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return TtsAudio.NoSpeech;
+            await Task.CompletedTask.ConfigureAwait(false);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Theory]
+    [InlineData(24000)]
+    [InlineData(48000)]
+    public async Task NoSpeechFromTheProvider_PassesThroughBatchAndStreamingUnchanged(int providerRate)
+    {
+        var format = providerRate == 48000 ? AudioFormat.Silero : AudioFormat.Kokoro;
+        using var engine = new CompositeTtsEngine(
+            [new NoSpeechProvider(format)],
+            defaultLanguage: "en",
+            gender: VoiceGender.Female,
+            languageConfigs: null,
+            logger: NullLogger<CompositeTtsEngine>.Instance);
+
+        var batch = await engine.SynthesizeAsync("?!");
+        var streamed = new List<byte[]>();
+        await foreach (var chunk in engine.SynthesizeStreamingAsync("?!"))
+        {
+            streamed.Add(chunk);
+        }
+
+        Assert.True(TtsAudio.IsNoSpeech(batch));
+        Assert.All(streamed, c => Assert.True(TtsAudio.IsNoSpeech(c)));
+    }
+
     [Fact]
     public async Task SynthesizeAsync_DanishText_RoutesToDanishProvider()
     {

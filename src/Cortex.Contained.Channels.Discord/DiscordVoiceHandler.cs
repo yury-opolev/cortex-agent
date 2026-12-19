@@ -2108,12 +2108,13 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         // Snapshot the utterance id before Reset() clears it — we want it on
         // the transcription logs for end-to-end correlation.
         var utteranceId = state.CurrentUtteranceId;
+        var sttMark = this.sttCoordinator.MarkUtteranceEnd(); // utterance cut: later frames belong to the next one
         var audioData = state.AudioAccumulator.ToArray();
         state.Reset();
 
         // Check overall energy
         var overallRms = AudioConverter.ComputeRms(audioData);
-        if (overallRms < VoiceActivityThreshold)
+        if (UtteranceDiscard.IfQuiet(this.sttCoordinator, sttMark, overallRms, VoiceActivityThreshold))
         {
             this.LogAudioTooQuiet(state.UserId, overallRms);
             return;
@@ -2134,6 +2135,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         // recorder tap, and agent dispatch are all bypassed.
         if (WizardLockDecision.Route(this.wizardSession is not null) == UtteranceRoute.EnrollmentCapture)
         {
+            this.sttCoordinator.DiscardUtterance(sttMark); // capture bypasses STT; drop its streamed frames
             await this.HandleEnrollmentUtteranceAsync(pcm16kShorts).ConfigureAwait(false);
             return;
         }
@@ -2158,22 +2160,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             // lookup-miss per committed utterance when no session is active.
             // The controller pre-pads inter-utterance silence so session.wav
             // stays aligned with the session timeline.
-            if (this.config.Recorder is { } rec)
-            {
-                try
-                {
-                    rec.RecordCommittedUtterance(
-                        Cortex.Contained.Contracts.Recording.ChannelKey.ForDiscord(this.config.VoiceChannelId),
-                        pcm16k,
-                        utteranceId,
-                        transcription ?? string.Empty,
-                        reason: "discord-commit");
-                }
-                catch (Exception captureEx)
-                {
-                    this.LogVoiceCaptureFailed(utteranceId, captureEx.Message);
-                }
-            }
+            RecorderTap.Record(this.config.Recorder, this.config.VoiceChannelId, pcm16k, utteranceId, transcription, this.LogVoiceCaptureFailed);
 
             // Always observe verifyTask so any future cancellation/exception
             // surfaces deterministically. The gate helper is fail-open, so

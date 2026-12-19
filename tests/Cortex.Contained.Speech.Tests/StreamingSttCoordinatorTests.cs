@@ -138,6 +138,12 @@ public class StreamingSttCoordinatorTests
             return Task.FromResult(this.FinalResult);
         }
 
+        public long BytesAccepted => this.TotalBytesAccepted;
+
+        public void DiscardThrough(long mark)
+        {
+        }
+
         public void Reset() => this.ResetCallCount++;
 
         public void Dispose()

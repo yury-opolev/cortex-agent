@@ -343,4 +343,95 @@ public sealed class RemoteTtsProviderStreamFaultTests
 
         Assert.Empty(listener.Faults);
     }
+
+    [Fact]
+    public async Task ValidatedNoContent_IsANeutralNoSpeechNotAFault()
+    {
+        var listener = new TypedFaultRecorder();
+        var sut = Make((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)), listener);
+
+        var chunks = await CollectAsync(sut.SynthesizeStreamingAsync("?!", "af_heart"));
+        var batch = await sut.SynthesizeAsync("?!", "af_heart");
+
+        Assert.All(chunks, c => Assert.True(TtsAudio.IsNoSpeech(c)));
+        Assert.True(TtsAudio.IsNoSpeech(batch));
+        Assert.Empty(listener.Faults);
+        Assert.Empty(listener.StatusFaults);
+        Assert.Empty(listener.Successes);
+    }
+
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Busy(
+        List<DateTime> calls, string? retryAfter, int busyCount)
+        => (_, _) =>
+        {
+            calls.Add(DateTime.UtcNow);
+            if (calls.Count <= busyCount)
+            {
+                var busy = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                if (retryAfter is not null)
+                {
+                    busy.Headers.TryAddWithoutValidation("Retry-After", retryAfter);
+                }
+
+                return Task.FromResult(busy);
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream([1, 0])) });
+        };
+
+    [Fact]
+    public async Task Busy429_IsRetriedOnceAfterTheBoundedAdvertisedDelayBeforeAnyAudio()
+    {
+        var listener = new TypedFaultRecorder();
+        var calls = new List<DateTime>();
+        var sut = Make(Busy(calls, "30", 1), listener);
+
+        var chunks = await CollectAsync(sut.SynthesizeStreamingAsync("hi", "af_heart"));
+
+        Assert.Equal([[1, 0]], chunks);
+        Assert.Equal(2, calls.Count);
+        Assert.InRange(calls[1] - calls[0], TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(3));
+        Assert.Empty(listener.StatusFaults);
+        Assert.Single(listener.Successes);
+    }
+
+    [Fact]
+    public async Task PersistentBusy429_IsRetriedExactlyOnceThenReportedOnce()
+    {
+        var listener = new TypedFaultRecorder();
+        var calls = new List<DateTime>();
+        var sut = Make(Busy(calls, "0", 5), listener);
+
+        Assert.Empty(await CollectAsync(sut.SynthesizeStreamingAsync("hi", "af_heart")));
+
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(429, Assert.Single(listener.StatusFaults));
+    }
+
+    [Fact]
+    public async Task Busy429WithoutAdvertisedDelay_IsNotRetried()
+    {
+        var calls = new List<DateTime>();
+        var sut = Make(Busy(calls, null, 5), new TypedFaultRecorder());
+
+        Assert.Empty(await CollectAsync(sut.SynthesizeStreamingAsync("hi", "af_heart")));
+
+        Assert.Single(calls);
+    }
+
+    [Fact]
+    public async Task CallerCancelDuringBusyDelay_AbortsWithoutRetryOrFault()
+    {
+        var listener = new TypedFaultRecorder();
+        var calls = new List<DateTime>();
+        var sut = Make(Busy(calls, "1", 5), listener);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CollectAsync(sut.SynthesizeStreamingAsync("hi", "af_heart", cts.Token)));
+
+        Assert.Single(calls);
+        Assert.Empty(listener.Faults);
+        Assert.Empty(listener.StatusFaults);
+    }
 }

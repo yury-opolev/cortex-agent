@@ -140,6 +140,20 @@ public sealed class SpeechSidecarFaultRecoveryTests
     }
 
     [Fact]
+    public async Task SecondBurst_WithinCooldown_DoesNotQueryDockerState()
+    {
+        var h = Make();
+        await FaultAsync(h.Sut, SpeechSidecar.Tts, SpeechSidecarFaultRecovery.FaultThreshold);
+        h.TtsRunner.ClearReceivedCalls();
+        h.Clock.Advance(SpeechSidecarFaultRecovery.RestartCooldown - TimeSpan.FromSeconds(1));
+
+        await FaultAsync(h.Sut, SpeechSidecar.Tts, SpeechSidecarFaultRecovery.FaultThreshold);
+
+        await h.TtsRunner.DidNotReceive().IsDanishRunningAsync(Arg.Any<CancellationToken>());
+        await h.TtsRunner.DidNotReceive().RestartDanishAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task SecondBurst_AfterCooldown_RestartsAgain()
     {
         var h = Make();

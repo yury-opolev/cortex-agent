@@ -185,6 +185,24 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task ValidatedNoSpeech_IsNeutralAndPlaysNeitherAudioNorNotice()
+    {
+        var sink = new RecordingAudioSink();
+        var tts = Substitute.For<ITextToSpeech>();
+        tts.OutputFormat.Returns(AudioFormat.Silero);
+        tts.SynthesizeAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(TtsAudio.NoSpeech);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = AudioFormat.Silero.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance);
+
+        p.TryEnqueue("?!");
+        await Task.Delay(400);
+
+        await tts.Received(1).SynthesizeAsync("?!", Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        Assert.Empty(sink.Frames);
+    }
+
+    [Fact]
     public async Task AllSynthesisFails_NoticePlaysAtMostOncePerResponse()
     {
         // Two failing sentences in one response → the notice plays exactly once.

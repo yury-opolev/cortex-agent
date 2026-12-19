@@ -152,7 +152,7 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
             async Task<byte[]> SynthesizeOneAsync(ITtsProvider p, string voice, CancellationToken ct)
             {
                 var audio = await p.SynthesizeAsync(text, voice, ct).ConfigureAwait(false);
-                if (p.OutputFormat.SampleRate != AudioFormat.Silero.SampleRate)
+                if (p.OutputFormat.SampleRate != AudioFormat.Silero.SampleRate && !TtsAudio.IsNoSpeech(audio))
                 {
                     audio = AudioConverter.Resample(audio, p.OutputFormat.SampleRate, AudioFormat.Silero.SampleRate);
                 }
@@ -215,7 +215,7 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
                 var sourceSampleRate = p.OutputFormat.SampleRate;
                 await foreach (var chunk in p.SynthesizeStreamingAsync(text, voice, ct).ConfigureAwait(false))
                 {
-                    yield return needsResample
+                    yield return needsResample && !TtsAudio.IsNoSpeech(chunk)
                         ? AudioConverter.Resample(chunk, sourceSampleRate, AudioFormat.Silero.SampleRate)
                         : chunk;
                 }

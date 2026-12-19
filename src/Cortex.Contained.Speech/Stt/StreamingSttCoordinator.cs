@@ -63,6 +63,22 @@ public sealed class StreamingSttCoordinator
         }
     }
 
+    /// <summary>Position marking the end of the current utterance; take it when the utterance is cut. 0 in batch mode.</summary>
+    public long MarkUtteranceEnd() => this.IsStreaming ? this.streamingStt!.BytesAccepted : 0;
+
+    /// <summary>
+    /// Drops the audio of an utterance that will never be finalized (too quiet, or captured for
+    /// enrollment) up to <paramref name="mark"/>, so it cannot prefix the next one. Audio accepted
+    /// after the mark is kept, so running late is safe. No-op in batch mode.
+    /// </summary>
+    public void DiscardUtterance(long mark)
+    {
+        if (this.IsStreaming)
+        {
+            this.streamingStt!.DiscardThrough(mark);
+        }
+    }
+
     /// <summary>
     /// Finalize the current utterance. In streaming mode, asks the streaming STT for its
     /// final result; that call detaches the utterance itself, so audio fed meanwhile is

@@ -156,17 +156,18 @@ public sealed partial class SpeechSidecarFaultRecovery : ISpeechSidecarFaultList
 
     private async Task<bool> RecoverAsync(SpeechSidecar sidecar, SidecarRecoveryState state, CancellationToken ct)
     {
-        if (!await this.ShouldBeRunningAsync(sidecar, ct).ConfigureAwait(false))
-        {
-            state.ClearStreak(); // disabled or manually stopped: the faults are expected
-            this.LogSkippedNotWanted(sidecar);
-            return false;
-        }
-
+        // Cheap in-memory policy first: a suppressed restart must not cost a docker query.
         var now = this.timeProvider.GetUtcNow();
         if (state.SuppressionReason(now) is { } reason)
         {
             this.LogRestartSuppressed(sidecar, reason);
+            return false;
+        }
+
+        if (!await this.ShouldBeRunningAsync(sidecar, ct).ConfigureAwait(false))
+        {
+            state.ClearStreak(); // disabled or manually stopped: the faults are expected
+            this.LogSkippedNotWanted(sidecar);
             return false;
         }
 

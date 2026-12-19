@@ -305,25 +305,20 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
                     var synthStart = System.Diagnostics.Stopwatch.GetTimestamp();
                     var pcm = await this.tts.SynthesizeAsync(sentence, languageHint: hint, cancellationToken: ct).ConfigureAwait(false);
                     var synthMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(synthStart).TotalMilliseconds;
+                    if (TtsAudio.IsNoSpeech(pcm))
+                    {
+                        // Validated unpronounceable text (sidecar 204): not a failure,
+                        // so no notice and nothing to play.
+                        continue;
+                    }
+
                     if (pcm.Length == 0)
                     {
-                        // Total synthesis failure (CompositeTtsEngine already
-                        // retried the default-language voice). Last-resort tier:
-                        // play the pre-baked notice once per response so the user
-                        // never hears dead air. The notice asset is ALWAYS 48 kHz
-                        // mono regardless of options.SourceSampleRate, so it must
-                        // NOT be resampled — pass needsResample: false.
-                        var notice = VoiceNoticeAudio.TroubleSpeaking(this.noticeGender);
-                        if (!this.noticePlayedThisResponse && notice.Length > 0
-                            && Volatile.Read(ref this.bargeInEpoch) == epoch)
+                        // Total synthesis failure (CompositeTtsEngine already retried the
+                        // default-language voice): last-resort notice, never dead air.
+                        if (!await this.PlayTroubleNoticeAsync(sentence, epoch, ct).ConfigureAwait(false))
                         {
-                            if (!await this.EnqueuePcm48kMonoAsync(sentence, notice, epoch, needsResample: false, ct).ConfigureAwait(false))
-                            {
-                                break;
-                            }
-
-                            this.noticePlayedThisResponse = true;
-                            this.LogNoticePlayed();
+                            break;
                         }
 
                         continue;
@@ -375,6 +370,26 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
             this.audioQueue.Writer.TryComplete();
             this.LogProducerExited();
         }
+    }
+
+    // Plays the pre-baked notice once per response. It is ALWAYS 48 kHz mono regardless of
+    // options.SourceSampleRate, so it must NOT be resampled. False only when the queue closed.
+    private async Task<bool> PlayTroubleNoticeAsync(string sentence, int epoch, CancellationToken ct)
+    {
+        var notice = VoiceNoticeAudio.TroubleSpeaking(this.noticeGender);
+        if (this.noticePlayedThisResponse || notice.Length == 0 || Volatile.Read(ref this.bargeInEpoch) != epoch)
+        {
+            return true;
+        }
+
+        if (!await this.EnqueuePcm48kMonoAsync(sentence, notice, epoch, needsResample: false, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        this.noticePlayedThisResponse = true;
+        this.LogNoticePlayed();
+        return true;
     }
 
     /// <summary>

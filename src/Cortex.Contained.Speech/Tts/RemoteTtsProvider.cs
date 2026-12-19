@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
@@ -22,6 +23,8 @@ namespace Cortex.Contained.Speech.Tts;
 /// </remarks>
 public sealed partial class RemoteTtsProvider : ITtsProvider
 {
+    private static readonly TimeSpan MaxBusyRetryDelay = TimeSpan.FromSeconds(1);
+
     private readonly string engineName;
     private readonly HttpClient http;
     private readonly ILogger<RemoteTtsProvider> logger;
@@ -115,12 +118,14 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
         try
         {
             using var buffer = new MemoryStream();
+            var noSpeech = false;
             await foreach (var chunk in this.SynthesizeStreamingAsync(text, voiceName, cancellationToken).ConfigureAwait(false))
             {
+                noSpeech |= TtsAudio.IsNoSpeech(chunk);
                 buffer.Write(chunk);
             }
 
-            return buffer.ToArray();
+            return noSpeech && buffer.Length == 0 ? TtsAudio.NoSpeech : buffer.ToArray();
         }
         catch (Exception ex) when (SpeechFaultClassifier.Classify(ex, duringStream: true, cancellationToken) is not null)
         {
@@ -139,12 +144,15 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
         string text, string voiceName,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/synthesize/stream")
-        {
-            Content = JsonContent.Create(new SynthesizeDto(this.engineName, voiceName, text, 48000)),
-        };
+        using var resp = await this.PostWithBusyRetryAsync(text, voiceName, cancellationToken).ConfigureAwait(false);
 
-        using var resp = await this.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NoContent)
+        {
+            // The sidecar validated the text as unpronounceable: neutral, neither a fault
+            // nor a success, and distinguishable from an empty 200 (a fault).
+            yield return TtsAudio.NoSpeech;
+            yield break;
+        }
 
         if (!resp.IsSuccessStatusCode)
         {
@@ -196,21 +204,58 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
             }
         }
 
-        if (totalBytes == 0 || carry is not null)
+        this.ReportStreamEnd(totalBytes, carry is not null);
+    }
+
+    // Success only for a complete, aligned, non-empty stream; an empty 200 is a fault.
+    private void ReportStreamEnd(long totalBytes, bool misaligned)
+    {
+        if (totalBytes == 0 || misaligned)
         {
             this.faultListener?.OnSidecarFault(SpeechSidecar.Tts, this.engineName, SpeechSidecarFaultKind.Stream);
-            if (carry is not null)
+            if (misaligned)
             {
                 throw new InvalidDataException($"uni-voices {this.engineName}: audio stream ended mid-sample");
             }
 
-            yield break;
+            return;
         }
 
         this.faultListener?.OnSidecarSuccess(SpeechSidecar.Tts);
     }
 
+    // A busy sidecar (429) is retried once, after its advertised Retry-After capped at one
+    // second, and only here: before any audio exists, so a prefix can never be replayed.
+    private async Task<HttpResponseMessage> PostWithBusyRetryAsync(
+        string text, string voiceName, CancellationToken cancellationToken)
+    {
+        var resp = await this.SendAsync(this.NewSynthesizeRequest(text, voiceName), cancellationToken).ConfigureAwait(false);
+        if (resp.StatusCode != HttpStatusCode.TooManyRequests
+            || resp.Headers.RetryAfter?.Delta is not { } advertised)
+        {
+            return resp;
+        }
+
+        resp.Dispose();
+        var delay = advertised < TimeSpan.Zero ? TimeSpan.Zero : advertised > MaxBusyRetryDelay ? MaxBusyRetryDelay : advertised;
+        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(this.NewSynthesizeRequest(text, voiceName), cancellationToken).ConfigureAwait(false);
+    }
+
+    private HttpRequestMessage NewSynthesizeRequest(string text, string voiceName) => new(HttpMethod.Post, "/v1/synthesize/stream")
+    {
+        Content = JsonContent.Create(new SynthesizeDto(this.engineName, voiceName, text, 48000)),
+    };
+
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        using (request)
+        {
+            return await this.SendCoreAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendCoreAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         try
         {
