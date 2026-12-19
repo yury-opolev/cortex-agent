@@ -7,7 +7,7 @@
   <ItemGroup Condition="'$(_EnforceSourceQuality)' == 'true'">
     <ProjectReference Include="$(_QualityRoot)tools/Cortex.CodeQuality/Cortex.CodeQuality.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="SourceQualityTool"
-                      PrivateAssets="all" />
+                      PrivateAssets="all" Private="false" />
   </ItemGroup>
   <Target Name="EnforceSourceQuality" BeforeTargets="CoreCompile"
           DependsOnTargets="ResolveProjectReferences"
