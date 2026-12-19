@@ -71,6 +71,12 @@ services:
     build:
       context: ./lib/uni-voices
     container_name: cortex-uni-voices
+    environment:
+      # Cortex serves English + Russian only by default: just these engines are
+      # constructed, so the Danish model is never loaded. Override to opt in, e.g.
+      # UNIVOICES_ENGINES=kokoro,roest-da,silero-v5-russian (set it for the Bridge too,
+      # reference roest-da in speech.tts.languages, then restart uni-voices and the Bridge).
+      UNIVOICES_ENGINES: "${UNIVOICES_ENGINES:-kokoro,silero-v5-russian}"
     ports:
       - "127.0.0.1:8000:8000"
     # No model-cache volumes: weights are baked into the image at build time

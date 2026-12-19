@@ -60,6 +60,12 @@ public sealed partial class RemoteTtsProvider : ITtsProvider
     /// <inheritdoc />
     public bool IsReady => this.ready;
 
+    /// <summary>
+    /// For optional engines that may not be served: unavailable until the first
+    /// <see cref="CheckReadyAsync"/> confirms the sidecar loaded them.
+    /// </summary>
+    public void AssumeUnavailableUntilProbed() => this.ready = false;
+
     /// <inheritdoc />
     public string StatusDetail => this.ready
         ? $"uni-voices engine '{this.engineName}' ready"

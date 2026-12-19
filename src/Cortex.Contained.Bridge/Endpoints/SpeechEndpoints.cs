@@ -331,30 +331,21 @@ internal static class SpeechEndpoints
                 return Results.Json(new { error = "languages is required" }, statusCode: 400);
             }
 
-            var defaultLang = body.DefaultLanguage ?? config.Speech.Tts.DefaultLanguage ?? "en";
-            config.Speech.Tts.DefaultLanguage = defaultLang;
-
-            config.Speech.Tts.Languages.Clear();
-            Dictionary<string, LanguageVoiceConfig>? languageConfigs = null;
-            if (body.Languages.Count > 0)
+            var rejection = Cortex.Contained.Bridge.Speech.LanguageConfigSave.TryApply(
+                body,
+                config,
+                sp.GetService<IReadOnlyList<ITtsProvider>>(),
+                Cortex.Contained.Bridge.Speech.TtsEngineProfile.FromEnvironment(),
+                c => BridgeSettingsWriter.PersistSettingsToYaml(c, cortexConfigPath),
+                out var languageConfigs);
+            if (rejection is not null)
             {
-                languageConfigs = new Dictionary<string, LanguageVoiceConfig>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (lang, voiceConfig) in body.Languages)
-                {
-                    config.Speech.Tts.Languages[lang] = new LanguageTtsConfig
-                    {
-                        MaleVoice = voiceConfig.MaleVoice,
-                        FemaleVoice = voiceConfig.FemaleVoice,
-                    };
-                    languageConfigs[lang] = new LanguageVoiceConfig
-                    {
-                        MaleVoice = voiceConfig.MaleVoice,
-                        FemaleVoice = voiceConfig.FemaleVoice,
-                    };
-                }
+                return Results.Json(
+                    new { error = rejection.Error, engines = rejection.Engines, restartRequired = rejection.RestartRequired },
+                    statusCode: 409);
             }
 
-            BridgeSettingsWriter.PersistSettingsToYaml(config, cortexConfigPath);
+            var defaultLang = config.Speech.Tts.DefaultLanguage ?? "en";
 
             // Converge the Danish TTS sidecar with the new language map: configuring `da`
             // (roest-da) starts the container; removing it stops the container.
