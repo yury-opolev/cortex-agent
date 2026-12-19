@@ -22,6 +22,9 @@
     Also build the cortex-reranker sidecar image even if this machine has not built it before
     (once built, it is rebuilt on every run so Self-Update keeps pinning it).
 
+.PARAMETER SkipReranker
+    Preserve the existing reranker image during a speech-only update.
+
 .PARAMETER CertThumbprint
     Optional exact thumbprint for MSIX signing. Overrides subject lookup. Defaults
     to the CORTEX_SIGNING_THUMBPRINT environment variable. When empty, Build-Launcher
@@ -41,12 +44,14 @@ param(
     [switch]$SkipMsix,
     [switch]$NoPrune,
     [switch]$WithReranker,
+    [switch]$SkipReranker,
     [string]$CertThumbprint = $env:CORTEX_SIGNING_THUMBPRINT,
     [string]$CertSubject = $env:CORTEX_SIGNING_SUBJECT
 )
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($WithReranker -and $SkipReranker) { throw "WithReranker and SkipReranker cannot be combined." }
 
 # 1. Bump version
 Write-Host "=== Bumping version ===" -ForegroundColor Cyan
@@ -73,7 +78,7 @@ if (-not $SkipDocker) {
     $hasReranker = $false
     try { & docker image inspect cortex-reranker:latest *> $null; $hasReranker = ($LASTEXITCODE -eq 0) } catch { $hasReranker = $false }
         $global:LASTEXITCODE = 0
-    if ($WithReranker -or $hasReranker) {
+    if (($WithReranker -or $hasReranker) -and -not $SkipReranker) {
         Write-Host "=== Building cortex-reranker Docker image ===" -ForegroundColor Cyan
         & (Join-Path $scriptDir "Build-RerankerImage.ps1") @buildArgs
         if ($LASTEXITCODE -ne 0) { throw "cortex-reranker build failed" }

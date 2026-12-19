@@ -248,11 +248,7 @@ if (speechNeeded)
     // re-transcribes audio AFTER the LA-2-committed prefix (trim-by-committed-token,
     // see WhisperStreamingSpeechToText) so cost stays roughly constant regardless of
     // utterance length. The trigger self-throttles via backgroundTranscription.IsCompleted.
-    builder.Services.AddSingleton<IStreamingSpeechToText>(sp =>
-        new WhisperStreamingSpeechToText(
-            sp.GetRequiredService<ISpeechToText>(),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<WhisperStreamingSpeechToText>(),
-            autoTranscribeThresholdBytes: 8000));
+    Cortex.Contained.Bridge.Speech.StreamingSttRegistration.AddStreamingStt(builder.Services, speechConfig.Stt);
 
     // Turn detector. Registered as ITurnDetector. Uses the LiveKit ONNX model
     // when it's been downloaded (via SpeechModels.targets); otherwise falls

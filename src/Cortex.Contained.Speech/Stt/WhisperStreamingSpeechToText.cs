@@ -36,6 +36,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     private readonly ISpeechToText batchStt;
     private readonly ILogger<WhisperStreamingSpeechToText> logger;
     private readonly int autoTranscribeThresholdBytes;
+    private readonly SttFinalPassMode finalPass;
     private bool disposed;
 
     // State protected by stateLock
@@ -74,7 +75,8 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     public WhisperStreamingSpeechToText(
         ISpeechToText batchStt,
         ILogger<WhisperStreamingSpeechToText> logger,
-        int autoTranscribeThresholdBytes = DefaultAutoTranscribeThresholdBytes)
+        int autoTranscribeThresholdBytes = DefaultAutoTranscribeThresholdBytes,
+        SttFinalPassMode finalPass = SttFinalPassMode.Detailed)
     {
         this.batchStt = batchStt ?? throw new ArgumentNullException(nameof(batchStt));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -84,6 +86,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
             throw new ArgumentOutOfRangeException(nameof(autoTranscribeThresholdBytes), "Must be 0 (disabled) or positive.");
         }
         this.autoTranscribeThresholdBytes = autoTranscribeThresholdBytes;
+        this.finalPass = finalPass;
     }
 
     /// <inheritdoc />
@@ -190,15 +193,26 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
         await this.transcribeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // No prompt for the final pass — we want Whisper to decode the
-            // utterance from scratch with full audio context.
-            var detailed = await this.batchStt.TranscribeDetailedAsync(fullBuffer, prompt: null, cancellationToken).ConfigureAwait(false);
-            return detailed?.Text ?? string.Empty;
+            return await this.TranscribeFinalAsync(fullBuffer, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             this.transcribeGate.Release();
         }
+    }
+
+    private async Task<string> TranscribeFinalAsync(byte[] fullBuffer, CancellationToken cancellationToken)
+    {
+        if (this.finalPass == SttFinalPassMode.Plain)
+        {
+            var plain = await this.batchStt.TranscribeAsync(fullBuffer, cancellationToken).ConfigureAwait(false);
+            return plain ?? string.Empty;
+        }
+
+        // No prompt for the final pass — we want Whisper to decode the
+        // utterance from scratch with full audio context.
+        var detailed = await this.batchStt.TranscribeDetailedAsync(fullBuffer, prompt: null, cancellationToken).ConfigureAwait(false);
+        return detailed?.Text ?? string.Empty;
     }
 
     /// <summary>

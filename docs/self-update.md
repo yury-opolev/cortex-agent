@@ -17,6 +17,13 @@ That is the whole recipe. The script owns build → test-gate → verify → sch
 the version it just built (`Build-All` runs inside it and prints the new version). To update this
 machine to the latest `origin/main` instead of the working tree, drop `-SkipPull`.
 
+For a speech-only update that must preserve existing embeddings/reranker workloads,
+use `-NoPrune -SkipReranker`. This disables image cleanup and reranker rebuilding;
+the manifest still pins the unchanged reranker image if one is present. Speech
+sidecars are separately released: install the reviewed pinned STT/TTS image digests
+with their compose profiles after their release checks pass. Do not recreate or
+retag embeddings or reranker as part of that sidecar update.
+
 **Do not run `Build-All.ps1` first and then pass `-TargetVersion`.** `Build-All` bumps
 `version.json` on every run, so that sequence builds twice and throws the first version away.
 `-TargetVersion` is a pin over *already-built* artifacts and therefore requires `-SkipBuild`; using
