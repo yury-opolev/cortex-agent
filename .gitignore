@@ -13,6 +13,10 @@
 # Git worktrees
 .worktrees/
 
+# Python source-quality checker caches
+__pycache__/
+*.pyc
+
 # Superpowers local workflow artifacts (specs under docs/superpowers/ are tracked)
 .superpowers/
 

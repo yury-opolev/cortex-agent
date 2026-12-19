@@ -10,7 +10,9 @@ $arguments = @("check", "--root", $root, "--report", $report)
 if ($Base) { $arguments += @("--base", $Base) }
 & dotnet run --project (Join-Path $root "tools\Cortex.CodeQuality") -- @arguments
 if ($LASTEXITCODE -ne 0) { throw "C# source quality failed." }
-& python (Join-Path $root "scripts\source_quality.py") check --report (Join-Path $root "artifacts\quality\python.json")
+$pythonArguments = @("check", "--report", (Join-Path $root "artifacts\quality\python.json"))
+if ($Base) { $pythonArguments += @("--base", $Base) }
+& python (Join-Path $root "scripts\source_quality.py") @pythonArguments
 if ($LASTEXITCODE -ne 0) { throw "Python source quality failed." }
 
 if ($IncludeSpeechSidecars) {
