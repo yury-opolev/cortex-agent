@@ -23,6 +23,13 @@ namespace Cortex.Contained.Speech.Stt;
 /// </remarks>
 public sealed partial class RemoteSpeechToText : ISpeechToText
 {
+    /// <summary>
+    /// Largest PCM body the whisper-stt sidecar accepts (its default, over four minutes of 16 kHz
+    /// mono s16le). Longer audio is refused locally: the sidecar answers 413 early and may reset the
+    /// connection before the upload finishes, which would be misreported as a transport fault.
+    /// </summary>
+    public const int MaxPcmBytes = 8 * 1024 * 1024;
+
     private readonly HttpClient http;
     private readonly ILogger<RemoteSpeechToText> logger;
     private readonly ISpeechSidecarFaultListener? faultListener;
@@ -78,9 +85,9 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     /// <inheritdoc />
     public async Task<string?> TranscribeAsync(byte[] pcmData, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(pcmData);
+        ValidatePcm(pcmData);
 
-        using var response = await this.PostPcmAsync("/v1/transcribe", pcmData, prompt: null, cancellationToken)
+        using var response = await this.SendPcmAsync("/v1/transcribe", pcmData, prompt: null, cancellationToken)
             .ConfigureAwait(false);
         this.ReportOutcome("/v1/transcribe", response);
         if (response.StatusCode == HttpStatusCode.NoContent)
@@ -101,9 +108,9 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     public async Task<DetailedTranscription?> TranscribeDetailedAsync(
         byte[] pcmData, string? prompt, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(pcmData);
+        ValidatePcm(pcmData);
 
-        using var response = await this.PostPcmAsync("/v1/transcribe/detailed", pcmData, prompt, cancellationToken)
+        using var response = await this.SendPcmAsync("/v1/transcribe/detailed", pcmData, prompt, cancellationToken)
             .ConfigureAwait(false);
         this.ReportOutcome("/v1/transcribe/detailed", response);
         if (response.StatusCode == HttpStatusCode.NoContent)
@@ -128,6 +135,16 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
         return new DetailedTranscription(dto.Text, tokens);
     }
 
+    private static void ValidatePcm(byte[] pcmData)
+    {
+        ArgumentNullException.ThrowIfNull(pcmData);
+        if (pcmData.Length > MaxPcmBytes)
+        {
+            throw new ArgumentException(
+                $"PCM of {pcmData.Length} bytes exceeds the whisper-stt limit of {MaxPcmBytes} bytes.", nameof(pcmData));
+        }
+    }
+
     /// <summary>Polls <c>/health</c>; updates and returns the sidecar's readiness.</summary>
     public async Task<bool> CheckReadyAsync(CancellationToken cancellationToken = default)
     {
@@ -148,6 +165,22 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
         {
             this.ready = false;
             return false;
+        }
+    }
+
+    // Reports the client's own timeout / transport failures before rethrowing; a caller
+    // cancellation (barge-in, finalization budget) is never a sidecar fault.
+    private async Task<HttpResponseMessage> SendPcmAsync(
+        string path, byte[] pcm, string? prompt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.PostPcmAsync(path, pcm, prompt, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SpeechFaultClassifier.Report(this.faultListener, SpeechSidecar.Stt, path, ex, duringStream: false, cancellationToken);
+            throw;
         }
     }
 

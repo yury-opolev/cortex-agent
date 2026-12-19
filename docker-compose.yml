@@ -63,14 +63,19 @@ services:
     # (github.com/yury-opolev/uni-voices). The Bridge's TtsSidecarLifecycle
     # starts it on demand; profiles:[tts] keeps it out of the default up.
     #
-    # `image:` pulls the published release from GHCR (tag = 0.1.<build>); the
-    # `build:` block is a dev fallback so `docker compose build uni-voices`
-    # works from the submodule on a fresh checkout.
+    # The default image is the immutable reviewed GHCR release. For local builds,
+    # set UNIVOICES_IMAGE=uni-voices:dev before `docker compose build uni-voices`.
     profiles: [tts]
-    image: ghcr.io/yury-opolev/uni-voices:0.1
+    image: "${UNIVOICES_IMAGE:-ghcr.io/yury-opolev/uni-voices@sha256:d5b59f20ffd9b3ba76d852554a4f36c9c80f75e5d2da6b3084b1251ae4846ac2}"
     build:
       context: ./lib/uni-voices
     container_name: cortex-uni-voices
+    environment:
+      # Cortex serves English + Russian only by default: just these engines are
+      # constructed, so the Danish model is never loaded. Override to opt in, e.g.
+      # UNIVOICES_ENGINES=kokoro,roest-da,silero-v5-russian (set it for the Bridge too,
+      # reference roest-da in speech.tts.languages, then restart uni-voices and the Bridge).
+      UNIVOICES_ENGINES: "${UNIVOICES_ENGINES:-kokoro,silero-v5-russian}"
     ports:
       - "127.0.0.1:8000:8000"
     # No model-cache volumes: weights are baked into the image at build time
@@ -91,9 +96,10 @@ services:
   # Transformers whisper-large-v3-turbo on one CUDA runtime. The Bridge's
   # SttSidecarLifecycle starts it on demand; profiles:[voice] keeps it out of the
   # default `up` so idle (non-voice) sessions don't hold STT VRAM. `image:` pulls
-  # the GHCR release; `build:` is the dev fallback from the submodule.
+  # the immutable reviewed GHCR release. For local builds, set
+  # WHISPER_STT_IMAGE=whisper-stt:dev before `docker compose build stt`.
   stt:
-    image: ghcr.io/yury-opolev/whisper-stt:0.1
+    image: "${WHISPER_STT_IMAGE:-ghcr.io/yury-opolev/whisper-stt@sha256:fdc51586206090b57f63568d4762e8ef9080d1cc8b8290e5c56b37a230c075a2}"
     build:
       context: ./lib/whisper-stt
     container_name: cortex-stt

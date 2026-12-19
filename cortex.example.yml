@@ -144,6 +144,7 @@ llmProxy:
 #     engine: whisper                    # STT engine (currently only "whisper")
 #     whisperModelPath: ${LOCALAPPDATA}/Cortex/models/ggml-base.bin
 #     language: en                       # Whisper language code ("en", "auto", etc.)
+#     # finalPass: detailed              # default. "plain" = plain final transcription (partial passes keep word timing); opt-in only after an en/ru corpus comparison shows no regression
 #   tts:
 #     engine: kokoro                     # "kokoro" (default, cross-platform), "windows-sapi", or "silero"
 #     kokoroVoice: af_heart              # Kokoro voice name

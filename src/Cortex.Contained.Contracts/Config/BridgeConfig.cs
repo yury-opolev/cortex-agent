@@ -341,6 +341,11 @@ public sealed class SttConfig
     /// <summary>Optional initial prompt to bias domain vocabulary / proper
     /// nouns (e.g. "Cortex"). Empty = none. Applied on the final pass.</summary>
     public string? InitialPrompt { get; set; }
+
+    /// <summary>Final transcription pass: "detailed" (default, word-timed authoritative pass) or
+    /// "plain" (plain transcribe of the whole utterance; partial passes keep word timing). Opt-in,
+    /// enable only once an English/Russian corpus comparison shows no regression.</summary>
+    public string FinalPass { get; set; } = "detailed";
 }
 
 /// <summary>Text-to-speech engine configuration.</summary>

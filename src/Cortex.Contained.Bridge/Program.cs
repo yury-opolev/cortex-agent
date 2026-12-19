@@ -248,11 +248,7 @@ if (speechNeeded)
     // re-transcribes audio AFTER the LA-2-committed prefix (trim-by-committed-token,
     // see WhisperStreamingSpeechToText) so cost stays roughly constant regardless of
     // utterance length. The trigger self-throttles via backgroundTranscription.IsCompleted.
-    builder.Services.AddSingleton<IStreamingSpeechToText>(sp =>
-        new WhisperStreamingSpeechToText(
-            sp.GetRequiredService<ISpeechToText>(),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<WhisperStreamingSpeechToText>(),
-            autoTranscribeThresholdBytes: 8000));
+    Cortex.Contained.Bridge.Speech.StreamingSttRegistration.AddStreamingStt(builder.Services, speechConfig.Stt);
 
     // Turn detector. Registered as ITurnDetector. Uses the LiveKit ONNX model
     // when it's been downloaded (via SpeechModels.targets); otherwise falls
@@ -315,25 +311,15 @@ if (speechNeeded)
         // process, so every engine's failures count toward the same restart decision.
         var faults = sp.GetRequiredService<Cortex.Contained.Bridge.Speech.SpeechSidecarFaultRecovery>();
         HttpClient Client() => httpFactory.CreateClient("danish-tts");
-        return new List<ITtsProvider>
-        {
-            new Cortex.Contained.Speech.Tts.RemoteTtsProvider("kokoro", Client(), lf,
-            [
-                new TtsVoiceInfo("af_heart", "en", VoiceGender.Female, "American — Heart"),
-                new TtsVoiceInfo("am_adam", "en", VoiceGender.Male, "American — Adam"),
-            ], faults),
-            new Cortex.Contained.Speech.Tts.RemoteTtsProvider("roest-da", Client(), lf,
-            [
-                new TtsVoiceInfo("nic", "da", VoiceGender.Female, "Røst-v3 Danish (female)"),
-                new TtsVoiceInfo("mic", "da", VoiceGender.Male, "Røst-v3 Danish (male)"),
-            ], faults),
-            new Cortex.Contained.Speech.Tts.RemoteTtsProvider("silero-v5-russian", Client(), lf,
-            [
-                new TtsVoiceInfo("kseniya", "ru", VoiceGender.Female, "Silero RU — Kseniya"),
-                new TtsVoiceInfo("aidar", "ru", VoiceGender.Male, "Silero RU — Aidar"),
-            ], faults),
-        };
+        return Cortex.Contained.Bridge.Speech.TtsProviderCatalog.Create(
+            speechConfig.Tts.Languages.Values, Cortex.Contained.Bridge.Speech.TtsEngineProfile.FromEnvironment(), Client, lf, faults);
     });
+
+    // Probes every engine's readiness from the sidecar /health: a stopped sidecar or an
+    // engine it was not started with (UNIVOICES_ENGINES) is unavailable for routing.
+    builder.Services.AddHostedService(sp => new Cortex.Contained.Bridge.Speech.TtsReadinessProbe(
+        sp.GetRequiredService<IReadOnlyList<ITtsProvider>>(),
+        sp.GetRequiredService<ILogger<Cortex.Contained.Bridge.Speech.TtsReadinessProbe>>()));
 
     // Register ITextToSpeech: always composite (auto-detect language, route to correct provider)
     builder.Services.AddSingleton<ITextToSpeech>(sp =>
@@ -1066,18 +1052,7 @@ builder.Services.AddHttpClient("stt-sidecar", c =>
     c.Timeout = TimeSpan.FromSeconds(60);
 });
 
-// Resolvable singleton so the readiness probe shares the SAME provider instance
-// that lands in the IReadOnlyList<ITtsProvider> list. Dispose is a no-op on the
-// provider (it doesn't own the injected HttpClient), so being both a DI singleton
-// and a member of CompositeTtsEngine's disposed list is safe.
-builder.Services.AddSingleton<Cortex.Contained.Speech.Tts.RoestDanishTtsProvider>(sp =>
-    new Cortex.Contained.Speech.Tts.RoestDanishTtsProvider(
-        sp.GetRequiredService<IHttpClientFactory>().CreateClient("danish-tts"),
-        sp.GetRequiredService<ILoggerFactory>()));
-
-// Background probe that polls /health so the provider's live IsReady reflects the
-// on-demand sidecar's actual state for CompositeTtsEngine's synth-time routing.
-builder.Services.AddHostedService<Cortex.Contained.Bridge.Speech.DanishTtsReadinessProbe>();
+// The TTS providers and their readiness probe are registered with the voice pipeline above.
 
 // One DockerComposeCommandRunner instance backs both sidecar seams (TTS + STT),
 // sharing the underlying `docker compose` shell-out.
@@ -1095,7 +1070,7 @@ builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.IRerankerComposeRun
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.DanishTtsLifecycle>();
 // Restarts uni-voices / whisper-stt when they report healthy but fail every request
 // (poisoned CUDA context) — otherwise voice stays dead until someone notices by ear.
-builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.SpeechSidecarFaultRecovery>();
+Cortex.Contained.Bridge.Speech.SpeechSidecarRecoveryRegistration.AddSpeechSidecarRecovery(builder.Services);
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.SttSidecarLifecycle>();
 builder.Services.AddSingleton(sp => new Cortex.Contained.Bridge.Speech.EmbeddingsSidecarLifecycle(
     sp.GetRequiredService<Cortex.Contained.Bridge.Speech.IEmbeddingsComposeRunner>(),

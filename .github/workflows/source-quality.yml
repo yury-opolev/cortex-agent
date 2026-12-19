@@ -23,6 +23,8 @@ jobs:
           python-version: "3.11"
       - name: Test Python source checker
         run: python -m unittest discover -s tests\source_quality -p test_source_quality.py
+      - name: Test deployment workload preservation
+        run: python -m unittest discover -s tests\deployment -p test_build_options.py
       - name: Check first-party Python and baseline ratchet
         env:
           QUALITY_BASE: ${{ github.event.pull_request.base.sha }}

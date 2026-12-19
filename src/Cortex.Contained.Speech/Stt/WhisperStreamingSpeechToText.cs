@@ -36,6 +36,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     private readonly ISpeechToText batchStt;
     private readonly ILogger<WhisperStreamingSpeechToText> logger;
     private readonly int autoTranscribeThresholdBytes;
+    private readonly SttFinalPassMode finalPass;
     private bool disposed;
 
     // State protected by stateLock
@@ -63,6 +64,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
 
     // Audio buffer (protected by stateLock). Holds all PCM since last Reset.
     private readonly List<byte> audioBuffer = new();
+    private long totalAccepted; // cumulative; the buffer always holds the last audioBuffer.Count of it
 
     // Serializes calls into the underlying batch Whisper to match its internal gate.
     private readonly SemaphoreSlim transcribeGate = new(1, 1);
@@ -74,7 +76,8 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     public WhisperStreamingSpeechToText(
         ISpeechToText batchStt,
         ILogger<WhisperStreamingSpeechToText> logger,
-        int autoTranscribeThresholdBytes = DefaultAutoTranscribeThresholdBytes)
+        int autoTranscribeThresholdBytes = DefaultAutoTranscribeThresholdBytes,
+        SttFinalPassMode finalPass = SttFinalPassMode.Detailed)
     {
         this.batchStt = batchStt ?? throw new ArgumentNullException(nameof(batchStt));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -84,6 +87,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
             throw new ArgumentOutOfRangeException(nameof(autoTranscribeThresholdBytes), "Must be 0 (disabled) or positive.");
         }
         this.autoTranscribeThresholdBytes = autoTranscribeThresholdBytes;
+        this.finalPass = finalPass;
     }
 
     /// <inheritdoc />
@@ -103,6 +107,7 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
         lock (this.stateLock)
         {
             this.audioBuffer.AddRange(copy);
+            this.totalAccepted += copy.Length;
 
             if (this.autoTranscribeThresholdBytes <= 0)
             {
@@ -169,35 +174,47 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     {
         ObjectDisposedException.ThrowIf(this.disposed, this);
 
-        // Wait for any background transcription from AcceptAudio to finish so it
-        // doesn't race the final pass, then run one authoritative pass on the
-        // FULL audio buffer (ignoring the trim cursor — the final transcription
-        // dispatched to the agent must always come from the highest-quality
-        // single-shot pass over the complete utterance).
-        await WaitForPendingTranscriptionAsync().ConfigureAwait(false);
-
+        // Detach the utterance (audio + LA-2 state) and bump the epoch BEFORE any wait or
+        // network call: audio that arrives while we decode belongs to the NEXT utterance,
+        // and a still-running partial pass for this one can no longer write back into it.
+        // The full detached buffer gets one authoritative pass (ignoring the trim cursor —
+        // the transcription dispatched to the agent must always come from the
+        // highest-quality single-shot pass over the complete utterance).
         byte[] fullBuffer;
         lock (this.stateLock)
         {
-            if (this.audioBuffer.Count == 0)
-            {
-                return string.Empty;
-            }
             fullBuffer = this.audioBuffer.ToArray();
+            this.ClearUtteranceLocked();
+        }
+
+        if (fullBuffer.Length == 0)
+        {
+            return string.Empty;
         }
 
         await this.transcribeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // No prompt for the final pass — we want Whisper to decode the
-            // utterance from scratch with full audio context.
-            var detailed = await this.batchStt.TranscribeDetailedAsync(fullBuffer, prompt: null, cancellationToken).ConfigureAwait(false);
-            return detailed?.Text ?? string.Empty;
+            return await this.TranscribeFinalAsync(fullBuffer, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             this.transcribeGate.Release();
         }
+    }
+
+    private async Task<string> TranscribeFinalAsync(byte[] fullBuffer, CancellationToken cancellationToken)
+    {
+        if (this.finalPass == SttFinalPassMode.Plain)
+        {
+            var plain = await this.batchStt.TranscribeAsync(fullBuffer, cancellationToken).ConfigureAwait(false);
+            return plain ?? string.Empty;
+        }
+
+        // No prompt for the final pass — we want Whisper to decode the
+        // utterance from scratch with full audio context.
+        var detailed = await this.batchStt.TranscribeDetailedAsync(fullBuffer, prompt: null, cancellationToken).ConfigureAwait(false);
+        return detailed?.Text ?? string.Empty;
     }
 
     /// <summary>
@@ -555,21 +572,58 @@ public sealed partial class WhisperStreamingSpeechToText : IStreamingSpeechToTex
     private partial void LogBackgroundTranscriptionFailed(string errorMessage);
 
     /// <inheritdoc />
+    public long BytesAccepted
+    {
+        get
+        {
+            lock (this.stateLock)
+            {
+                return this.totalAccepted;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void DiscardThrough(long mark)
+    {
+        ObjectDisposedException.ThrowIf(this.disposed, this);
+
+        lock (this.stateLock)
+        {
+            var bufferStart = this.totalAccepted - this.audioBuffer.Count;
+            var drop = (int)Math.Clamp(mark - bufferStart, 0, this.audioBuffer.Count);
+            if (drop == 0)
+            {
+                return;
+            }
+
+            var kept = this.audioBuffer.GetRange(drop, this.audioBuffer.Count - drop);
+            this.ClearUtteranceLocked();
+            this.audioBuffer.AddRange(kept);
+        }
+    }
+
+    /// <inheritdoc />
     public void Reset()
     {
         ObjectDisposedException.ThrowIf(this.disposed, this);
 
         lock (this.stateLock)
         {
-            this.audioBuffer.Clear();
-            this.committedText = string.Empty;
-            this.provisionalText = string.Empty;
-            this.lastFullOutput = string.Empty;
-            this.bytesAtLastTrigger = 0;
-            this.bytesCommittedThrough = 0;
-            this.committedTextAccumulator = string.Empty;
-            this.resetEpoch++;
+            this.ClearUtteranceLocked();
         }
+    }
+
+    private void ClearUtteranceLocked()
+    {
+        this.audioBuffer.Clear();
+        this.committedText = string.Empty;
+        this.provisionalText = string.Empty;
+        this.lastFullOutput = string.Empty;
+        this.bytesAtLastTrigger = 0;
+        this.bytesCommittedThrough = 0;
+        this.committedTextAccumulator = string.Empty;
+        this.resetEpoch++;
     }
 
     /// <inheritdoc />

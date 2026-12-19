@@ -185,6 +185,60 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task ValidatedNoSpeech_IsNeutralAndPlaysNeitherAudioNorNotice()
+    {
+        var sink = new RecordingAudioSink();
+        var tts = Substitute.For<ITextToSpeech>();
+        tts.OutputFormat.Returns(AudioFormat.Silero);
+        tts.SynthesizeAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(TtsAudio.NoSpeech);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = AudioFormat.Silero.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance);
+
+        p.TryEnqueue("?!");
+        await Task.Delay(400);
+
+        await tts.Received(1).SynthesizeAsync("?!", Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        Assert.Empty(sink.Frames);
+    }
+
+    private static ITtsProvider FakeProvider(string name, string language, Func<byte[]> audio)
+    {
+        var provider = Substitute.For<ITtsProvider>();
+        provider.Name.Returns(name);
+        provider.Voices.Returns([new TtsVoiceInfo("voice", language, VoiceGender.Female)]);
+        provider.IsReady.Returns(true);
+        provider.OutputFormat.Returns(AudioFormat.Silero);
+        provider.SynthesizeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(audio()));
+        return provider;
+    }
+
+    [Fact]
+    public async Task CompositeNoSpeechFromRussianProvider_PlaysNoNoticeAndNeverUsesTheDefaultVoice()
+    {
+        var russian = FakeProvider("silero-v5-russian", "ru", () => TtsAudio.NoSpeech);
+        var english = FakeProvider("kokoro", "en", () => new byte[] { 0, 1 });
+        var configs = new Dictionary<string, Cortex.Contained.Speech.Tts.LanguageVoiceConfig>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ru"] = new Cortex.Contained.Speech.Tts.LanguageVoiceConfig { MaleVoice = "silero-v5-russian:voice", FemaleVoice = "silero-v5-russian:voice" },
+            ["en"] = new Cortex.Contained.Speech.Tts.LanguageVoiceConfig { MaleVoice = "kokoro:voice", FemaleVoice = "kokoro:voice" },
+        };
+        using var tts = new Cortex.Contained.Speech.Tts.CompositeTtsEngine(
+            [russian, english], "en", VoiceGender.Female, configs, NullLogger<Cortex.Contained.Speech.Tts.CompositeTtsEngine>.Instance);
+        var sink = new RecordingAudioSink();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = AudioFormat.Silero.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance);
+
+        p.TryEnqueue("Привет, как дела?");
+        await Task.Delay(500);
+
+        await russian.Received(1).SynthesizeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await english.DidNotReceive().SynthesizeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        Assert.Empty(sink.Frames);
+    }
+
+    [Fact]
     public async Task AllSynthesisFails_NoticePlaysAtMostOncePerResponse()
     {
         // Two failing sentences in one response → the notice plays exactly once.

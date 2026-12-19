@@ -138,7 +138,9 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
             // A resolved engine that returned nothing (e.g. the sidecar 5xx'd) would
             // otherwise leave the user with silence. Retry once on the default-language
             // voice — unless we were already on it.
+            // NoSpeech (validated unpronounceable text) is a deliberate outcome, not a failure to retry.
             if (pcm.Length == 0
+                && !TtsAudio.IsNoSpeech(pcm)
                 && !string.Equals(language, this.defaultLanguage, StringComparison.OrdinalIgnoreCase)
                 && this.languageVoiceMap.TryGetValue(this.defaultLanguage, out var fallback)
                 && fallback.Provider.IsReady)
@@ -152,7 +154,7 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
             async Task<byte[]> SynthesizeOneAsync(ITtsProvider p, string voice, CancellationToken ct)
             {
                 var audio = await p.SynthesizeAsync(text, voice, ct).ConfigureAwait(false);
-                if (p.OutputFormat.SampleRate != AudioFormat.Silero.SampleRate)
+                if (p.OutputFormat.SampleRate != AudioFormat.Silero.SampleRate && !TtsAudio.IsNoSpeech(audio))
                 {
                     audio = AudioConverter.Resample(audio, p.OutputFormat.SampleRate, AudioFormat.Silero.SampleRate);
                 }
@@ -186,6 +188,7 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
             // partial-then-fail is not "zero audio", and re-synthesizing would double-play
             // the prefix already yielded, so the emittedAny flag suppresses fallback then.
             var emittedAny = false;
+            var noSpeech = false;
             await foreach (var chunk in StreamResampledAsync(provider, voiceName, cancellationToken).ConfigureAwait(false))
             {
                 if (chunk.Length > 0)
@@ -193,10 +196,13 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
                     emittedAny = true;
                 }
 
+                noSpeech |= TtsAudio.IsNoSpeech(chunk);
+
                 yield return chunk;
             }
 
             if (!emittedAny
+                && !noSpeech
                 && !string.Equals(language, this.defaultLanguage, StringComparison.OrdinalIgnoreCase)
                 && this.languageVoiceMap.TryGetValue(this.defaultLanguage, out var fallback)
                 && fallback.Provider.IsReady)
@@ -215,7 +221,7 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
                 var sourceSampleRate = p.OutputFormat.SampleRate;
                 await foreach (var chunk in p.SynthesizeStreamingAsync(text, voice, ct).ConfigureAwait(false))
                 {
-                    yield return needsResample
+                    yield return needsResample && !TtsAudio.IsNoSpeech(chunk)
                         ? AudioConverter.Resample(chunk, sourceSampleRate, AudioFormat.Silero.SampleRate)
                         : chunk;
                 }

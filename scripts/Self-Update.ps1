@@ -43,6 +43,12 @@
     on a machine without them they fail for environmental reasons and would block every deploy.
     The gate runs every *.Tests project regardless.
 
+.PARAMETER NoPrune
+    Disable build-time image cleanup, preserving unrelated local images.
+
+.PARAMETER SkipReranker
+    Preserve the existing reranker image during a speech-only update.
+
 .PARAMETER TargetVersion
     Pin the exact version to deploy. This is a guard over ALREADY-BUILT artifacts, so it requires
     -SkipBuild: a build always mints a NEW version (Build-All bumps version.json), which by
@@ -65,6 +71,8 @@ param(
     [switch]$SkipTests,
     [switch]$IncludeEvals,
     [switch]$SkipPull,
+    [switch]$NoPrune,
+    [switch]$SkipReranker,
     [switch]$RollbackDrill,
     [int]$DelaySeconds = 45,
     [string]$TaskName = 'CortexSelfUpdate',
@@ -328,6 +336,8 @@ try {
     if (-not $SkipBuild) {
         Say "building (Build-All)..."
         $buildArgs = @{}
+        if ($NoPrune) { $buildArgs['NoPrune'] = $true }
+        if ($SkipReranker) { $buildArgs['SkipReranker'] = $true }
         if ($CertThumbprint) { $buildArgs['CertThumbprint'] = $CertThumbprint }
         & (Join-Path $PSScriptRoot 'Build-All.ps1') @buildArgs
         if ($LASTEXITCODE -ne 0) { throw "Build-All failed." }
