@@ -99,7 +99,7 @@ services:
   # the immutable reviewed GHCR release. For local builds, set
   # WHISPER_STT_IMAGE=whisper-stt:dev before `docker compose build stt`.
   stt:
-    image: "${WHISPER_STT_IMAGE:-ghcr.io/yury-opolev/whisper-stt@sha256:fdc51586206090b57f63568d4762e8ef9080d1cc8b8290e5c56b37a230c075a2}"
+    image: "${WHISPER_STT_IMAGE:-ghcr.io/yury-opolev/whisper-stt@sha256:ba40fe36003d4602613efb2e1a849e3074f84c6ba490bb73936880ab69d77585}"
     build:
       context: ./lib/whisper-stt
     container_name: cortex-stt
