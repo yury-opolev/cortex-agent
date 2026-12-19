@@ -11,16 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class DeploymentBuildOptionsTests(unittest.TestCase):
     def test_build_checker_is_not_part_of_self_contained_product_publish(self):
-        with TemporaryDirectory() as output:
-            completed = subprocess.run(
-                ["dotnet", "publish",
-                 str(ROOT / "src" / "Cortex.Contained.Launcher" /
-                     "Cortex.Contained.Launcher.csproj"),
-                 "--configuration", "Release", "--runtime", "win-x64",
-                 "--self-contained", "true", "--output", output, "--verbosity", "quiet"],
-                capture_output=True, text=True, timeout=300)
-            self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
-            self.assertEqual([], list(Path(output).rglob("Cortex.CodeQuality*")))
+        for project in ("Cortex.Contained.Launcher", "Cortex.Contained.Bridge"):
+            with self.subTest(project=project), TemporaryDirectory() as output:
+                completed = subprocess.run(
+                    ["dotnet", "publish", str(ROOT / "src" / project / f"{project}.csproj"),
+                     "--configuration", "Release", "--runtime", "win-x64",
+                     "--self-contained", "true", "--output", output, "--verbosity", "quiet"],
+                    capture_output=True, text=True, timeout=300)
+                self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+                self.assertEqual([], list(Path(output).rglob("Cortex.CodeQuality*")))
 
     def test_released_speech_images_are_pinned_by_digest(self):
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
