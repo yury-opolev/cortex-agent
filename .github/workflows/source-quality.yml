@@ -23,6 +23,8 @@ jobs:
           python-version: "3.11"
       - name: Test Python source checker
         run: python -m unittest discover -s tests\source_quality -p test_source_quality.py
+      - name: Initialize public Bridge build dependencies
+        run: git submodule update --init --recursive lib\Discord.Net lib\silero-sharp lib\voice-id
       - name: Test deployment workload preservation
         run: python -m unittest discover -s tests\deployment -p test_build_options.py
       - name: Check first-party Python and baseline ratchet
