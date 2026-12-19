@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -9,6 +10,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DeploymentBuildOptionsTests(unittest.TestCase):
+    def test_released_speech_images_are_pinned_by_digest(self):
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        images = (("stt", "whisper-stt", "WHISPER_STT_IMAGE"),
+                  ("uni-voices", "uni-voices", "UNIVOICES_IMAGE"))
+        for service, image, variable in images:
+            with self.subTest(service=service):
+                block = re.search(
+                    rf"(?ms)^  {service}:\n(.*?)(?=^  [a-z][\w-]*:|\Z)", compose)
+                self.assertIsNotNone(block)
+                self.assertRegex(
+                    block.group(1),
+                    rf'(?m)^    image: "\$\{{{variable}:-ghcr\.io/yury-opolev/'
+                    rf'{image}@sha256:[0-9a-f]{{64}}\}}"$')
+
     def test_speech_update_preserves_reranker_and_disables_image_pruning(self):
         with TemporaryDirectory() as folder:
             scripts = Path(folder)

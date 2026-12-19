@@ -24,6 +24,12 @@ sidecars are separately released: install the reviewed pinned STT/TTS image dige
 with their compose profiles after their release checks pass. Do not recreate or
 retag embeddings or reranker as part of that sidecar update.
 
+The compose defaults pin STT/TTS by immutable release digest, and the submodules
+pin their reviewed source revisions. For a local sidecar build only, override
+`WHISPER_STT_IMAGE=whisper-stt:dev` or `UNIVOICES_IMAGE=uni-voices:dev` before
+running `docker compose build stt` or `docker compose build uni-voices`.
+Remove those development overrides before a released deployment.
+
 **Do not run `Build-All.ps1` first and then pass `-TargetVersion`.** `Build-All` bumps
 `version.json` on every run, so that sequence builds twice and throws the first version away.
 `-TargetVersion` is a pin over *already-built* artifacts and therefore requires `-SkipBuild`; using
@@ -40,7 +46,7 @@ wrong artifacts.
 
 ## The test gate
 
-The gate runs every `tests/*.Tests` project — currently 10, ~4200 tests.
+The gate runs every `tests/*.Tests` project.
 
 The live-LLM **evaluation** suites (`Cortex.Contained.Evals`, `Cortex.Contained.ScenarioEvals`) are
 **excluded by default**: they call real providers and require `EVAL_LLM_API_KEY` /
