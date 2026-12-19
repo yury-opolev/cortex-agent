@@ -79,4 +79,43 @@ public sealed class RemoteSpeechToTextFaultTests
 
         Assert.InRange(Assert.Single(listener.StatusCodes), 500, 599);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PcmOverTheSidecarLimit_IsRejectedBeforeSendingAndIsNotASidecarFault(bool detailed)
+    {
+        var listener = new TypedFaultRecorder();
+        var sends = 0;
+        var sut = Make((_, _) =>
+        {
+            sends++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestEntityTooLarge));
+        }, listener);
+        var tooBig = new byte[RemoteSpeechToText.MaxPcmBytes + 1];
+
+        await Assert.ThrowsAsync<ArgumentException>(() => detailed
+            ? sut.TranscribeDetailedAsync(tooBig, null)
+            : sut.TranscribeAsync(tooBig));
+
+        Assert.Equal(0, sends);
+        Assert.Empty(listener.Faults);
+        Assert.Empty(listener.StatusFaults);
+        Assert.Empty(listener.Successes);
+    }
+
+    [Fact]
+    public async Task PcmExactlyAtTheLimit_IsStillSent()
+    {
+        var sends = 0;
+        var sut = Make((_, _) =>
+        {
+            sends++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        }, new TypedFaultRecorder());
+
+        Assert.Null(await sut.TranscribeAsync(new byte[RemoteSpeechToText.MaxPcmBytes]));
+
+        Assert.Equal(1, sends);
+    }
 }
