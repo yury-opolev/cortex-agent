@@ -41,10 +41,12 @@ cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collecto
         → TTS (uni-voices; first chunk at a clause mark ≥ 30 chars, then sentences, en/ru by script)
         → PlaybackGate (≤ 0.2 s ahead of real time) → 48 kHz PCM ─► Bridge → Opus
    a tool round silent for 1.5 s → one cached cue ("One moment." / "Секунду.")
-   speech over the reply → reply paused; ≥ 2 words or ≥ 0.7 s → interrupted {playedText}
+   speech over the reply → reply paused; a floor word (stop/wait/no/стоп/нет), ≥ 2 words or ≥ 0.7 s → interrupted {playedText}
         → Bridge aborts the generation (or, in a tool round, discards it to its completion)
         and records what was heard (OnTurnInterrupted, "…"); otherwise the reply resumes and the
-        backchannel is not a turn
+        backchannel (an utterance of only uh-huh/yeah/угу/да да…, classified as a whole, not by word
+        count) is not a turn; noise while the agent is still thinking (bot silent, tool round) holds
+        the gate and interrupts only on a transcript, so it cannot lose the reply
    proactive speech (greeting, reminders, ring drain, error notices, wizard prompts) → speak
         → played when no user turn is open, no agent turn active and nothing plays
 ```
@@ -76,7 +78,7 @@ unreachable (at join or mid-session) the Bridge says "I can't hear you right now
 (`docker compose restart dialog`), and reconnects after 1, 2, 4, 8, 16, 30, 30, 30 s, restarting it
 once more on the fourth attempt; then it gives up until the owner joins again. A turn lost with the
 socket is aborted. A generation interrupted during a tool round is discarded until its completion
-(the agent always completes such a reply; 60 s bound if the completion is lost). When the owner
+(the agent always completes such a reply); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation and dispatches the turn; the old output stays discarded until its completion. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
 joins, the warm-up also starts cortex-dialog if it is not running.
 
 ## Configuration of the sidecar
@@ -127,7 +129,7 @@ after (longer than the silence cap); a fake agent answers every
 `endOfSpeechToTranscriptMs` median, every speech clip exactly one `user_turn`, no `user_turn`
 for a non-speech clip.
 
-With `--barge-in` the harness also plays seven synthesized backchannels and three corpus
+With `--barge-in` the harness also plays seven synthesized backchannels, "Stop." / "Стоп." and three corpus
 utterances per language over a long reply; the P2 gate additionally needs no false interruption
 (a backchannel that interrupted the reply or became a turn) and no missed interruption. Results:
 `docs/superpowers/results/2026-12-21-voice-p0-offline-gate.md` (P0) and

@@ -49,3 +49,22 @@ First audio after the turn with the reply streamed at 60 ms/word: 684 ms clause-
 
 - Synthesized "Uh-huh." is sometimes transcribed as two words and so committed as an interruption (the known failure; the rule was not lowered).
 - No live session was run.
+
+
+## Re-run after the review fixes — 2026-12-21 (image 0.1.6)
+
+Image `ghcr.io/yury-opolev/cortex-dialog:0.1.6@sha256:e54c6baa…c970`, now pinned in `docker-compose.yml`: 0.1.5 (`@sha256:64d93c80…2bc2b`) carries the review fixes (phrase-based backchannel classifier, hold while the agent thinks, clause-first reset on flush); 0.1.6 adds only the harness scenarios "Stop." / "Стоп." (no runtime change). Same procedure as above: temporary container `cortex-dialog-gate` on `cortex-contained_cortex-internal` (127.0.0.1:5401, removed afterwards), harness from the same image, same corpus and legacy baseline, two runs. Reports: `dialog-harness-p2fix-r1.json` / `-r2.json` (in `artifacts/voice`), summarized in the `.json` next to this file under `reviewFixRerun`.
+
+| Scenario | Run 1 | Run 2 |
+|---|---|---|
+| backchannels (7: Yeah., Mm-hmm., Okay., Uh-huh., Ага., Угу., Да.) | 6 resumed; **"Uh-huh." committed as an interruption** | **7 resumed**, none interrupted, no extra user turn |
+| real interruptions (en/002–004, ru/001–003) | all 6 committed (2 user turns) | all 6 committed |
+| **"Stop."** (new, English) | committed as an interruption | committed as an interruption |
+| "Стоп." (new, Russian, 0.475 s) | missed: no VAD start at all | missed: no VAD start at all |
+
+Latency on this run (the machine and the speech sidecars were slower than for the first gate): EOS→user_turn median / p90 1244 / 1477 ms · 1286 / 1562 ms, EOS→first audio 1846 / 2074 · 1864 / 2222 ms, 0 lost, 0 false turns; both are well under the 2674 ms target (the harness `gatePassed` is false only because of the barge-in items above).
+
+What the two remaining items are (diagnosed against the live STT and the sidecar's Silero VAD):
+
+- "Uh-huh.": uni-voices' synthesized "Uh-huh." is transcribed by STT as "えはい" (3 of 4 probes, a one-word, non-lexicon result that resumes) or "Eh, hi." (1 of 4, two words, so it takes the floor). The classifier is correct for "Uh huh." / "Uh-huh." / "uh"+"huh"; the flip is STT mishearing a synthetic clip, so run 1 failed and run 2 passed, as before the fix (it is now an STT artefact, not the word-count rule).
+- "Стоп.": STT returns "Стоп!" and the classifier takes the floor, but the 0.475 s synthesized word gives Silero only 7 frames above the 0.7 confidence against the 0.2 s start window, so the VAD never starts a user turn (no log line, the reply plays to its end). "Stop." (1.3 s synthesized) is detected and interrupts. Short Russian single-word stops may therefore need a shorter `DIALOG_VAD_START_SECS`; not changed here.
