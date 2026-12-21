@@ -1488,29 +1488,14 @@ builder.Services.AddSingleton(sp => new StateSnapshotBuilder(
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<StateSnapshotBuilder>>()));
 
-// --- Working memory (Phase 3, docs/working-memory.md): shared threads + Part B + cache/tail switches, all runtime-switchable ---
+// --- Ambient mode (docs/working-memory.md): shared working-memory threads + the post-reply verbatim window, always on ---
 builder.Services.Configure<WorkingMemoryOptions>(builder.Configuration.GetSection(WorkingMemoryOptions.SectionName));
-builder.Services.AddSingleton(sp => new ExperimentSettingsStore(
-    Path.Combine(stateRoot, "experiments-settings.json"),
-    sp.GetRequiredService<ILogger<ExperimentSettingsStore>>()));
-builder.Services.AddSingleton(sp =>
-{
-    var baseline = sp.GetRequiredService<IOptionsMonitor<WorkingMemoryOptions>>();
-    var overrides = sp.GetRequiredService<ExperimentSettingsStore>();
-    return new ExperimentSettingsProvider(() => baseline.CurrentValue, () => overrides.Current);
-});
 builder.Services.AddSingleton<Func<WorkingMemoryOptions>>(sp =>
 {
-    var provider = sp.GetRequiredService<ExperimentSettingsProvider>();
-    return () => provider.Current;
+    var options = sp.GetRequiredService<IOptionsMonitor<WorkingMemoryOptions>>();
+    return () => options.CurrentValue;
 });
-builder.Services.AddSingleton<IWorkingMemoryStore>(sp =>
-{
-    var messageStore = sp.GetRequiredService<MessageStore>();
-    var effectiveOptions = sp.GetRequiredService<Func<WorkingMemoryOptions>>();
-    messageStore.WorkingMemoryEnabled = () => effectiveOptions().Enabled;
-    return messageStore;
-});
+builder.Services.AddSingleton<IWorkingMemoryStore>(sp => sp.GetRequiredService<MessageStore>());
 builder.Services.AddSingleton<IWorkingMemoryReflector>(sp => new WorkingMemoryReflector(
     sp.GetRequiredService<ILlmClient>(),
     sp.GetRequiredService<IModelProvider>(),
@@ -1536,9 +1521,9 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexSection>>(),
     sp.GetRequiredService<IStorageState>()));
 
-// --- Rich system prompt (replay setting S1, experiment switch richSystemPrompt): every memory title + the full skills ---
+// --- Rich system prompt (ambient mode, private channels): every memory title + the full skills ---
 // One generation counter is invalidated by every change that must reach the prompt (deletes, title edits, index clears,
-// purges, skill writes, the nightly memory_index step, the switch going on); the snapshot is rebuilt lazily on the next turn.
+// purges, skill writes, the nightly memory_index step); the snapshot is rebuilt lazily on the next turn.
 builder.Services.AddSingleton(sp =>
 {
     var generation = new Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration(
@@ -1576,7 +1561,6 @@ builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.R
     sp.GetRequiredService<ILogger<Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot>>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.RichPrompt.RichSystemPromptSection(
     sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptSnapshot>(),
-    () => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().RichSystemPrompt,
     channelId => sp.GetRequiredService<Func<WorkingMemoryOptions>>()().IsPrivateChannel(channelId),
     sp.GetRequiredService<IStorageState>()));
 builder.Services.AddSingleton(sp => new Cortex.Contained.Agent.Host.MemoryIndex.MemoryIndexControlService(
@@ -1590,11 +1574,9 @@ builder.Services.AddSingleton<Cortex.Contained.Agent.Host.MemoryIndex.IMemoryInd
 builder.Services.AddSingleton(sp => new WorkingMemoryControlService(
     sp.GetRequiredService<IWorkingMemoryStore>(),
     sp.GetRequiredService<IWorkingMemoryRuntime>(),
-    sp.GetRequiredService<ExperimentSettingsStore>(),
     sp.GetRequiredService<Func<WorkingMemoryOptions>>(),
     sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<IStorageState>(),
-    sp.GetRequiredService<Cortex.Contained.Agent.Host.RichPrompt.RichPromptGeneration>()));
+    sp.GetRequiredService<IStorageState>()));
 
 builder.Services.AddSingleton(sp =>
     new AgentRuntime(

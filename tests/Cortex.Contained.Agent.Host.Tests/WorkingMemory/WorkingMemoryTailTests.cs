@@ -31,15 +31,6 @@ public sealed class WorkingMemoryTailTests
         Assert.Contains("- Gym session · discord-voice · touched 2m ago: Day B", block, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task RenderAsync_Disabled_ReturnsNullWithoutReading()
-    {
-        this.options = MindOptions(o => o.Enabled = false);
-
-        Assert.Null(await RenderAsync(this.Tail()));
-        await this.store.DidNotReceiveWithAnyArgs().GetLatestWorkingMemoryAsync(default);
-    }
-
     [Theory]
     [InlineData("discord-guild", "discord-guild")]
     [InlineData("subagent-t1", "discord-dm")]
@@ -68,17 +59,5 @@ public sealed class WorkingMemoryTailTests
 
         this.store.GetLatestWorkingMemoryAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException<WorkingMemoryVersion?>(new InvalidOperationException("db")));
         Assert.Null(await RenderAsync(this.Tail()));
-    }
-
-    [Fact]
-    public void Placement_FollowsTheOptions_EvenWhenPartAIsOff()
-    {
-        this.options = MindOptions(o =>
-        {
-            o.Enabled = false;
-            o.TailPlacement = Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.Before;
-        });
-
-        Assert.Equal(Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.Before, this.Tail().Placement);
     }
 }

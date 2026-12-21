@@ -11,12 +11,6 @@ public interface IWorkingMemoryAgentClient
 
     /// <summary>Clear.</summary>
     Task<WorkingMemoryClearResultDto> ClearAsync(CancellationToken cancellationToken);
-
-    /// <summary>Effective switches.</summary>
-    Task<ExperimentSettingsDto> GetExperimentsAsync(CancellationToken cancellationToken);
-
-    /// <summary>Switch change.</summary>
-    Task<ExperimentSettingsUpdateResultDto> UpdateExperimentsAsync(ExperimentSettingsPatchDto patch, CancellationToken cancellationToken);
 }
 
 /// <summary>Adapts a connected <see cref="HubClient"/> to <see cref="IWorkingMemoryAgentClient"/>.</summary>
@@ -30,10 +24,4 @@ public sealed class HubWorkingMemoryAgentClient(HubClient client) : IWorkingMemo
 
     /// <inheritdoc />
     public Task<WorkingMemoryClearResultDto> ClearAsync(CancellationToken cancellationToken) => client.ClearWorkingMemoryAsync(cancellationToken);
-
-    /// <inheritdoc />
-    public Task<ExperimentSettingsDto> GetExperimentsAsync(CancellationToken cancellationToken) => client.GetExperimentSettingsAsync(cancellationToken);
-
-    /// <inheritdoc />
-    public Task<ExperimentSettingsUpdateResultDto> UpdateExperimentsAsync(ExperimentSettingsPatchDto patch, CancellationToken cancellationToken) => client.SetExperimentSettingsAsync(patch, cancellationToken);
 }

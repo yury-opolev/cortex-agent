@@ -10,7 +10,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Agent.Host.Tests.Agent;
 
-/// <summary>The rich system prompt (eval S1): last in the cached system prompt, replacing the compact index, private channels only.</summary>
+/// <summary>The rich system prompt (ambient mode, eval S1): last in the cached system prompt, replacing the compact index, private channels only.</summary>
 public sealed class PromptAssemblerRichPromptTests : IDisposable
 {
     private const string Dm = "discord-dm";
@@ -19,7 +19,6 @@ public sealed class PromptAssemblerRichPromptTests : IDisposable
     private readonly FakeRichPromptSource source = new();
     private readonly RichPromptGeneration generation = new();
     private readonly RichPromptSnapshot snapshot;
-    private bool richOn = true;
     private bool memoryEnabled = true;
 
     public PromptAssemblerRichPromptTests()
@@ -49,7 +48,7 @@ public sealed class PromptAssemblerRichPromptTests : IDisposable
             NullLogger<PromptAssembler>.Instance,
             memoryNote: () => this.memoryEnabled,
             memoryIndex: new MemoryIndexSection(this.indexStore, IsPrivate, NullLogger<MemoryIndexSection>.Instance),
-            richPrompt: new RichSystemPromptSection(this.snapshot, () => this.richOn, IsPrivate));
+            richPrompt: new RichSystemPromptSection(this.snapshot, IsPrivate));
     }
 
     private async Task<string> SystemAsync(string? channelId, string? suffix = null)
@@ -61,7 +60,7 @@ public sealed class PromptAssemblerRichPromptTests : IDisposable
     private async Task<string> ComposedAsync(bool includeTitles) => (await this.snapshot.GetAsync(CancellationToken.None))!.Compose(includeTitles);
 
     [Fact]
-    public async Task SwitchOn_PrivateChannel_AppendsTitlesAndSkills_InsteadOfTheCompactIndex()
+    public async Task PrivateChannel_AppendsTitlesAndSkills_InsteadOfTheCompactIndex()
     {
         var system = await this.SystemAsync(Dm);
 
@@ -76,24 +75,12 @@ public sealed class PromptAssemblerRichPromptTests : IDisposable
     [InlineData("discord-guild")]
     [InlineData("some-unknown-channel")]
     [InlineData(null)]
-    public async Task SwitchOn_GuildAndUnknownChannels_GetTodaysPrompt_AndNothingIsListed(string? channelId)
+    public async Task GuildAndUnknownChannels_GetTheCompactPrompt_AndNothingIsListed(string? channelId)
     {
         var system = await this.SystemAsync(channelId);
 
         Assert.DoesNotContain(RichPromptRenderer.TitlesHeading, system, StringComparison.Ordinal);
         Assert.DoesNotContain(RichPromptText.SkillsHeading, system, StringComparison.Ordinal);
-        Assert.Equal(0, this.source.ListCalls);
-    }
-
-    [Fact]
-    public async Task SwitchOff_KeepsTodaysPrompt_WithTheCompactIndex()
-    {
-        this.richOn = false;
-
-        var system = await this.SystemAsync(Dm);
-
-        Assert.Contains(MemorySources.MemorySection + MemoryIndexRenderer.Render(CompactIndex) + MemorySources.TruthfulnessRule, system, StringComparison.Ordinal);
-        Assert.DoesNotContain(RichPromptRenderer.TitlesHeading, system, StringComparison.Ordinal);
         Assert.Equal(0, this.source.ListCalls);
     }
 

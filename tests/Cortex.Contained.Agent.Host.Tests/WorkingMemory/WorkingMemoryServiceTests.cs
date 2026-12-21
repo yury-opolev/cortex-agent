@@ -44,17 +44,6 @@ public sealed class WorkingMemoryServiceTests
     private WorkingMemoryService Service(ILogger<WorkingMemoryService>? logger = null) =>
         new(this.store, this.reflector, () => this.options, this.time, logger ?? NullLogger<WorkingMemoryService>.Instance);
 
-    [Fact]
-    public void OnTurnCompleted_Disabled_EnqueuesNothing()
-    {
-        this.options = MindOptions(o => o.Enabled = false);
-        var service = this.Service();
-
-        service.OnTurnCompleted(Trigger());
-
-        Assert.False(service.HasPendingUpdates);
-    }
-
     [Theory]
     [InlineData("discord-guild")]
     [InlineData("telegram")]
@@ -160,22 +149,6 @@ public sealed class WorkingMemoryServiceTests
 
         Assert.Equal(WorkingMemoryUpdateStatus.Conflict, status);
         await this.store.Received(2).TryWriteWorkingMemoryAsync(Arg.Any<WorkingMemoryVersion>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task UpdateAsync_SwitchedOffDuringTheCall_DoesNotWrite()
-    {
-        this.reflector.ApplyAsync(Arg.Any<IReadOnlyList<WorkingMemoryThread>>(), Arg.Any<IReadOnlyList<WorkingMemoryExchange>>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                this.options = MindOptions(o => o.Enabled = false);
-                return Updated(MindThread("wm_a"));
-            });
-
-        var status = await this.Service().UpdateAsync([Trigger()], CancellationToken.None);
-
-        Assert.Equal(WorkingMemoryUpdateStatus.Disabled, status);
-        await this.store.DidNotReceiveWithAnyArgs().TryWriteWorkingMemoryAsync(default!, default, default);
     }
 
     [Fact]

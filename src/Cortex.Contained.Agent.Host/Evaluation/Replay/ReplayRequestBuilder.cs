@@ -83,11 +83,9 @@ public sealed class ReplayRequestBuilder
                 new ReplayWorkingMemoryStore(shown.State),
                 () => new WorkingMemoryOptions
                 {
-                    Enabled = true,
                     MaxThreads = shown.Profile.MaxThreads,
                     ThreadTtlHours = shown.Profile.ThreadTtlHours,
                     PrivateChannels = string.Join('|', shown.PrivateChannels),
-                    TailPlacement = setting.Placement == TailPlacement.Before ? Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.Before : Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.After,
                 },
                 NullLogger<WorkingMemoryTail>.Instance)
             : null;
@@ -113,7 +111,10 @@ public sealed class ReplayRequestBuilder
             env.NotifyNote,
             env.GroundingNote,
             env.MemoryNote,
-            workingMemory);
+            workingMemory)
+        {
+            TailPlacement = setting.Placement == TailPlacement.Before ? Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.Before : Cortex.Contained.Agent.Host.Agent.Context.TailPlacement.After,
+        };
         using var session = new AgentSession(point.ConversationId) { SystemPromptSuffix = Suffix(input.Extras) };
         foreach (var message in input.Window)
         {
