@@ -202,4 +202,22 @@ public class VoiceTurnArbiterTests
 
         Assert.Equal(ConversationPhase.Thinking, arb.Phase);
     }
+
+    [Fact]
+    public async Task RealBargeIn_AfterAToolLeadIn_ClearsTheInFlightTurnSoAFurtherOnsetCancelsGeneration()
+    {
+        var (arb, calls) = Build(InterruptClass.Real);
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+        arb.OnAgentFirstAudio();
+        await arb.OnUserSpeechOnsetAsync("stop", pEou: 0.4f, CancellationToken.None);
+        calls.Clear();
+        arb.OnUserCommit();
+        arb.OnAgentSentToLlm();
+
+        await arb.OnUserSpeechOnsetAsync("and also", pEou: 0.3f, CancellationToken.None);
+
+        Assert.Contains("cancelgen:thinking", calls);
+        Assert.Equal(ConversationPhase.Listening, arb.Phase);
+    }
 }

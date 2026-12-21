@@ -87,12 +87,13 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
 
                 case TurnAction.CancelCommitAndReabsorb:
                 case TurnAction.CancelGenAndReabsorb:
-                    if (!this.agentTurnInFlight)
+                    var inFlight = this.agentTurnInFlight;
+                    if (!inFlight)
                     {
                         await this.cb.CancelGenerationAndReabsorb(action == TurnAction.CancelCommitAndReabsorb ? "committed" : "thinking").ConfigureAwait(false);
                     }
 
-                    this.Phase = this.agentTurnInFlight ? ConversationPhase.AgentWorking : ConversationPhase.Listening;
+                    this.Phase = inFlight ? ConversationPhase.AgentWorking : ConversationPhase.Listening;
                     return;
 
                 case TurnAction.StopPlaybackPendingClassify:
@@ -110,6 +111,9 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
                     else
                     {
                         await this.cb.CommitInterrupt(progress).ConfigureAwait(false);
+
+                        // The user took the floor and the drained end-of-response marker is not replayed: the earlier turn is over.
+                        this.agentTurnInFlight = false;
                         this.Phase = ConversationPhase.Listening;
                         this.LogInterrupted(cls);
                     }
