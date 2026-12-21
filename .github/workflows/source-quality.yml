@@ -27,6 +27,10 @@ jobs:
         run: git submodule update --init --recursive lib\Discord.Net lib\silero-sharp lib\voice-id
       - name: Test deployment workload preservation
         run: python -m unittest discover -s tests\deployment -p test_build_options.py
+      - name: Test voice turn report
+        run: |
+          python -m pip install --quiet pytest
+          python -m pytest -q tests\voice_report
       - name: Check first-party Python and baseline ratchet
         env:
           QUALITY_BASE: ${{ github.event.pull_request.base.sha }}
