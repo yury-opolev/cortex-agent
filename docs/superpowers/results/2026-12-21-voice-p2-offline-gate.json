@@ -1,0 +1,60 @@
+{
+  "image": "ghcr.io/yury-opolev/cortex-dialog:0.1.4@sha256:475edf13d698d3bb4d72d36dd8a6041466f7c68df823f2f0c3056cef1397312a",
+  "silenceCapSecs": 2.5,
+  "clips": { "speech": 58, "nonSpeech": 12 },
+  "legacyEndOfSpeechToTranscriptMs": 4456,
+  "gateTargetMs": 2674,
+  "runs": [
+    {
+      "run": 1,
+      "endOfSpeechToUserTurnMs": { "n": 58, "median": 940, "p90": 1143 },
+      "endOfSpeechToFirstAudioMs": { "n": 58, "median": 999, "p90": 1202 },
+      "lostTurns": [],
+      "falseTurns": [],
+      "gatePassed": false,
+      "bargeIn": {
+        "backchannels": 7,
+        "falseInterruptions": ["backchannel Uh-huh."],
+        "falseInterruptionRate": 0.143,
+        "resumes": 6,
+        "interruptions": 6,
+        "missedInterruptions": [],
+        "passed": false
+      }
+    },
+    {
+      "run": 2,
+      "endOfSpeechToUserTurnMs": { "n": 58, "median": 971, "p90": 1144 },
+      "endOfSpeechToFirstAudioMs": { "n": 58, "median": 1036, "p90": 1199 },
+      "lostTurns": [],
+      "falseTurns": [],
+      "gatePassed": true,
+      "bargeIn": {
+        "backchannels": 7,
+        "falseInterruptions": [],
+        "falseInterruptionRate": 0.0,
+        "resumes": 7,
+        "interruptions": 6,
+        "missedInterruptions": [],
+        "passed": true
+      }
+    }
+  ],
+  "groupsMs": {
+    "run1": {
+      "en": { "n": 24, "eosToUserTurn": [904, 1143], "eosToFirstAudio": [953, 1202] },
+      "ru": { "n": 24, "eosToUserTurn": [969, 1092], "eosToFirstAudio": [1028, 1148] },
+      "voiceSamples": { "n": 10, "eosToUserTurn": [908, 2682], "eosToFirstAudio": [958, 2760] },
+      "all": { "n": 58, "eosToUserTurn": [940, 1143], "eosToFirstAudio": [999, 1202] },
+      "nonSpeechFalseTurns": 0
+    },
+    "run2": {
+      "en": { "n": 24, "eosToUserTurn": [987, 1144], "eosToFirstAudio": [1040, 1196] },
+      "ru": { "n": 24, "eosToUserTurn": [976, 1049], "eosToFirstAudio": [1029, 1099] },
+      "voiceSamples": { "n": 10, "eosToUserTurn": [897, 2683], "eosToFirstAudio": [1085, 2765] },
+      "all": { "n": 58, "eosToUserTurn": [971, 1144], "eosToFirstAudio": [1036, 1199] },
+      "nonSpeechFalseTurns": 0
+    }
+  },
+  "note": "groupsMs entries are [median, p90]; per-group figures are computed from the per-clip harness lines. Two further runs on the same container gave Uh-huh. passed once and failed once (4 runs: 2 pass, 2 fail)."
+}
