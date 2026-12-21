@@ -32,6 +32,10 @@ BRIDGE_PATTERNS = (
     ("sentence", re.compile(r"Sentence enqueued for TTS \(\d+ chars")),
     ("audio", re.compile(r"voice-out: sentence synthesized .*? in (?P<synth>\d+) ms \(audio \d+ ms\)")),
     ("barge_in", re.compile(r"voice-out: barge-in stop")),
+    ("voice_turn", re.compile(r"\[voice-turn\] turn=(?P<turn>\S+) engine=pipecat eosToTurnMs=(?P<eos>-?\d+) "
+                              r"sttMs=(?P<stt>-?\d+) dispatchMs=(?P<dispatch>-?\d+) agentFirstTextMs=(?P<text>-?\d+) "
+                              r"firstAudioMs=(?P<audio>-?\d+) toolRound=(?P<tool>true|false) "
+                              r"interrupted=(?P<interrupted>true|false)")),
 )
 AGENT_PATTERNS = (
     ("enqueued", re.compile(r"Message enqueued for discord-voice\S*: correlationId=(?P<corr>\w+)")),
@@ -152,6 +156,8 @@ def build_turns(events):
         if kind == "barge_in":
             barge_ins.append(when)
             continue
+        if kind == "voice_turn":
+            continue
         turn = _route(turns, kind, fields)
         if turn is not None:
             _apply(turn, when, kind, fields)
@@ -221,10 +227,35 @@ def _commit_stats(committed):
         "silenceTimeoutCommitsPct": _share(len(silence), len(committed)),
         "longSilenceCommits": sum(1 for t in silence if t.silence_ms >= LONG_SILENCE_MS),
         "whisperMs": quantiles([t.whisper_ms for t in committed]),
+        "endOfSpeechToTranscriptMs": quantiles(
+            [t.silence_ms + t.whisper_ms for t in committed if t.whisper_ms is not None]),
     }
 
 
-def summarize(turns, barge_ins, agent_matched):
+def pipecat_turns(events):
+    """The fields of every Pipecat engine `[voice-turn]` line."""
+    return [fields for _, kind, fields in events if kind == "voice_turn"]
+
+
+def _ms(values):
+    return quantiles([int(value) for value in values if int(value) >= 0])
+
+
+def summarize_pipecat(voice_turns):
+    """Spec section 2 metrics of the Pipecat engine, from its own per-turn timing lines."""
+    tool = [turn for turn in voice_turns if turn["tool"] == "true"]
+    interrupted = sum(1 for turn in voice_turns if turn["interrupted"] == "true")
+    return {
+        "turns": len(voice_turns),
+        "endOfSpeechToUserTurnMs": _ms(turn["eos"] for turn in voice_turns),
+        "endOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in voice_turns),
+        "toolTurnEndOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in tool),
+        "sttMs": _ms(turn["stt"] for turn in voice_turns),
+        "interruptedPct": _share(interrupted, len(voice_turns)),
+    }
+
+
+def summarize(turns, barge_ins, agent_matched, voice_turns=()):
     committed = [t for t in turns if t.commit]
     dispatched = [t for t in committed if t.dispatch]
     tool = [t for t in dispatched if t.is_tool_turn()]
@@ -240,6 +271,7 @@ def summarize(turns, barge_ins, agent_matched):
         "cutOffTurnsPct": _share(len(cut_off_turns(dispatched)), len(dispatched)),
         "dispatchToFirstSentenceMs": quantiles(
             [ms(t.dispatch, t.first_sentence) for t in dispatched if t.first_sentence]),
+        "pipecat": summarize_pipecat(list(voice_turns)),
     }
 
 
@@ -291,7 +323,7 @@ def main(argv=None):
             bridge += read_events(handle, parse_bridge_line)
     turns, barge_ins = build_turns(bridge)
     matched = attach_agent(turns, read_events(agent_lines(args, args.start, end), parse_agent_line))
-    report = summarize(turns, barge_ins, matched)
+    report = summarize(turns, barge_ins, matched, pipecat_turns(bridge))
     if args.json:
         print(json.dumps(report, indent=2))
     else:

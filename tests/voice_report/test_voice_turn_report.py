@@ -93,3 +93,30 @@ def test_barge_in_without_a_following_dispatch_is_a_false_barge_in():
 
 def test_quantiles_of_nothing_are_empty():
     assert report.quantiles([None]) == {"n": 0, "median": None, "p90": None}
+
+
+def test_legacy_end_of_speech_to_transcript_is_the_silence_wait_plus_whisper():
+    turns, barge_ins = _turns(TURN)
+    expected = 1704 + 5390
+    assert report.summarize(turns, barge_ins, 0)["endOfSpeechToTranscriptMs"] == {"n": 1, "median": expected, "p90": expected}
+
+
+VOICE_TURN = (f"2026-12-22 10:00:01.000 +01:00 {CHANNEL} [voice-turn] turn=ab12 engine=pipecat eosToTurnMs=420 "
+              "sttMs=310 dispatchMs=440 agentFirstTextMs=1900 firstAudioMs=2300 toolRound=true interrupted=false")
+INTERRUPTED_TURN = (f"2026-12-22 10:00:09.000 +01:00 {CHANNEL} [voice-turn] turn=cd34 engine=pipecat eosToTurnMs=420 "
+                    "sttMs=310 dispatchMs=440 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false interrupted=true")
+
+
+def test_pipecat_voice_turn_lines_are_summarized_on_their_own():
+    events = report.read_events(TURN + [VOICE_TURN, INTERRUPTED_TURN], report.parse_bridge_line)
+    turns, barge_ins = report.build_turns(events)
+    summary = report.summarize(turns, barge_ins, 0, report.pipecat_turns(events))
+    assert len(turns) == 1
+    assert summary["pipecat"] == {
+        "turns": 2,
+        "endOfSpeechToUserTurnMs": {"n": 2, "median": 420, "p90": 420},
+        "endOfSpeechToFirstAudioMs": {"n": 1, "median": 2300, "p90": 2300},
+        "toolTurnEndOfSpeechToFirstAudioMs": {"n": 1, "median": 2300, "p90": 2300},
+        "sttMs": {"n": 2, "median": 310, "p90": 310},
+        "interruptedPct": 50.0,
+    }
