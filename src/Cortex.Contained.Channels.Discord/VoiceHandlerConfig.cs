@@ -137,4 +137,10 @@ public sealed record VoiceHandlerConfig
     /// <see cref="LanguageSwitchThresholds.Default"/>.
     /// </summary>
     public LanguageSwitchThresholds LanguageSwitchThresholds { get; init; } = LanguageSwitchThresholds.Default;
+
+    /// <summary>Which engine runs this handler's turn-taking (copied from <see cref="DiscordChannelOptions.VoiceEngine"/>).</summary>
+    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Legacy;
+
+    /// <summary>cortex-dialog session endpoint (copied from <see cref="DiscordChannelOptions.DialogUri"/>).</summary>
+    public Uri DialogUri { get; init; } = DiscordChannelOptions.DefaultDialogUri;
 }

@@ -81,4 +81,16 @@ public sealed record DiscordChannelOptions
     /// <summary>How the interrupt classifier resolves ambiguous cases.</summary>
     public BargeInClassifierMode BargeInClassifierMode { get; init; }
         = BargeInClassifierMode.HeuristicPlusLlm;
+
+    /// <summary>The cortex-dialog sidecar's session endpoint when nothing is configured.</summary>
+    public static readonly Uri DefaultDialogUri = new("ws://127.0.0.1:5400/v1/session");
+
+    /// <summary>
+    /// Discord voice engine (<c>Discord:Voice:Engine</c> = <c>legacy</c> | <c>pipecat</c>). Restart-required.
+    /// With <see cref="VoiceEngineKind.Pipecat"/> the legacy streaming STT and turn detector are never built.
+    /// </summary>
+    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Legacy;
+
+    /// <summary>cortex-dialog session endpoint (<c>Discord:Voice:DialogUrl</c>), used with the Pipecat engine.</summary>
+    public Uri DialogUri { get; init; } = DefaultDialogUri;
 }

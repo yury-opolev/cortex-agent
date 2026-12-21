@@ -624,56 +624,8 @@ if (discordConfig is { Enabled: true })
             Log.Information("Global Discord voice channel configuration has been removed. Configure voice channels per-tenant in the web UI.");
         }
 
-        var discordOptions = new DiscordChannelOptions
-        {
-            BotToken = botToken,
-            DmVoiceTranscription = bool.TryParse(
-                discordConfig.Settings.GetValueOrDefault("DmVoiceTranscription")
-                    ?? builder.Configuration["Discord:DmVoiceTranscription"],
-                out var enableVoice) && enableVoice, // default false
-            DmVoiceReplyMode = discordConfig.Settings.GetValueOrDefault("DmVoiceReplyMode")
-                ?? builder.Configuration["Discord:DmVoiceReplyMode"]
-                ?? "text",
-            SilenceTimeoutMs = int.TryParse(
-                discordConfig.Settings.GetValueOrDefault("SilenceTimeoutMs")
-                    ?? builder.Configuration["Discord:SilenceTimeoutMs"],
-                out var silenceTimeout) ? silenceTimeout : 1500,
-            EnableBargeIn = !bool.TryParse(
-                discordConfig.Settings.GetValueOrDefault("EnableBargeIn")
-                    ?? builder.Configuration["Discord:EnableBargeIn"],
-                out var enableBargeIn) || enableBargeIn, // default true
-            EnableVoiceDaveEncryption = !bool.TryParse(
-                discordConfig.Settings.GetValueOrDefault("EnableVoiceDaveEncryption")
-                    ?? builder.Configuration["Discord:EnableVoiceDaveEncryption"],
-                out var enableVoiceDave) || enableVoiceDave, // default true
-            UseStreamingStt = !bool.TryParse(
-                discordConfig.Settings.GetValueOrDefault("UseStreamingStt")
-                    ?? builder.Configuration["Discord:UseStreamingStt"],
-                out var useStreamingStt) || useStreamingStt, // default true
-            UseTurnDetector = !bool.TryParse(
-                discordConfig.Settings.GetValueOrDefault("UseTurnDetector")
-                    ?? builder.Configuration["Discord:UseTurnDetector"],
-                out var useTurnDetector) || useTurnDetector, // default true
-            OutputGain = float.TryParse(
-                discordConfig.Settings.GetValueOrDefault("OutputGain")
-                    ?? builder.Configuration["Discord:OutputGain"],
-                System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var outputGain) && float.IsFinite(outputGain) && outputGain >= 0f
-                    ? outputGain : 1.0f, // default 1.0 (no change)
-            BargeInOnsetGuardMs = int.TryParse(
-                discordConfig.Settings.GetValueOrDefault("BargeInOnsetGuardMs")
-                    ?? builder.Configuration["Discord:BargeInOnsetGuardMs"],
-                out var bargeInOnsetGuardMs) && bargeInOnsetGuardMs >= 0
-                    ? bargeInOnsetGuardMs : 150, // default 150ms
-            BargeInClassifierMode = Enum.TryParse<BargeInClassifierMode>(
-                discordConfig.Settings.GetValueOrDefault("BargeInClassifierMode")
-                    ?? builder.Configuration["Discord:BargeInClassifierMode"],
-                ignoreCase: true,
-                out var bargeInClassifierMode)
-                    ? bargeInClassifierMode
-                    : BargeInClassifierMode.HeuristicPlusLlm, // default
-        };
+        var discordOptions = Cortex.Contained.Bridge.Channels.DiscordChannelOptionsReader.Read(
+            discordConfig.Settings, builder.Configuration, botToken);
 
         builder.Services.AddSingleton(discordOptions);
         builder.Services.AddSingleton<DiscordChannel>(sp =>
@@ -682,8 +634,8 @@ if (discordConfig is { Enabled: true })
 
             // Inject speech services when DM voice transcription is enabled or any tenant has voice
             ISpeechToText? stt = sp.GetService<ISpeechToText>();
-            IStreamingSpeechToText? streamingStt = sp.GetService<IStreamingSpeechToText>();
-            ITurnDetector? turnDetector = sp.GetService<ITurnDetector>();
+            // Only the selected voice engine is built: with pipecat the legacy streaming STT and turn detector never are.
+            var (streamingStt, turnDetector) = Cortex.Contained.Bridge.Channels.DiscordChannelOptionsReader.LegacyVoiceServices(discordOptions.VoiceEngine, sp);
             ITextToSpeech? tts = sp.GetService<ITextToSpeech>();
 
             // HttpClient is needed to download voice message attachments from Discord CDN
