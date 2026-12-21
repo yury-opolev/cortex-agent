@@ -18,7 +18,7 @@ DOCKER_STUB = (
 
 
 class SttPromotionTests(unittest.TestCase):
-    def _promote(self, folder, report=None, image_id=IMAGE_ID):
+    def _promote(self, folder, report=None, image_id=IMAGE_ID, shell="pwsh"):
         folder = Path(folder)
         compose = folder / "docker-compose.yml"
         shutil.copyfile(ROOT / "docker-compose.yml", compose)
@@ -32,7 +32,7 @@ class SttPromotionTests(unittest.TestCase):
         script = ROOT / "scripts" / "Promote-SttBackend.ps1"
         command = (DOCKER_STUB + f"& '{script}' -EvaluationDir '{evaluation}' -ComposePath '{compose}'; "
                    "exit $LASTEXITCODE")
-        completed = subprocess.run(["pwsh", "-NoProfile", "-Command", command],
+        completed = subprocess.run([shell, "-NoProfile", "-Command", command],
                                    capture_output=True, text=True, timeout=60)
         return completed, compose.read_text(encoding="utf-8")
 
@@ -50,6 +50,17 @@ class SttPromotionTests(unittest.TestCase):
         changed = [(a, b) for a, b in zip(original.splitlines(), compose.splitlines()) if a != b]
         self.assertEqual(2, len(changed))
         self.assertEqual(len(original.splitlines()), len(compose.splitlines()))
+
+    @unittest.skipUnless(shutil.which("powershell"), "Windows PowerShell 5.1 is not available")
+    def test_promotion_keeps_non_ascii_compose_text_under_windows_powershell(self):
+        original = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertNotEqual(original, original.encode("ascii", "ignore").decode("ascii"))
+        with TemporaryDirectory() as folder:
+            completed, compose = self._promote(folder, shell="powershell")
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn(NEW_DIGEST, compose)
+        changed = [(a, b) for a, b in zip(original.splitlines(), compose.splitlines()) if a != b]
+        self.assertEqual(2, len(changed))
 
     def test_promotion_refuses_a_failed_gate(self):
         failed = {"promotionEvidence": False, "gate": {"passed": False, "reasons": ["latency_regression:ru"]},

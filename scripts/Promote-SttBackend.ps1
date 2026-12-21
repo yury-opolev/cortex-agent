@@ -70,7 +70,9 @@ if ($imageId -ne [string]$meta.candidateImageId) {
 $backend = Invoke-DockerText @('run', '--rm', '--entrypoint', 'printenv', $digest, 'WHISPER_BACKEND')
 if ($backend -ne 'ctranslate2') { throw "refusing: $digest runs backend '$backend', not ctranslate2" }
 
-$compose = Get-Content -Raw -Path $ComposePath
+# Explicit UTF-8: Windows PowerShell 5.1 reads without -Encoding as ANSI and would corrupt non-ASCII comments.
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$compose = [System.IO.File]::ReadAllText($ComposePath, $utf8)
 $imageMatches = [regex]::Matches($compose, $imageLine)
 $backendMatches = [regex]::Matches($compose, $backendLine)
 if ($imageMatches.Count -ne 1 -or $backendMatches.Count -ne 1) {
@@ -88,5 +90,5 @@ if ($DryRun) {
     exit 0
 }
 
-[System.IO.File]::WriteAllText($ComposePath, $updated)
+[System.IO.File]::WriteAllText($ComposePath, $updated, $utf8)
 Write-Host "updated $ComposePath; commit it and deploy with .\scripts\Self-Update.ps1 -Schedule -SkipPull"
