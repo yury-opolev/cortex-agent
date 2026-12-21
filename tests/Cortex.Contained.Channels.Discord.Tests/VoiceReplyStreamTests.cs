@@ -113,6 +113,24 @@ public sealed class VoiceReplyStreamTests
     }
 
     [Fact]
+    public void OnSegmentMarkerPlayed_ReportsWhileHoldingTheStreamGate()
+    {
+        VoiceReplyStream? stream = null;
+        var acceptWasBlocked = false;
+        stream = new VoiceReplyStream(NullLogger.Instance, new FakeTimeProvider(), () => { }, () =>
+        {
+            var concurrent = Task.Run(() => stream!.Accept("More. ", this.sink));
+            acceptWasBlocked = !concurrent.Wait(TimeSpan.FromMilliseconds(200));
+        });
+        stream.Accept("Logging that set", this.sink);
+        stream.FlushSegment(this.sink);
+
+        stream.OnSegmentMarkerPlayed(1);
+
+        Assert.True(acceptWasBlocked);
+    }
+
+    [Fact]
     public void Reset_DropsPendingText()
     {
         var stream = this.NewStream();

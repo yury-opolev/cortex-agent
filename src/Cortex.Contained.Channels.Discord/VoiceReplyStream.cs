@@ -83,15 +83,13 @@ internal sealed partial class VoiceReplyStream
     /// </summary>
     public void OnSegmentMarkerPlayed(long token)
     {
-        bool quiet;
+        // Under the gate: a concurrent enqueue must not signal Speaking between the check and the report.
         lock (this.gate)
         {
-            quiet = this.enqueuedCount == token;
-        }
-
-        if (quiet)
-        {
-            this.onSegmentPlayed();
+            if (this.enqueuedCount == token)
+            {
+                this.onSegmentPlayed();
+            }
         }
     }
 
