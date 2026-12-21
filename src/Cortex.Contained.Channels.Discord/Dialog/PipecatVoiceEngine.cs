@@ -1,34 +1,35 @@
-using System.Net.WebSockets;
 using Microsoft.Extensions.Logging;
 
 namespace Cortex.Contained.Channels.Discord.Dialog;
 
 /// <summary>
 /// <see cref="IVoiceEngine"/> backed by the cortex-dialog sidecar (Pipecat). Per voice session it
-/// keeps one WebSocket open (reconnecting every <see cref="ReconnectDelay"/> while the session
-/// lasts), streams the owner's microphone into it, dispatches each <c>user_turn</c> through the
-/// legacy dispatch path, relays the agent's streamed reply as <c>agent_text</c> and plays the
-/// reply audio it gets back. On <c>interrupted</c> it aborts the generation (unless a tool is
-/// executing, whose generation runs on and is then discarded up to its <c>OnAgentDone</c>) and
-/// records what the user heard; <c>turn_finished</c> ends the turn.
+/// keeps one WebSocket open, streams the owner's microphone into it (keeping the last 30 s for the
+/// turns' audio), hands each <c>user_turn</c> to <see cref="DialogUserTurns"/> (wizard, recorder,
+/// speaker verification, dispatch; a turn not dispatched is cancelled in the sidecar), relays the
+/// agent's streamed reply as <c>agent_text</c>, sends proactive speech as <c>speak</c> and plays the
+/// audio it gets back. On <c>interrupted</c> it aborts the generation (unless a tool is executing,
+/// whose generation runs on and is discarded, <see cref="DialogTurnState"/>) and records what the
+/// user heard; <c>turn_finished</c> ends the turn. When the sidecar is unreachable it says so through
+/// the handler's own TTS, restarts the sidecar and retries with backoff (<see cref="DialogOutage"/>).
 /// </summary>
 internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 {
-    internal static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(2);
+    internal const string NoticeEnglish = "I can't hear you right now, give me a moment.";
+    internal const string NoticeRussian = "Я тебя сейчас не слышу, дай мне минутку.";
 
     private readonly VoiceEngineContext context;
     private readonly ILogger logger;
     private readonly Func<IDialogSocket> socketFactory;
     private readonly VoiceTurnTelemetry telemetry;
+    private readonly DialogTurnState turns;
+    private readonly TurnAudioBuffer audio = new();
+    private readonly DialogUserTurns userTurns;
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
     private DialogAudioPlayer? player;
     private volatile DialogClient? client;
-    private volatile string? currentTurnId;
-    private volatile bool toolRound;
-    private volatile bool agentDone;
-    private volatile bool discardingGeneration;
 
     public PipecatVoiceEngine(VoiceEngineContext context, Func<IDialogSocket> socketFactory)
     {
@@ -36,6 +37,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         this.logger = context.Logger;
         this.socketFactory = socketFactory;
         this.telemetry = new VoiceTurnTelemetry(context.Logger, context.Time);
+        this.turns = new DialogTurnState(context.Time);
+        this.userTurns = new DialogUserTurns(context, this.audio);
         this.conversationId = DiscordVoiceHandler.VoiceConversationId(context.Config.TenantId);
     }
 
@@ -64,13 +67,12 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
         cts.Dispose();
         this.telemetry.Complete(interrupted: false);
-        this.currentTurnId = null;
-        this.discardingGeneration = false;
+        this.turns.Clear();
     }
 
     public async Task PumpOwnerAudioAsync(Stream audioIn, CancellationToken ct)
     {
-        var pump = new MicrophonePump(audioIn, pcm => this.client?.PostAudio(pcm), this.context.Time);
+        var pump = new MicrophonePump(audioIn, this.SendMicrophone, this.context.Time);
         try
         {
             await pump.RunAsync(ct).ConfigureAwait(false);
@@ -88,9 +90,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentText(string chunk)
     {
-        if (!this.discardingGeneration && this.currentTurnId is { } turnId && this.client is { } connected)
+        if (this.turns.OnText() is { } turnId && this.client is { } connected)
         {
-            this.toolRound = false;
             this.telemetry.FirstText();
             connected.Post(new AgentTextMessage(turnId, chunk));
         }
@@ -98,9 +99,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentSegmentEnd()
     {
-        if (!this.discardingGeneration && this.currentTurnId is { } turnId && this.client is { } connected)
+        if (this.turns.OnSegmentEnd() is { } turnId && this.client is { } connected)
         {
-            this.toolRound = true;
             this.telemetry.ToolRound();
             connected.Post(new AgentToolStartedMessage(turnId));
         }
@@ -108,15 +108,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentDone()
     {
-        if (this.discardingGeneration)
+        if (this.turns.OnDone() is { } turnId && this.client is { } connected)
         {
-            this.discardingGeneration = false;
-            return;
-        }
-
-        if (this.currentTurnId is { } turnId && this.client is { } connected)
-        {
-            this.agentDone = true;
             connected.Post(new AgentDoneMessage(turnId));
         }
     }
@@ -149,98 +142,149 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
+    private void SendMicrophone(ReadOnlyMemory<byte> pcm)
+    {
+        if (this.client is { } connected)
+        {
+            connected.PostAudio(pcm);
+            this.audio.Append(pcm.Span);
+        }
+    }
+
     private async Task RunAsync(CancellationToken ct)
     {
+        var outage = new DialogOutage();
         while (!ct.IsCancellationRequested)
         {
-            await this.RunConnectionAsync(ct).ConfigureAwait(false);
-            try
+            var stable = await this.RunConnectionAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
             {
-                await Task.Delay(ReconnectDelay, this.context.Time, ct).ConfigureAwait(false);
+                return;
             }
-            catch (OperationCanceledException)
+
+            var step = outage.Next(stable);
+            if (step.GiveUp)
+            {
+                this.LogGaveUp(DialogOutage.Delays.Length);
+                return;
+            }
+
+            if (!await this.RecoverAsync(step, ct).ConfigureAwait(false))
             {
                 return;
             }
         }
     }
 
-    private async Task RunConnectionAsync(CancellationToken ct)
+    /// <summary>The notice, a sidecar restart and the backoff of one outage step; false once the session ended.</summary>
+    private async Task<bool> RecoverAsync(OutageStep step, CancellationToken ct)
     {
-        var socket = this.socketFactory();
-        await using (socket.ConfigureAwait(false))
+        if (step.SpeakNotice)
         {
-            try
+            var russian = string.Equals(this.context.Handler.Language(), "ru", StringComparison.OrdinalIgnoreCase);
+            this.context.Handler.SpeakLocally(russian ? NoticeRussian : NoticeEnglish, russian ? "ru" : "en");
+        }
+
+        try
+        {
+            if (step.Restart && this.context.Config.DialogRecovery is { } recovery)
+            {
+                this.LogRestarting();
+                await recovery.RestartAsync(ct).ConfigureAwait(false);
+            }
+
+            await Task.Delay(step.Delay, this.context.Time, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>One connection, from connect to close; true when it stayed up for <see cref="DialogOutage.StableAfter"/>.</summary>
+    private async Task<bool> RunConnectionAsync(CancellationToken ct)
+    {
+        DateTimeOffset? connectedAt = null;
+        try
+        {
+            var socket = this.socketFactory();
+            await using (socket.ConfigureAwait(false))
             {
                 await socket.ConnectAsync(this.context.Config.DialogUri, ct).ConfigureAwait(false);
+                connectedAt = this.context.Time.GetUtcNow();
                 var connected = new DialogClient(socket);
+                this.audio.Reset();
                 connected.Post(new SessionStartMessage(this.conversationId, null));
                 this.client = connected;
                 this.LogConnected(this.context.Config.DialogUri);
                 await connected.RunAsync(this, ct).ConfigureAwait(false);
                 this.LogDisconnected();
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // Session over.
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                this.LogConnectionFailed(this.context.Config.DialogUri, ex.GetType().Name);
-            }
-            finally
-            {
-                this.client = null;
-            }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Session over.
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            this.LogConnectionFailed(this.context.Config.DialogUri, ex.GetType().Name);
+        }
+        finally
+        {
+            this.client = null;
+        }
+
+        if (!ct.IsCancellationRequested && this.turns.CurrentTurnId is { } lost)
+        {
+            await this.EndTurnAsync(lost, playedText: string.Empty).ConfigureAwait(false);
+        }
+
+        return connectedAt is { } at && this.context.Time.GetUtcNow() - at >= DialogOutage.StableAfter;
     }
 
     private async Task OnUserTurnAsync(UserTurnMessage turn)
     {
         this.telemetry.Begin(turn);
-        this.currentTurnId = turn.TurnId;
-        this.toolRound = false;
-        this.agentDone = false;
-        var userId = this.context.Config.LinkedUserId;
-        var outcome = await DiscordVoiceHandler.TryDispatchUtteranceAsync(
-            this.logger,
-            turn.TurnId,
-            userId,
-            turn.SttMs,
-            turn.Text,
-            new VoiceGateDecision(PassesTranscript: true, Result: null),
-            this.context.Config.TenantId,
-            this.context.DisplayName(userId),
-            this.context.Agent.OnTranscription).ConfigureAwait(false);
-        if (outcome == DiscordVoiceHandler.UtteranceDispatchOutcome.Dispatched)
+        this.turns.Begin(turn.TurnId);
+        var outcome = await this.userTurns.HandleAsync(turn).ConfigureAwait(false);
+        if (outcome == UserTurnOutcome.Dispatched)
         {
             this.telemetry.Dispatched();
+            return;
+        }
+
+        this.telemetry.Outcome(outcome);
+        if (this.turns.Finish(turn.TurnId))
+        {
+            this.client?.Post(new CancelMessage(turn.TurnId));
+            this.telemetry.Complete(interrupted: false);
         }
     }
 
-    private async Task OnInterruptedAsync(InterruptedMessage interrupted)
+    private Task OnInterruptedAsync(InterruptedMessage interrupted)
+        => this.EndTurnAsync(interrupted.TurnId, interrupted.PlayedText, interrupted.Cue, interrupted.FalseInterrupts);
+
+    /// <summary>The user took the floor (or the sidecar went away) during the turn: abort or discard the generation, keep what was heard.</summary>
+    private async Task EndTurnAsync(string turnId, string playedText, bool cue = false, int falseInterrupts = 0)
     {
-        if (interrupted.TurnId != this.currentTurnId)
+        var action = this.turns.Interrupt(turnId);
+        if (action == InterruptAction.Stale)
         {
             return;
         }
 
-        this.currentTurnId = null;
         this.player?.Clear();
-        this.telemetry.Complete(interrupted: true);
-        if (!this.toolRound && !this.agentDone)
+        this.telemetry.Complete(interrupted: true, cue, falseInterrupts);
+        if (action == InterruptAction.Abort)
         {
             await VoiceAgentActions.AbortGenerationAsync(
                 this.logger, this.conversationId, this.context.Agent.OnAbortGeneration, "pipecat-interrupted").ConfigureAwait(false);
         }
-        else if (!this.agentDone)
-        {
-            this.discardingGeneration = true;
-        }
 
-        if (!string.IsNullOrWhiteSpace(interrupted.PlayedText))
+        if (!string.IsNullOrWhiteSpace(playedText))
         {
-            var progress = new PlaybackProgress([interrupted.PlayedText], null, 0.0);
+            var progress = new PlaybackProgress([playedText], null, 0.0);
             await VoiceAgentActions.CommitInterruptAsync(
                 this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted, progress).ConfigureAwait(false);
         }
@@ -248,10 +292,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     private Task OnTurnFinished(TurnFinishedMessage finished)
     {
-        if (finished.TurnId == this.currentTurnId)
+        if (this.turns.Finish(finished.TurnId))
         {
-            this.currentTurnId = null;
-            this.telemetry.Complete(interrupted: false);
+            this.telemetry.Complete(interrupted: false, finished.Cue, finished.FalseInterrupts);
         }
 
         return Task.CompletedTask;
@@ -265,6 +308,12 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: connection to {DialogUri} failed ({ErrorType}); retrying")]
     private partial void LogConnectionFailed(Uri dialogUri, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: cortex-dialog unreachable; restarting the sidecar")]
+    private partial void LogRestarting();
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "voice-dialog: cortex-dialog still unreachable after {Attempts} attempts; giving up until the owner joins voice again")]
+    private partial void LogGaveUp(int attempts);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: microphone stream ended: {Error}")]
     private partial void LogPumpEnded(string error);

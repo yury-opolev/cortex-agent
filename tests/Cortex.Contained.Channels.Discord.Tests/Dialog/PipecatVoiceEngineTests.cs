@@ -1,6 +1,7 @@
 using Cortex.Contained.Channels.Discord.Dialog;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Messages;
+using Cortex.Contained.Speech.SpeakerId;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Cortex.Contained.Channels.Discord.Tests.Dialog;
@@ -15,8 +16,18 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private readonly List<string> aborted = [];
     private readonly List<TurnInterruptedNotification> interrupted = [];
     private readonly ListLogger logger = new();
-    private Exception? firstConnectError;
+    private readonly List<(string Text, string? Language)> spokenLocally = [];
+    private readonly FakeRecovery recovery = new();
+    private Exception? connectError;
+    private int failingConnections;
+    private readonly FixedVerifier verifier;
+    private VerificationResult verification = new VerificationResult.Accept(0.9f);
     private PipecatVoiceEngine engine = null!;
+
+    public PipecatVoiceEngineTests()
+    {
+        this.verifier = new FixedVerifier(() => this.verification);
+    }
 
     public Task InitializeAsync()
     {
@@ -28,12 +39,18 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             LinkedUserId = 42,
             VoiceEngine = VoiceEngineKind.Pipecat,
             DialogUri = DialogUri,
+            DialogRecovery = this.recovery,
+            SpeakerVerifier = this.verifier,
         };
         var agent = new VoiceAgentCallbacks(
             message => { lock (this.dispatched) { this.dispatched.Add(message); } return Task.CompletedTask; },
             conversationId => { lock (this.aborted) { this.aborted.Add(conversationId); } return Task.CompletedTask; },
             notification => { lock (this.interrupted) { this.interrupted.Add(notification); } return Task.CompletedTask; });
-        var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner");
+        var hooks = VoiceEngineHooks.None with
+        {
+            SpeakLocally = (text, language) => { lock (this.spokenLocally) { this.spokenLocally.Add((text, language)); } return true; },
+        };
+        var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner", hooks);
         this.engine = new PipecatVoiceEngine(context, this.NextSocket);
         return Task.CompletedTask;
     }
@@ -44,7 +61,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
     private FakeDialogSocket NextSocket()
     {
-        var socket = new FakeDialogSocket { ConnectError = this.sockets.Count == 0 ? this.firstConnectError : null };
+        var socket = new FakeDialogSocket { ConnectError = this.sockets.Count < this.failingConnections ? this.connectError : null };
         lock (this.sockets)
         {
             this.sockets.Add(socket);
@@ -155,17 +172,44 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         Assert.Empty(this.interrupted);
     }
 
+    /// <summary>Advances the fake clock in small steps until background retries made <paramref name="condition"/> true.</summary>
+    private async Task AdvanceUntilAsync(Func<bool> condition, string because)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, because);
+            this.time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5);
+        }
+    }
+
     [Fact]
-    public async Task ClosedConnection_ReconnectsAfterTheDelay()
+    public async Task ClosedConnection_SaysItCannotHear_RestartsTheSidecar_AndReconnects()
     {
         await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
         await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "first session_start");
 
         this.sockets[0].Close();
-        await Eventually.TrueAsync(() => this.sockets[0].Disposed, "first socket disposed");
-        this.time.Advance(PipecatVoiceEngine.ReconnectDelay);
 
-        await Eventually.TrueAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
+        await this.AdvanceUntilAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
+        Assert.Equal([(PipecatVoiceEngine.NoticeEnglish, "en")], this.spokenLocally);
+        Assert.Equal(1, this.recovery.Restarts);
+    }
+
+    [Fact]
+    public async Task AnUnreachableSidecar_IsRetriedWithBackoff_ThenTheSessionGivesUp()
+    {
+        this.connectError = new InvalidOperationException("refused");
+        this.failingConnections = int.MaxValue;
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+
+        await this.AdvanceUntilAsync(
+            () => this.logger.Lines.Any(l => l.Contains("giving up", StringComparison.Ordinal)), "gave up");
+
+        Assert.Equal(DialogOutage.Delays.Length + 1, this.sockets.Count);
+        Assert.Single(this.spokenLocally);
+        Assert.Equal(2, this.recovery.Restarts);
     }
 
     [Fact]
@@ -227,12 +271,11 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     [Fact]
     public async Task ConnectionFailure_OfAnyKind_ReconnectsAfterTheDelay()
     {
-        this.firstConnectError = new InvalidOperationException("boom");
+        this.connectError = new InvalidOperationException("boom");
+        this.failingConnections = 1;
         await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
-        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.sockets[0].Disposed, "first attempt failed");
-        this.time.Advance(PipecatVoiceEngine.ReconnectDelay);
 
-        await Eventually.TrueAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
+        await this.AdvanceUntilAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
         Assert.Contains(this.logger.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
         Assert.DoesNotContain(this.logger.Lines, l => l.Contains("boom", StringComparison.Ordinal));
     }
@@ -262,6 +305,63 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ARejectedSpeaker_IsNotDispatched_AndTheTurnIsCancelledInTheSidecar()
+    {
+        this.verification = new VerificationResult.Reject(0.1f);
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t1", Text = "Someone else.", EosToTurnMs = 380 });
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new CancelMessage("t1")), "turn cancelled");
+        Assert.Empty(this.dispatched);
+        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.EndsWith("outcome=rejected", StringComparison.Ordinal));
+        this.engine.OnAgentText("Stray.");
+        await Task.Delay(50);
+        Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage);
+    }
+
+    [Fact]
+    public async Task ProactiveSpeech_IsSpokenByTheSidecar_OnlyWhileConnected()
+    {
+        Assert.False(this.engine.TrySpeak("Too early.", "en"));
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+
+        Assert.True(this.engine.TrySpeak("Your timer is done.", "en"));
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count == 2, "speak sent");
+        var speak = Assert.IsType<SpeakMessage>(this.Socket.SentMessages[1]);
+        Assert.Equal(("Your timer is done.", "en"), (speak.Text, speak.Language));
+    }
+
+    [Fact]
+    public async Task LosingTheSidecarMidTurn_AbortsTheGeneration()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Logging ");
+
+        this.Socket.Close();
+
+        await Eventually.TrueAsync(() => this.aborted.Count == 1, "generation aborted");
+        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.Contains("interrupted=true", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheOwnersMicrophone_IsKeptForTheTurnsSpeakerCheck()
+    {
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+        using var microphone = new MemoryStream(new byte[MicrophonePump.DiscordFrameBytes * 50]);
+        await this.engine.PumpOwnerAudioAsync(microphone, CancellationToken.None);
+
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t1", Text = "Log a set.", SpeechStartMs = 300, SpeechEndMs = 700 });
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "dispatch");
+        Assert.Equal(1000 * 16, this.verifier.LastSamples);
+    }
+
+    [Fact]
     public void Factory_BuildsTheEngineOnlyForPipecat()
     {
         var legacy = new VoiceHandlerConfig { TenantId = "default", GuildId = 1, VoiceChannelId = 2, LinkedUserId = 42 };
@@ -270,5 +370,31 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         Assert.Null(VoiceEngineFactory.Create(new VoiceEngineContext(legacy, this.logger, this.time, callbacks, _ => "x")));
         Assert.IsType<PipecatVoiceEngine>(VoiceEngineFactory.Create(new VoiceEngineContext(
             legacy with { VoiceEngine = VoiceEngineKind.Pipecat }, this.logger, this.time, callbacks, _ => "x")));
+    }
+
+    private sealed class FakeRecovery : IDialogRecovery
+    {
+        private int restarts;
+
+        public int Restarts => Volatile.Read(ref this.restarts);
+
+        public Task<bool> EnsureRunningAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
+        public Task<bool> RestartAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref this.restarts);
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class FixedVerifier(Func<VerificationResult> result) : ISpeakerVerifier
+    {
+        public int LastSamples { get; private set; }
+
+        public ValueTask<VerificationResult> VerifyAsync(ReadOnlyMemory<short> pcm16Mono16k, string tenantId, CancellationToken cancellationToken)
+        {
+            LastSamples = pcm16Mono16k.Length;
+            return ValueTask.FromResult(result());
+        }
     }
 }
