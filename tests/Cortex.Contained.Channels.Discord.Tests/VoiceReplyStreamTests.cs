@@ -1,0 +1,101 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Cortex.Contained.Channels.Discord.Tests;
+
+public sealed class VoiceReplyStreamTests
+{
+    private const string End = "<end>";
+    private readonly RecordingReplySink sink = new();
+    private int firstAudioSignals;
+
+    private VoiceReplyStream NewStream() => new(NullLogger.Instance, new FakeTimeProvider(), () => this.firstAudioSignals++);
+
+    [Fact]
+    public void FlushSegment_PartialPreToolPhrase_SpeaksItWithoutEndingTheResponse()
+    {
+        var stream = this.NewStream();
+        stream.Accept("Logging that set", this.sink);
+        Assert.Empty(this.sink.Events);
+
+        stream.FlushSegment(this.sink);
+
+        Assert.Equal(["Logging that set"], this.sink.Events);
+        Assert.Equal(1, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void CompleteResponse_AfterPreToolSegment_EndsOnceAndReturnsTheWholeTurn()
+    {
+        var stream = this.NewStream();
+        stream.Accept("Starting your rest timer", this.sink);
+        stream.FlushSegment(this.sink);
+        stream.Accept("Done, ninety seconds on the clock.", this.sink);
+
+        var text = stream.CompleteResponse(this.sink);
+
+        Assert.Equal(["Starting your rest timer", "Done, ninety seconds on the clock.", End], this.sink.Events);
+        Assert.Equal("Starting your rest timer Done, ninety seconds on the clock.", text);
+        Assert.Equal(1, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void CompleteResponse_NoText_StillEndsTheResponse()
+    {
+        var text = this.NewStream().CompleteResponse(this.sink);
+
+        Assert.Equal([End], this.sink.Events);
+        Assert.Equal(string.Empty, text);
+        Assert.Equal(0, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void Accept_NextResponseInTheSameTurn_DoesNotSignalFirstAudioAgain()
+    {
+        var stream = this.NewStream();
+        stream.Accept("First answer here. ", this.sink);
+        stream.CompleteResponse(this.sink);
+
+        stream.Accept("Follow up answer. ", this.sink);
+
+        Assert.Equal(1, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void BeginTurn_NextAnswer_SignalsFirstAudioAgain()
+    {
+        var stream = this.NewStream();
+        stream.Accept("First answer here. ", this.sink);
+        stream.CompleteResponse(this.sink);
+
+        stream.BeginTurn();
+        stream.Accept("Second answer here. ", this.sink);
+
+        Assert.Equal(2, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void Reset_DropsPendingText()
+    {
+        var stream = this.NewStream();
+        stream.Accept("half a sent", this.sink);
+
+        stream.Reset();
+
+        Assert.Equal(string.Empty, stream.CompleteResponse(this.sink));
+        Assert.Equal([End], this.sink.Events);
+    }
+
+    private sealed class RecordingReplySink : IVoiceReplySink
+    {
+        public List<string> Events { get; } = [];
+
+        public bool TryEnqueue(string text, string? languageHint = null)
+        {
+            this.Events.Add(text);
+            return true;
+        }
+
+        public void MarkEndOfResponse() => this.Events.Add(End);
+    }
+}

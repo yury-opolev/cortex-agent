@@ -31,7 +31,7 @@ namespace Cortex.Contained.Channels.Discord;
 ///     producer/playback loops, and lifetime CTS. Created on join, disposed on leave.</item>
 /// </list>
 /// </remarks>
-internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
+internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceReplyTarget
 {
     // ── Constants ─────────────────────────────────────────────────────
 
@@ -298,35 +298,14 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     private volatile VoiceTurnArbiter? turnArbiter;
 
     /// <summary>
-    /// True once <see cref="OnAgentFirstAudio"/> has been signalled for the
-    /// current agent answer. Reset at each user commit so the
-    /// <see cref="ConversationPhase.Speaking"/> transition fires exactly once
-    /// per turn (on the first enqueued sentence), not on every text chunk.
+    /// Streamed reply text → spoken sentences. Owns the sentence accumulator, the
+    /// per-answer message text (language detection) and the once-per-turn
+    /// first-audio signal (Phase → Speaking).
     /// </summary>
-    private volatile bool agentFirstAudioSignalled;
+    private readonly VoiceReplyStream replyStream;
 
-    // ── Sentence accumulator (for streaming LLM text → sentences) ────
-
-    private readonly SentenceAccumulator sentenceAccumulator = new();
-    private readonly object accumulatorLock = new();
-
-    /// <summary>
-    /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> of the previous
-    /// sentence enqueued for the current answer. Used to log the inter-sentence
-    /// arrival interval — a large gap here points at the LLM token stream
-    /// stalling (not TTS) as the cause of audible pauses between sentences.
-    /// Guarded by <see cref="accumulatorLock"/>; reset implicitly per answer via
-    /// <see cref="agentFirstAudioSignalled"/>.
-    /// </summary>
-    private long lastSentenceEnqueueTs;
-
-    /// <summary>
-    /// Accumulates every sentence emitted between <see cref="FlushAccumulator"/>
-    /// calls — i.e. one full agent message — so language detection can run
-    /// against the complete message text once it has been fully streamed.
-    /// Guarded by <see cref="accumulatorLock"/>.
-    /// </summary>
-    private readonly System.Text.StringBuilder agentMessageBuilder = new();
+    /// <summary>Wakes the STT/TTS sidecars when the owner joins (throttled).</summary>
+    private readonly VoiceWarmup warmup;
 
     // ── Proactive delivery ───────────────────────────────────────────
 
@@ -378,6 +357,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.speakerVerifier = config.SpeakerVerifier;
         this.verificationMetrics = config.VerificationMetrics;
+        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio());
+        this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
         // on the Discord voice path by architecture: the only LLM client
@@ -682,6 +663,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         {
             case VoiceStateAction.JoinAndDrainProactive:
                 this.LogUserJoinedVoice(user.Username, targetVoiceChannelId);
+                _ = this.warmup.TryStart("user-joined");
                 _ = Task.Run(async () =>
                 {
                     await EnsureConnectedAsync("user-joined").ConfigureAwait(false);
@@ -694,6 +676,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                 // Bot already connected (proactive ring in progress). User accepted
                 // the invite — drain any queued proactive messages via TTS.
                 this.LogUserJoinedVoice(user.Username, targetVoiceChannelId);
+                _ = this.warmup.TryStart("user-joined");
                 _ = Task.Run(async () =>
                 {
                     await this.proactiveCoordinator.OnUserJoinedAsync(CancellationToken.None).ConfigureAwait(false);
@@ -1167,42 +1150,28 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     /// </summary>
     public void AcceptTextChunk(string chunk)
     {
-        if (this.voiceOut is not { } pipeline)
+        if (this.voiceOut is { } pipeline)
         {
-            return;
-        }
-
-        lock (this.accumulatorLock)
-        {
-            this.sentenceAccumulator.Append(chunk);
-            this.LogAcceptTextChunk(chunk.Length);
-
-            while (this.sentenceAccumulator.TryGetNextSentence(out var sentence))
-            {
-                var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
-                var gapMs = this.agentFirstAudioSignalled
-                    ? (int)System.Diagnostics.Stopwatch.GetElapsedTime(this.lastSentenceEnqueueTs, nowTs).TotalMilliseconds
-                    : 0;
-                this.lastSentenceEnqueueTs = nowTs;
-                this.LogSentenceEnqueued(sentence.Length, gapMs);
-                pipeline.TryEnqueue(sentence);
-                this.agentMessageBuilder.Append(sentence).Append(' ');
-
-                // Phase transition: first audio for this answer is now on its
-                // way to the user — the agent owns the turn (Speaking). Fire
-                // exactly once per turn, not on every chunk.
-                if (!this.agentFirstAudioSignalled)
-                {
-                    this.agentFirstAudioSignalled = true;
-                    this.turnArbiter?.OnAgentFirstAudio();
-                }
-            }
+            this.replyStream.Accept(chunk, pipeline);
         }
     }
 
     /// <summary>
-    /// Flush any remaining partial sentence from the accumulator.
-    /// Called when the LLM streaming response is finalized.
+    /// A pre-tool text segment completed (the agent is about to run a tool): speak
+    /// its unfinished sentence now, but keep the response open — the conversation
+    /// stays Speaking until the final reply completes.
+    /// </summary>
+    public void FlushPendingSentence()
+    {
+        if (this.voiceOut is { } pipeline)
+        {
+            this.replyStream.FlushSegment(pipeline);
+        }
+    }
+
+    /// <summary>
+    /// Flush any remaining partial sentence and end the response.
+    /// Called when the final LLM streaming response is finalized.
     /// </summary>
     public void FlushAccumulator()
     {
@@ -1211,61 +1180,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             return;
         }
 
-        string fullText;
-        lock (this.accumulatorLock)
-        {
-            var drainedCount = 0;
+        // Drops the in-band end-of-response marker after the last sentence: when
+        // playback reaches it, OnAgentFinished fires (Phase → Listening).
+        var fullText = this.replyStream.CompleteResponse(pipeline);
 
-            // First drain any complete sentences
-            while (this.sentenceAccumulator.TryGetNextSentence(out var sentence))
-            {
-                pipeline.TryEnqueue(sentence);
-                this.agentMessageBuilder.Append(sentence).Append(' ');
-                drainedCount++;
-            }
-
-            // Then flush the remaining partial
-            var remaining = this.sentenceAccumulator.Flush();
-            if (remaining is not null)
-            {
-                var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
-                var gapMs = this.agentFirstAudioSignalled
-                    ? (int)System.Diagnostics.Stopwatch.GetElapsedTime(this.lastSentenceEnqueueTs, nowTs).TotalMilliseconds
-                    : 0;
-                this.lastSentenceEnqueueTs = nowTs;
-                this.LogSentenceEnqueued(remaining.Length, gapMs);
-                pipeline.TryEnqueue(remaining);
-                this.agentMessageBuilder.Append(remaining).Append(' ');
-                drainedCount++;
-            }
-
-            // Phase transition: a short answer with no sentence terminator
-            // reaches the user only via the flush — cover that path too so the
-            // Speaking transition fires exactly once per turn.
-            if (drainedCount > 0 && !this.agentFirstAudioSignalled)
-            {
-                this.agentFirstAudioSignalled = true;
-                this.turnArbiter?.OnAgentFirstAudio();
-            }
-
-            // The response stream is finalized: drop an in-band end-of-response
-            // marker after the last sentence. When playback reaches it,
-            // OnAgentFinished fires (Phase → Listening) so the user's next
-            // answer is a normal turn, not a spurious barge-in.
-            pipeline.MarkEndOfResponse();
-
-            this.LogFlushAccumulator(drainedCount);
-
-            // Snapshot the message text and reset the builder under the same
-            // lock that guards every accumulator mutation, so a subsequent
-            // turn's AcceptTextChunk does not race the detection read.
-            fullText = this.agentMessageBuilder.ToString().Trim();
-            this.agentMessageBuilder.Clear();
-        }
-
-        // Run language detection outside the accumulator lock — the detector
-        // is pure CPU work but takes microseconds-to-milliseconds and we do
-        // not want to block AcceptTextChunk on the next agent answer.
+        // Run language detection outside the stream lock — it must not block
+        // AcceptTextChunk on the next agent answer.
         if (!string.IsNullOrEmpty(fullText)
             && this.config.LanguageDetector is { } det
             && this.config.LanguageStore is { } store)
@@ -1567,11 +1487,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                 bargeInEnabled: this.config.EnableBargeIn,
                 logger: this.logger);
 
-            lock (this.accumulatorLock)
-            {
-                this.sentenceAccumulator.Reset();
-                this.agentMessageBuilder.Clear();
-            }
+            this.replyStream.Reset();
 
             // Fresh transport — clear any stale death/MLS suspicion so the watchdog
             // doesn't immediately force another reconnect, and stamp the join time
@@ -2017,7 +1933,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
 
                         // Phase transition fires only on a real dispatch — not on
                         // a held tentative commit (which may be re-absorbed).
-                        this.agentFirstAudioSignalled = false;
+                        this.replyStream.BeginTurn();
                         this.turnArbiter?.OnUserCommit();
 
                         this.listeningState = ListeningState.Processing;
@@ -2495,9 +2411,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Warning, Message = "Voice greeting skipped: {Reason}")]
     private partial void LogVoiceGreetingSkipped(string reason);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sentence enqueued for TTS ({CharCount} chars, {GapMs} ms since previous sentence)")]
-    private partial void LogSentenceEnqueued(int charCount, int gapMs);
-
     [LoggerMessage(Level = LogLevel.Warning, Message = "Turn detector inference failed: {ErrorMessage}")]
     private partial void LogTurnDetectorFailed(string errorMessage);
 
@@ -2541,13 +2454,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: OnTurnInterrupted failed (both attempts) conv={ConversationId}: {ErrorMessage} — that turn's Agent history stays optimistic")]
     private static partial void LogStaticBargeInSendFailed(ILogger logger, string conversationId, string errorMessage);
-
-    // ── Voice output diagnostics (temporary — tracking a silent-after-first-message bug) ──
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-out: AcceptTextChunk received {Chars} chars")]
-    private partial void LogAcceptTextChunk(int chars);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-out: FlushAccumulator drained {DrainedCount} sentences")]
-    private partial void LogFlushAccumulator(int drainedCount);
 
     [LoggerMessage(Level = LogLevel.Information,
         Message = "lang-detect src={Source} channel={Channel} text_len={TextLength} top={Candidate} conf={ConfTop:F2} current_before={CurrentBefore} margin={Margin:F2} decision={Decision} current_after={CurrentAfter}")]

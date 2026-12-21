@@ -15,7 +15,7 @@ namespace Cortex.Contained.Channels.Discord;
 /// "Drop on disconnect" is enforced structurally — a disposed pipeline cannot
 /// be reused. Each rejoin creates a new instance.
 /// </remarks>
-internal sealed partial class VoiceOutPipeline : IAsyncDisposable
+internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySink
 {
     private const int OpusFrameSize = 960;
     private const int OpusFrameBytes = OpusFrameSize * 2 * 2; // 48 kHz stereo 16-bit, 20 ms

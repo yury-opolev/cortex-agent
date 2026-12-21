@@ -647,10 +647,7 @@ public sealed partial class DiscordChannel : IChannelWithStreaming, IDiscordChan
                 this.voiceHandlers.TryGetValue(tenantId, out handler);
             }
 
-            if (handler is { IsConnected: true })
-            {
-                handler.FlushAccumulator();
-            }
+            VoiceReplyCompletion.Complete(handler is { IsConnected: true } ? handler : null, finalMessage.IsThinking);
 
             // Voice conversations: don't send text to a channel (voice is the output)
             return;
