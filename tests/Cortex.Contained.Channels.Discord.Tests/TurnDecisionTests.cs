@@ -18,6 +18,7 @@ public class TurnDecisionTests
     [InlineData(ConversationPhase.Listening, TurnAction.Accumulate)]
     [InlineData(ConversationPhase.Committed, TurnAction.CancelCommitAndReabsorb)]
     [InlineData(ConversationPhase.Thinking, TurnAction.CancelGenAndReabsorb)]
+    [InlineData(ConversationPhase.AgentWorking, TurnAction.Accumulate)]
     public void Onset_PreSpeechPhases(ConversationPhase phase, TurnAction expected)
     {
         var a = TurnDecision.Decide(phase, TurnEvent.UserSpeechOnset, InterruptClass.None, bargeInEnabled: true);

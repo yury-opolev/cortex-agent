@@ -357,7 +357,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.speakerVerifier = config.SpeakerVerifier;
         this.verificationMetrics = config.VerificationMetrics;
-        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio());
+        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed());
         this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
@@ -1445,7 +1445,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                 this.logger,
                 onResponsePlaybackComplete: () => this.turnArbiter?.OnAgentFinished(),
                 defaultLanguageHintProvider: () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-                noticeGender: this.config.VoiceGender);
+                noticeGender: this.config.VoiceGender) { SegmentPlaybackReached = this.replyStream.OnSegmentMarkerPlayed };
 
             // One turn-arbiter per voice session — owns the conversation phase
             // and drives barge-in / hold-back via the pipeline + handler seams.

@@ -135,6 +135,15 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
 
     public void OnAgentFirstAudio() => this.Phase = ConversationPhase.Speaking;
 
+    /// <summary>The pre-tool lead-in finished playing: the agent now works silently (tool run, next LLM round).</summary>
+    public void OnAgentSegmentPlayed()
+    {
+        if (this.Phase == ConversationPhase.Speaking)
+        {
+            this.Phase = ConversationPhase.AgentWorking;
+        }
+    }
+
     public void OnAgentFinished() => this.Phase = ConversationPhase.Listening;
 
     public void Dispose()

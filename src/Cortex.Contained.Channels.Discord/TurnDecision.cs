@@ -17,7 +17,7 @@ internal static class TurnDecision
         {
             return phase switch
             {
-                ConversationPhase.Listening => TurnAction.Accumulate,
+                ConversationPhase.Listening or ConversationPhase.AgentWorking => TurnAction.Accumulate,
                 ConversationPhase.Committed => TurnAction.CancelCommitAndReabsorb,
                 ConversationPhase.Thinking => TurnAction.CancelGenAndReabsorb,
                 ConversationPhase.Speaking => bargeInEnabled

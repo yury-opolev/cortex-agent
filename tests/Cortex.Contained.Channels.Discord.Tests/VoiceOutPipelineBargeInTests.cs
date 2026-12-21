@@ -142,6 +142,32 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task MarkSegmentEnd_FiresSegmentCallbackWithTokenAfterPlaybackAndNotCompletion()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var completions = 0;
+        var sink = new RecordingAudioSink();
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(
+            tts, sink, opts, NullLogger.Instance,
+            onResponsePlaybackComplete: () => Interlocked.Increment(ref completions)) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Logging that set.");
+        p.MarkSegmentEnd(7);
+        await WaitForFramesAsync(sink, atLeast: 1);
+
+        var deadline = DateTime.UtcNow.AddMilliseconds(5000);
+        while (DateTime.UtcNow < deadline && segments.IsEmpty)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal([7L], segments.ToArray());
+        Assert.Equal(0, Volatile.Read(ref completions));
+    }
+
+    [Fact]
     public async Task BargeIn_DiscardsPendingEndOfResponse_NoCompletion()
     {
         // If the user barges in before the response finished playing, the

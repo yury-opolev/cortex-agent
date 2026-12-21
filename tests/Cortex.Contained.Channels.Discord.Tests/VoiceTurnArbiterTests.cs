@@ -74,4 +74,52 @@ public class VoiceTurnArbiterTests
         Assert.Empty(calls);
         Assert.Equal(ConversationPhase.Speaking, arb.Phase);
     }
+
+    [Fact]
+    public async Task AgentWorkingOnset_LeadInPlayedThenUserSpeaksDuringTool_NoInterruptCommitted()
+    {
+        var (arb, calls) = Build(InterruptClass.Real);
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+
+        await arb.OnUserSpeechOnsetAsync("actually make it ninety", pEou: 0.4f, CancellationToken.None);
+
+        Assert.Empty(calls);
+        Assert.Equal(ConversationPhase.AgentWorking, arb.Phase);
+    }
+
+    [Fact]
+    public void OnAgentSegmentPlayed_NotSpeaking_KeepsThePhase()
+    {
+        var (arb, _) = Build();
+        arb.SetPhase(ConversationPhase.Thinking);
+
+        arb.OnAgentSegmentPlayed();
+
+        Assert.Equal(ConversationPhase.Thinking, arb.Phase);
+    }
+
+    [Fact]
+    public void AgentWorking_NextReplyAudio_ReturnsToSpeaking()
+    {
+        var (arb, _) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+
+        arb.OnAgentFirstAudio();
+
+        Assert.Equal(ConversationPhase.Speaking, arb.Phase);
+    }
+
+    [Fact]
+    public void AgentWorking_EndOfResponse_ReturnsToListening()
+    {
+        var (arb, _) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+
+        arb.OnAgentFinished();
+
+        Assert.Equal(ConversationPhase.Listening, arb.Phase);
+    }
 }

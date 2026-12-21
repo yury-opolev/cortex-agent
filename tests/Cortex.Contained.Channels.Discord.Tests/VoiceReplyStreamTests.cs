@@ -8,8 +8,9 @@ public sealed class VoiceReplyStreamTests
     private const string End = "<end>";
     private readonly RecordingReplySink sink = new();
     private int firstAudioSignals;
+    private int segmentsPlayed;
 
-    private VoiceReplyStream NewStream() => new(NullLogger.Instance, new FakeTimeProvider(), () => this.firstAudioSignals++);
+    private VoiceReplyStream NewStream() => new(NullLogger.Instance, new FakeTimeProvider(), () => this.firstAudioSignals++, () => this.segmentsPlayed++);
 
     [Fact]
     public void FlushSegment_PartialPreToolPhrase_SpeaksItWithoutEndingTheResponse()
@@ -20,7 +21,7 @@ public sealed class VoiceReplyStreamTests
 
         stream.FlushSegment(this.sink);
 
-        Assert.Equal(["Logging that set"], this.sink.Events);
+        Assert.Equal(["Logging that set", "<segment-end:1>"], this.sink.Events);
         Assert.Equal(1, this.firstAudioSignals);
     }
 
@@ -34,9 +35,9 @@ public sealed class VoiceReplyStreamTests
 
         var text = stream.CompleteResponse(this.sink);
 
-        Assert.Equal(["Starting your rest timer", "Done, ninety seconds on the clock.", End], this.sink.Events);
+        Assert.Equal(["Starting your rest timer", "<segment-end:1>", "Done, ninety seconds on the clock.", End], this.sink.Events);
         Assert.Equal("Starting your rest timer Done, ninety seconds on the clock.", text);
-        Assert.Equal(1, this.firstAudioSignals);
+        Assert.Equal(2, this.firstAudioSignals);
     }
 
     [Fact]
@@ -75,6 +76,43 @@ public sealed class VoiceReplyStreamTests
     }
 
     [Fact]
+    public void Accept_AfterSegmentFlush_SignalsFirstAudioAgain()
+    {
+        var stream = this.NewStream();
+        stream.Accept("Logging that set", this.sink);
+        stream.FlushSegment(this.sink);
+
+        stream.Accept("Done, logged. ", this.sink);
+
+        Assert.Equal(2, this.firstAudioSignals);
+    }
+
+    [Fact]
+    public void OnSegmentMarkerPlayed_NothingSpokenSinceTheFlush_ReportsTheSegmentPlayed()
+    {
+        var stream = this.NewStream();
+        stream.Accept("Logging that set", this.sink);
+        stream.FlushSegment(this.sink);
+
+        stream.OnSegmentMarkerPlayed(1);
+
+        Assert.Equal(1, this.segmentsPlayed);
+    }
+
+    [Fact]
+    public void OnSegmentMarkerPlayed_NextRoundAudioAlreadyQueued_StaysSilent()
+    {
+        var stream = this.NewStream();
+        stream.Accept("Logging that set", this.sink);
+        stream.FlushSegment(this.sink);
+        stream.Accept("Done, logged. ", this.sink);
+
+        stream.OnSegmentMarkerPlayed(1);
+
+        Assert.Equal(0, this.segmentsPlayed);
+    }
+
+    [Fact]
     public void Reset_DropsPendingText()
     {
         var stream = this.NewStream();
@@ -97,5 +135,7 @@ public sealed class VoiceReplyStreamTests
         }
 
         public void MarkEndOfResponse() => this.Events.Add(End);
+
+        public void MarkSegmentEnd(long token) => this.Events.Add($"<segment-end:{token}>");
     }
 }

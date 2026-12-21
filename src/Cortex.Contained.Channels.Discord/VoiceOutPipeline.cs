@@ -64,7 +64,10 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// the producer falls back to <see cref="defaultLanguageHintProvider"/>
     /// (used for ordinary agent replies driven by the sticky channel store).
     /// </para></summary>
-    private readonly record struct SentenceMsg(string? Sentence, bool EndOfResponse, string? LanguageHint = null);
+    private readonly record struct SentenceMsg(string? Sentence, bool EndOfResponse, string? LanguageHint = null, long SegmentEndToken = NoSegmentEnd)
+    {
+        public bool IsMarker => this.EndOfResponse || this.SegmentEndToken != NoSegmentEnd;
+    }
 
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Task producerTask;
@@ -101,7 +104,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// <summary>One synthesized sentence (or an end-of-response marker when
     /// <paramref name="EndOfResponse"/> is true): source text, playable PCM,
     /// frame count, and the barge-in epoch it was produced under.</summary>
-    private sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames, int Epoch, bool EndOfResponse = false);
+    private sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames, int Epoch, bool EndOfResponse = false, long SegmentEndToken = NoSegmentEnd);
+
+    private const long NoSegmentEnd = -1;
+
+    /// <summary>Fires with the token of a segment-end marker when playback reaches it under the current barge-in epoch.</summary>
+    public Action<long>? SegmentPlaybackReached { get; init; }
 
     private readonly Action? onResponsePlaybackComplete;
 
@@ -205,6 +213,23 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     }
 
     /// <summary>
+    /// Mark the end of a pre-tool segment in-band: when playback reaches it (under the same barge-in epoch)
+    /// <c>onSegmentPlaybackReached</c> fires with <paramref name="token"/>. The response stays open.
+    /// </summary>
+    public void MarkSegmentEnd(long token)
+    {
+        if (Volatile.Read(ref this.disposed) != 0)
+        {
+            return;
+        }
+
+        if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: token)))
+        {
+            this.LogEndOfResponseMarkerDropped();
+        }
+    }
+
+    /// <summary>
     /// Stop playback immediately for a barge-in and report what the user heard.
     /// Idempotent; the pipeline is single-use afterwards (re-enqueue clears it).
     /// </summary>
@@ -277,19 +302,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
                 var epoch = Volatile.Read(ref this.bargeInEpoch);
 
-                // End-of-response marker: forward it in-band (no synthesis) so
-                // playback can fire completion strictly after the last sentence.
-                if (msg.EndOfResponse)
+                // End-of-response / segment-end markers: forwarded in-band (no synthesis) so
+                // playback can react strictly after the last sentence before them.
+                if (msg.IsMarker)
                 {
-                    // A new response begins after this marker — let it warn again
-                    // if its synthesis also fails entirely.
-                    this.noticePlayedThisResponse = false;
-                    try
-                    {
-                        await this.audioQueue.Writer.WriteAsync(
-                            new AudioItem(string.Empty, [], 0, epoch, EndOfResponse: true), ct).ConfigureAwait(false);
-                    }
-                    catch (ChannelClosedException)
+                    var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken);
+                    if (!await this.ForwardMarkerAsync(marker, ct).ConfigureAwait(false))
                     {
                         break;
                     }
@@ -430,6 +448,52 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         }
     }
 
+    private async Task<bool> ForwardMarkerAsync(AudioItem marker, CancellationToken ct)
+    {
+        // A new response begins after an end-of-response marker — let it warn again
+        // if its synthesis also fails entirely.
+        if (marker.EndOfResponse)
+        {
+            this.noticePlayedThisResponse = false;
+        }
+
+        try
+        {
+            await this.audioQueue.Writer.WriteAsync(marker, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ChannelClosedException)
+        {
+            return false;
+        }
+    }
+
+    private void OnMarkerPlayed(AudioItem marker)
+    {
+        // A segment-end marker only reports; it is not a finished answer.
+        if (marker.SegmentEndToken != NoSegmentEnd)
+        {
+            this.SegmentPlaybackReached?.Invoke(marker.SegmentEndToken);
+            return;
+        }
+
+        // Turn finished cleanly: reset the per-turn played-sentence
+        // accounting so the NEXT turn's barge-in only ever reports its
+        // own sentences. Without this the list grew for the whole
+        // session and a later barge-in recorded every sentence ever
+        // played as one giant interrupted turn.
+        lock (this.progressLock)
+        {
+            this.fullyPlayedSentences.Clear();
+            this.currentSentence = null;
+            this.currentSentenceTotalFrames = 0;
+            this.currentSentenceFramesWritten = 0;
+        }
+
+        this.LogResponsePlaybackComplete();
+        this.onResponsePlaybackComplete?.Invoke();
+    }
+
     private async Task PlaybackLoopAsync(CancellationToken ct)
     {
         try
@@ -452,23 +516,9 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                 // prior sentence's audio has played → the agent has finished
                 // speaking this answer. (A barge-in would have bumped the epoch
                 // and dropped this above, so this never fires on an interrupt.)
-                if (item.EndOfResponse)
+                if (item.EndOfResponse || item.SegmentEndToken != NoSegmentEnd)
                 {
-                    // Turn finished cleanly: reset the per-turn played-sentence
-                    // accounting so the NEXT turn's barge-in only ever reports its
-                    // own sentences. Without this the list grew for the whole
-                    // session and a later barge-in recorded every sentence ever
-                    // played as one giant interrupted turn.
-                    lock (this.progressLock)
-                    {
-                        this.fullyPlayedSentences.Clear();
-                        this.currentSentence = null;
-                        this.currentSentenceTotalFrames = 0;
-                        this.currentSentenceFramesWritten = 0;
-                    }
-
-                    this.LogResponsePlaybackComplete();
-                    this.onResponsePlaybackComplete?.Invoke();
+                    this.OnMarkerPlayed(item);
                     continue;
                 }
 
