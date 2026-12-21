@@ -252,13 +252,16 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
         await Eventually.TrueAsync(() => this.interrupted.Count == 1, "interruption recorded");
         this.Socket.Receive(new UserTurnMessage { TurnId = "t2", Text = "Never mind.", EosToTurnMs = 300, SttMs = 200 });
-        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "second turn dispatched");
+        await Task.Delay(100);
+        Assert.Single(this.dispatched);
 
         this.engine.OnAgentText("Found it, ");
         this.engine.OnAgentSegmentEnd();
         this.engine.OnAgentText("all logged.");
-        this.engine.OnAgentDone();
         await Task.Delay(50);
+        Assert.Single(this.dispatched);
+        this.engine.OnAgentDone();
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "second turn dispatched once the old generation completed");
         Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage { TurnId: "t2" } or AgentDoneMessage { TurnId: "t2" } or AgentToolStartedMessage { TurnId: "t2" });
 
         this.engine.OnAgentText("Sure.");
@@ -266,6 +269,28 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         await Eventually.TrueAsync(() => this.Socket.SentMessages.Count(m => m is AgentDoneMessage { TurnId: "t2" }) == 1, "t2 reply relayed");
         Assert.Equal(new AgentTextMessage("t2", "Sure."), this.Socket.SentMessages.OfType<AgentTextMessage>().Single(m => m.TurnId == "t2"));
         Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task Interrupted_DuringAToolRound_WhenTheOldCompletionIsLost_AbortsAtTheLimitAndDispatchesTheNextTurn()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentSegmentEnd();
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty));
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.Contains("interrupted=true", StringComparison.Ordinal)), "interruption logged");
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t2", Text = "Never mind.", EosToTurnMs = 300, SttMs = 200 });
+        await Task.Delay(50);
+        Assert.Single(this.dispatched);
+
+        await this.AdvanceUntilAsync(() => this.dispatched.Count == 2, "second turn dispatched at the limit");
+
+        Assert.Equal(["discord-voice-default"], this.aborted);
+        this.engine.OnAgentText("Late old text.");
+        await Task.Delay(50);
+        Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage { TurnId: "t2" });
+        this.engine.OnAgentDone();
+        this.engine.OnAgentText("Sure.");
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new AgentTextMessage("t2", "Sure.")), "t2 reply relayed");
     }
 
     [Fact]

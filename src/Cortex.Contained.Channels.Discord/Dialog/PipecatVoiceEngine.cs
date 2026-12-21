@@ -37,7 +37,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         this.logger = context.Logger;
         this.socketFactory = socketFactory;
         this.telemetry = new VoiceTurnTelemetry(context.Logger, context.Time);
-        this.turns = new DialogTurnState(context.Time);
+        this.turns = new DialogTurnState();
         this.userTurns = new DialogUserTurns(context, this.audio);
         this.conversationId = DiscordVoiceHandler.VoiceConversationId(context.Config.TenantId);
     }
@@ -247,6 +247,47 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     {
         this.telemetry.Begin(turn);
         this.turns.Begin(turn.TurnId);
+        var discarded = this.turns.WaitDiscardEndAsync();
+        if (!discarded.IsCompleted && this.sessionCts is { } cts)
+        {
+            // Off the receive loop: it must keep handling the sidecar's messages and audio meanwhile.
+            _ = this.HandleAfterDiscardAsync(turn, discarded, cts.Token);
+            return;
+        }
+
+        await this.HandleUserTurnAsync(turn).ConfigureAwait(false);
+    }
+
+    /// <summary>Holds a turn back until the generation the user interrupted during a tool round is over, so the agent runs it as its own turn.</summary>
+    private async Task HandleAfterDiscardAsync(UserTurnMessage turn, Task discarded, CancellationToken ct)
+    {
+        try
+        {
+            try
+            {
+                await discarded.WaitAsync(DialogTurnState.DiscardLimit, this.context.Time, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                this.LogDiscardLimit(turn.TurnId);
+                await VoiceAgentActions.AbortGenerationAsync(
+                    this.logger, this.conversationId, this.context.Agent.OnAbortGeneration, "pipecat-discard-limit").ConfigureAwait(false);
+                this.turns.ReleaseDiscardWaiters();
+            }
+
+            if (this.turns.CurrentTurnId == turn.TurnId)
+            {
+                await this.HandleUserTurnAsync(turn).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Session over.
+        }
+    }
+
+    private async Task HandleUserTurnAsync(UserTurnMessage turn)
+    {
         var outcome = await this.userTurns.HandleAsync(turn).ConfigureAwait(false);
         if (outcome == UserTurnOutcome.Dispatched)
         {
@@ -314,6 +355,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     [LoggerMessage(Level = LogLevel.Error, Message = "voice-dialog: cortex-dialog still unreachable after {Attempts} attempts; giving up until the owner joins voice again")]
     private partial void LogGaveUp(int attempts);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: the interrupted generation did not complete in time; aborting it and dispatching turn {TurnId}")]
+    private partial void LogDiscardLimit(string turnId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: microphone stream ended: {Error}")]
     private partial void LogPumpEnded(string error);

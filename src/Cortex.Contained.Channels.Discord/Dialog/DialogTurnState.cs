@@ -21,24 +21,21 @@ internal enum InterruptAction
 /// streams on the hub dispatcher's thread while the dialog loop handles turns and interruptions, so
 /// the interrupt decision and the discard latch must change together. A generation interrupted during
 /// a tool round runs on and its output is discarded until its completion (<see cref="OnDone"/>); the
-/// agent always completes a voice reply that spoke a pre-tool segment (an empty final completion), and
-/// <see cref="DiscardLimit"/> bounds the latch if that completion is lost (a hub drop).
+/// agent always completes a voice reply that spoke a pre-tool segment (an empty final completion). A user
+/// turn that arrives meanwhile waits for it (<see cref="WaitDiscardEndAsync"/>) so it runs as its own
+/// turn; if the completion is lost (a hub drop) the engine aborts the generation after
+/// <see cref="DiscardLimit"/> instead of ever treating old output as the new turn's.
 /// </summary>
 internal sealed class DialogTurnState
 {
     internal static readonly TimeSpan DiscardLimit = TimeSpan.FromSeconds(60);
 
-    private readonly TimeProvider time;
     private readonly Lock gate = new();
     private string? turnId;
     private bool toolRound;
     private bool agentDone;
-    private DateTimeOffset? discardingSince;
-
-    public DialogTurnState(TimeProvider time)
-    {
-        this.time = time;
-    }
+    private bool discarding;
+    private TaskCompletionSource? discardEnd;
 
     public string? CurrentTurnId
     {
@@ -96,9 +93,9 @@ internal sealed class DialogTurnState
     {
         lock (this.gate)
         {
-            if (this.discardingSince is not null)
+            if (this.discarding)
             {
-                this.discardingSince = null;
+                this.EndDiscard();
                 return null;
             }
 
@@ -131,7 +128,8 @@ internal sealed class DialogTurnState
                 return InterruptAction.Abort;
             }
 
-            this.discardingSince = this.time.GetUtcNow();
+            this.discarding = true;
+            this.discardEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return InterruptAction.Discard;
         }
     }
@@ -168,17 +166,37 @@ internal sealed class DialogTurnState
         lock (this.gate)
         {
             this.turnId = null;
-            this.discardingSince = null;
+            this.EndDiscard();
         }
     }
 
-    private string? Receiving()
+    /// <summary>Completes when the discarded generation has completed (or the session ended); done at once when nothing is discarded.</summary>
+    public Task WaitDiscardEndAsync()
     {
-        if (this.discardingSince is { } since && this.time.GetUtcNow() - since >= DiscardLimit)
+        lock (this.gate)
         {
-            this.discardingSince = null;
+            return this.discardEnd?.Task ?? Task.CompletedTask;
         }
-
-        return this.discardingSince is null ? this.turnId : null;
     }
+
+    /// <summary>
+    /// Releases whoever waits for the discarded generation (the engine aborted it after <see cref="DiscardLimit"/>)
+    /// while keeping its output discarded until its completion arrives.
+    /// </summary>
+    public void ReleaseDiscardWaiters()
+    {
+        lock (this.gate)
+        {
+            this.discardEnd?.TrySetResult();
+        }
+    }
+
+    private void EndDiscard()
+    {
+        this.discarding = false;
+        this.discardEnd?.TrySetResult();
+        this.discardEnd = null;
+    }
+
+    private string? Receiving() => this.discarding ? null : this.turnId;
 }

@@ -7,9 +7,9 @@ public sealed class DialogTurnStateTests
 {
     private readonly FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
 
-    private DialogTurnState WithTurn(string id = "t1")
+    private static DialogTurnState WithTurn(string id = "t1")
     {
-        var state = new DialogTurnState(this.time);
+        var state = new DialogTurnState();
         state.Begin(id);
         return state;
     }
@@ -17,18 +17,18 @@ public sealed class DialogTurnStateTests
     [Fact]
     public void AgentOutput_BelongsToTheCurrentTurn()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
 
         Assert.Equal("t1", state.OnText());
         Assert.Equal("t1", state.OnSegmentEnd());
         Assert.Equal("t1", state.OnDone());
-        Assert.Null(new DialogTurnState(this.time).OnText());
+        Assert.Null(new DialogTurnState().OnText());
     }
 
     [Fact]
     public void Interrupt_WhileTheAgentStreams_Aborts()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
         state.OnText();
 
         Assert.Equal(InterruptAction.Abort, state.Interrupt("t1"));
@@ -39,7 +39,7 @@ public sealed class DialogTurnStateTests
     [Fact]
     public void Interrupt_AfterTheAgentFinished_OnlyRecords()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
         state.OnDone();
 
         Assert.Equal(InterruptAction.None, state.Interrupt("t1"));
@@ -48,7 +48,7 @@ public sealed class DialogTurnStateTests
     [Fact]
     public void Interrupt_DuringAToolRound_DiscardsUntilTheOldGenerationCompletes()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
         state.OnSegmentEnd();
 
         Assert.Equal(InterruptAction.Discard, state.Interrupt("t1"));
@@ -60,22 +60,70 @@ public sealed class DialogTurnStateTests
     }
 
     [Fact]
-    public void Discarding_EndsOnItsOwnAfterTheLimit_WhenTheCompletionIsLost()
+    public void Discarding_NeverEndsOnTime_OnlyOnTheOldCompletion()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
         state.OnSegmentEnd();
         state.Interrupt("t1");
         state.Begin("t2");
 
-        this.time.Advance(DialogTurnState.DiscardLimit);
+        this.time.Advance(DialogTurnState.DiscardLimit * 2);
 
+        Assert.Null(state.OnText());
+        Assert.Null(state.OnDone());
+        Assert.Equal("t2", state.OnText());
+    }
+
+    [Fact]
+    public async Task WaitDiscardEnd_IsDoneWhenNotDiscarding()
+    {
+        var state = WithTurn();
+
+        await state.WaitDiscardEndAsync().WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task WaitDiscardEnd_CompletesOnTheOldCompletion_OrWhenTheSessionEnds()
+    {
+        var state = WithTurn();
+        state.OnSegmentEnd();
+        state.Interrupt("t1");
+        var waiting = state.WaitDiscardEndAsync();
+        Assert.False(waiting.IsCompleted);
+
+        state.OnDone();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(1));
+
+        state.Begin("t2");
+        state.OnSegmentEnd();
+        state.Interrupt("t2");
+        var again = state.WaitDiscardEndAsync();
+        Assert.False(again.IsCompleted);
+        state.Clear();
+        await again.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task ReleasingTheWaiters_KeepsTheOldOutputDiscarded()
+    {
+        var state = WithTurn();
+        state.OnSegmentEnd();
+        state.Interrupt("t1");
+        state.Begin("t2");
+        var waiting = state.WaitDiscardEndAsync();
+
+        state.ReleaseDiscardWaiters();
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Null(state.OnText());
+        Assert.Null(state.OnDone());
         Assert.Equal("t2", state.OnText());
     }
 
     [Fact]
     public void EndTurn_KeepsDiscarding_Clear_DropsEverything()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
         state.OnSegmentEnd();
         state.Interrupt("t1");
         state.Begin("t2");
@@ -92,7 +140,7 @@ public sealed class DialogTurnStateTests
     [Fact]
     public void Finish_EndsOnlyTheCurrentTurn()
     {
-        var state = this.WithTurn();
+        var state = WithTurn();
 
         Assert.False(state.Finish("t0"));
         Assert.True(state.Finish("t1"));
