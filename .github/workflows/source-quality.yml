@@ -26,7 +26,7 @@ jobs:
       - name: Initialize public Bridge build dependencies
         run: git submodule update --init --recursive lib\Discord.Net lib\silero-sharp lib\voice-id
       - name: Test deployment workload preservation
-        run: python -m unittest discover -s tests\deployment -p test_build_options.py
+        run: python -m unittest discover -s tests\deployment -p "test_*.py"
       - name: Test voice turn report
         run: |
           python -m pip install --quiet pytest

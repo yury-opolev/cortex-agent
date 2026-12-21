@@ -102,6 +102,10 @@ services:
     image: "${WHISPER_STT_IMAGE:-ghcr.io/yury-opolev/whisper-stt@sha256:ba40fe36003d4602613efb2e1a849e3074f84c6ba490bb73936880ab69d77585}"
     build:
       context: ./lib/whisper-stt
+      args:
+        # Backend baked into a LOCAL build (`docker compose build stt`); released images carry their
+        # own. Promote-SttBackend.ps1 flips this default together with the image digest.
+        WHISPER_BACKEND: "${WHISPER_STT_BACKEND:-transformers}"
     container_name: cortex-stt
     profiles: [voice]
     ports:
