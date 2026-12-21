@@ -127,7 +127,7 @@ services:
   # starts it only with Discord:Voice:Engine=pipecat; profiles:[voice] keeps it out of the default
   # up. For local builds, set CORTEX_DIALOG_IMAGE=cortex-dialog:dev before `docker compose build dialog`.
   dialog:
-    image: "${CORTEX_DIALOG_IMAGE:-ghcr.io/yury-opolev/cortex-dialog@sha256:a02e3f2541212aa324e72a8eb53fa2bccaa7039e0b282f1270e8d31550508dc7}"
+    image: "${CORTEX_DIALOG_IMAGE:-ghcr.io/yury-opolev/cortex-dialog@sha256:475edf13d698d3bb4d72d36dd8a6041466f7c68df823f2f0c3056cef1397312a}"
     build:
       context: ./lib/cortex-dialog
     container_name: cortex-dialog
