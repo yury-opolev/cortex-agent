@@ -9,7 +9,10 @@ public sealed class VoiceTurnTelemetryTests
     private readonly FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
     private readonly ListLogger logger = new();
 
-    private static UserTurnMessage Turn(string id) => new() { TurnId = id, Text = "Log a set.", EosToTurnMs = 400, SttMs = 250 };
+    private static UserTurnMessage Turn(string id) => new()
+    {
+        TurnId = id, Text = "Log a set.", EosToTurnMs = 400, SttMs = 250, VadStopMs = 210, SmartTurnMs = 35, PTurn = 0.97,
+    };
 
     [Fact]
     public void ACompletedTurn_LogsEveryStageFromTheEndOfSpeech()
@@ -28,7 +31,7 @@ public sealed class VoiceTurnTelemetryTests
         telemetry.Complete(interrupted: false);
 
         Assert.Equal(
-            "[voice-turn] turn=t1 engine=pipecat eosToTurnMs=400 sttMs=250 dispatchMs=420 agentFirstTextMs=1600 firstAudioMs=1900 toolRound=true interrupted=false",
+            "[voice-turn] turn=t1 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=420 agentFirstTextMs=1600 firstAudioMs=1900 toolRound=true cue=false interrupted=false falseInterrupt=0 outcome=dispatched",
             Assert.Single(this.logger.Lines));
     }
 
@@ -44,7 +47,21 @@ public sealed class VoiceTurnTelemetryTests
         Assert.Equal(2, this.logger.Lines.Count);
         Assert.Contains("turn=t1", this.logger.Lines[0], StringComparison.Ordinal);
         Assert.Contains("dispatchMs=-1", this.logger.Lines[0], StringComparison.Ordinal);
-        Assert.EndsWith("turn=t2 engine=pipecat eosToTurnMs=400 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false interrupted=true", this.logger.Lines[1], StringComparison.Ordinal);
+        Assert.EndsWith("turn=t2 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=false interrupted=true falseInterrupt=0 outcome=dispatched", this.logger.Lines[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheCue_FalseInterruptions_AndANonDispatchedOutcome_AreLogged()
+    {
+        var telemetry = new VoiceTurnTelemetry(this.logger, this.time);
+        telemetry.Begin(Turn("t1") with { PTurn = -1, SmartTurnMs = -1 });
+        telemetry.Outcome(UserTurnOutcome.Rejected);
+        telemetry.Complete(interrupted: false, cue: true, falseInterrupts: 2);
+
+        Assert.EndsWith(
+            "smartTurnMs=-1 pTurn=-1 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=true interrupted=false falseInterrupt=2 outcome=rejected",
+            Assert.Single(this.logger.Lines),
+            StringComparison.Ordinal);
     }
 }
 

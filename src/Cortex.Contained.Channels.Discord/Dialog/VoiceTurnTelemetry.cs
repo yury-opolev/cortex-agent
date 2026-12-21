@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 
 namespace Cortex.Contained.Channels.Discord.Dialog;
@@ -5,8 +6,11 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 /// <summary>
 /// The content-free <c>[voice-turn]</c> line per Pipecat turn (spec §7). End of speech is the
 /// time the <c>user_turn</c> arrived minus its <c>eosToTurnMs</c>; every <c>…Ms</c> value is
-/// measured from it (-1 = did not happen). A turn is logged when its reply finished playing, when
-/// it was interrupted, or when the next turn begins.
+/// measured from it (-1 = did not happen), except <c>smartTurnMs</c> (Smart Turn's inference time).
+/// <c>cue</c>: a tool-round cue was played; <c>falseInterrupt</c>: backchannels the reply resumed
+/// after; <c>outcome</c>: dispatched, rejected (speaker verification), enrollment or empty. A turn is
+/// logged when its reply finished playing, when it was interrupted or not dispatched, or when the
+/// next turn begins.
 /// </summary>
 internal sealed partial class VoiceTurnTelemetry
 {
@@ -25,9 +29,9 @@ internal sealed partial class VoiceTurnTelemetry
     {
         lock (this.gate)
         {
-            this.LogCurrent(interrupted: false);
+            this.LogCurrent(interrupted: false, cue: false, falseInterrupts: 0);
             var endOfSpeech = this.time.GetUtcNow() - TimeSpan.FromMilliseconds(message.EosToTurnMs);
-            this.turn = new TurnTimes(message.TurnId, endOfSpeech, message.EosToTurnMs, message.SttMs);
+            this.turn = new TurnTimes(message, endOfSpeech);
         }
     }
 
@@ -39,11 +43,13 @@ internal sealed partial class VoiceTurnTelemetry
 
     public void ToolRound() => this.Mark(t => t.ToolRound = true);
 
-    public void Complete(bool interrupted)
+    public void Outcome(UserTurnOutcome outcome) => this.Mark(t => t.Outcome = outcome);
+
+    public void Complete(bool interrupted, bool cue = false, int falseInterrupts = 0)
     {
         lock (this.gate)
         {
-            this.LogCurrent(interrupted);
+            this.LogCurrent(interrupted, cue, falseInterrupts);
         }
     }
 
@@ -60,12 +66,12 @@ internal sealed partial class VoiceTurnTelemetry
 
     private int SinceEndOfSpeech(TurnTimes t) => (int)(this.time.GetUtcNow() - t.EndOfSpeech).TotalMilliseconds;
 
-    private void LogCurrent(bool interrupted)
+    private void LogCurrent(bool interrupted, bool cue, int falseInterrupts)
     {
         if (this.turn is { } current)
         {
             this.turn = null;
-            var line = current.ToLogLine(interrupted);
+            var line = current.ToLogLine(interrupted, cue, falseInterrupts);
             this.LogTurn(line);
         }
     }
@@ -73,7 +79,7 @@ internal sealed partial class VoiceTurnTelemetry
     [LoggerMessage(Level = LogLevel.Information, Message = "{VoiceTurnLine}")]
     private partial void LogTurn(string voiceTurnLine);
 
-    internal sealed class TurnTimes(string turnId, DateTimeOffset endOfSpeech, int eosToTurnMs, int sttMs)
+    internal sealed class TurnTimes(UserTurnMessage message, DateTimeOffset endOfSpeech)
     {
         public DateTimeOffset EndOfSpeech { get; } = endOfSpeech;
 
@@ -85,8 +91,21 @@ internal sealed partial class VoiceTurnTelemetry
 
         public bool ToolRound { get; set; }
 
-        public string ToLogLine(bool interrupted)
-            => FormattableString.Invariant(
-                $"[voice-turn] turn={turnId} engine=pipecat eosToTurnMs={eosToTurnMs} sttMs={sttMs} dispatchMs={DispatchMs ?? -1} agentFirstTextMs={FirstTextMs ?? -1} firstAudioMs={FirstAudioMs ?? -1} toolRound={(ToolRound ? "true" : "false")} interrupted={(interrupted ? "true" : "false")}");
+        public UserTurnOutcome Outcome { get; set; } = UserTurnOutcome.Dispatched;
+
+        public string ToLogLine(bool interrupted, bool cue, int falseInterrupts)
+            => string.Create(
+                CultureInfo.InvariantCulture,
+                $"[voice-turn] turn={message.TurnId} engine=pipecat eosToTurnMs={message.EosToTurnMs} vadStopMs={message.VadStopMs} smartTurnMs={message.SmartTurnMs} pTurn={message.PTurn:0.###} sttMs={message.SttMs} dispatchMs={this.DispatchMs ?? -1} agentFirstTextMs={this.FirstTextMs ?? -1} firstAudioMs={this.FirstAudioMs ?? -1} toolRound={Flag(this.ToolRound)} cue={Flag(cue)} interrupted={Flag(interrupted)} falseInterrupt={falseInterrupts} outcome={Name(this.Outcome)}");
+
+        private static string Flag(bool value) => value ? "true" : "false";
+
+        private static string Name(UserTurnOutcome outcome) => outcome switch
+        {
+            UserTurnOutcome.Rejected => "rejected",
+            UserTurnOutcome.Empty => "empty",
+            UserTurnOutcome.Enrollment => "enrollment",
+            _ => "dispatched",
+        };
     }
 }
