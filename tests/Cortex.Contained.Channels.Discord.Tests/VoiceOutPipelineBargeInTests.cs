@@ -168,6 +168,53 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task Backchannel_LeadInWithSegmentMarkerQueued_StillDeliversTheMarkerAfterTheReplay()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Lead in sentence.");
+        p.MarkSegmentEnd(7);
+        await sink.WaitForGateAsync();
+        var progress = await p.StopForBargeInAsync();
+        p.ReenqueueSentence(progress.InterruptedSentenceText!);
+        sink.Release();
+
+        var deadline = DateTime.UtcNow.AddMilliseconds(5000);
+        while (DateTime.UtcNow < deadline && segments.IsEmpty)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal([7L], segments.ToArray());
+    }
+
+    [Fact]
+    public async Task RealInterrupt_DiscardsTheDrainedSegmentMarker()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Lead in sentence.");
+        p.MarkSegmentEnd(7);
+        await sink.WaitForGateAsync();
+        await p.StopForBargeInAsync();
+        var second = await p.StopForBargeInAsync();
+        p.ReenqueueSentence("Some later sentence.");
+        sink.Release();
+        await Task.Delay(500);
+
+        Assert.Empty(segments);
+        Assert.Null(second.InterruptedSentenceText);
+    }
+
+    [Fact]
     public async Task BargeIn_DiscardsPendingEndOfResponse_NoCompletion()
     {
         // If the user barges in before the response finished playing, the
@@ -438,6 +485,8 @@ public class VoiceOutPipelineBargeInTests
         public int FlushCount => Volatile.Read(ref this.flushCount);
 
         public Task WaitForGateAsync() => this.gateReached.Task;
+
+        public void Release() => this.release.TrySetResult();
 
         public async ValueTask WriteFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
         {

@@ -54,21 +54,6 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             FullMode = BoundedChannelFullMode.Wait,
         });
 
-    /// <summary>A queued sentence, or the end-of-response marker. The marker
-    /// travels in-band through the same ordered queues so its completion fires
-    /// only after every prior sentence's audio has actually played.
-    /// <para>
-    /// <paramref name="LanguageHint"/>, when non-null, is forwarded to
-    /// <see cref="ITextToSpeech.SynthesizeAsync"/> on synthesis to route to a
-    /// per-language voice (e.g. <c>"en"</c> for wizard prompts). When null,
-    /// the producer falls back to <see cref="defaultLanguageHintProvider"/>
-    /// (used for ordinary agent replies driven by the sticky channel store).
-    /// </para></summary>
-    private readonly record struct SentenceMsg(string? Sentence, bool EndOfResponse, string? LanguageHint = null, long SegmentEndToken = NoSegmentEnd)
-    {
-        public bool IsMarker => this.EndOfResponse || this.SegmentEndToken != NoSegmentEnd;
-    }
-
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Task producerTask;
     private readonly Task playbackTask;
@@ -86,6 +71,9 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     // a bool — so plain (non-volatile) is sufficient.
     private bool noticePlayedThisResponse;
 
+    // Newest end-of-response / segment-end marker the last barge-in drained (guarded by progressLock).
+    private SentenceMsg? drainedMarker;
+
     // Per-sentence frame accounting for barge-in progress reporting.
     private readonly object progressLock = new();
     private string? currentSentence;
@@ -101,12 +89,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     // never spoken.)
     private int bargeInEpoch;
 
-    /// <summary>One synthesized sentence (or an end-of-response marker when
-    /// <paramref name="EndOfResponse"/> is true): source text, playable PCM,
-    /// frame count, and the barge-in epoch it was produced under.</summary>
-    private sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames, int Epoch, bool EndOfResponse = false, long SegmentEndToken = NoSegmentEnd);
-
-    private const long NoSegmentEnd = -1;
+    private const long NoSegmentEnd = VoiceOutMarker.None;
 
     /// <summary>Fires with the token of a segment-end marker when playback reaches it under the current barge-in epoch.</summary>
     public Action<long>? SegmentPlaybackReached { get; init; }
@@ -254,13 +237,19 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             this.currentSentenceTotalFrames = 0;
             this.currentSentenceFramesWritten = 0;
 
-            // Drain anything still queued — definitely not heard.
-            while (this.audioQueue.Reader.TryRead(out _))
+            // Drain anything still queued — definitely not heard. The newest marker is
+            // kept: a backchannel replay must still deliver it (a real interrupt never replays).
+            this.drainedMarker = null;
+            while (this.audioQueue.Reader.TryRead(out var audio))
             {
+                this.drainedMarker = audio.IsMarker
+                    ? new SentenceMsg(null, audio.EndOfResponse, SegmentEndToken: audio.SegmentEndToken)
+                    : this.drainedMarker;
             }
 
-            while (this.sentenceQueue.Reader.TryRead(out _))
+            while (this.sentenceQueue.Reader.TryRead(out var queued))
             {
+                this.drainedMarker = queued.IsMarker ? queued : this.drainedMarker;
             }
 
             // A new response always follows a barge-in; the drained EndOfResponse
@@ -283,8 +272,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             this.currentSentence = null;
         }
 
-        // Produced under the current epoch; plays normally (backchannel resume).
+        // Produced under the current epoch; plays normally (backchannel resume), then the marker it was queued before.
         this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentence, false));
+        if (this.TakeDrainedMarker() is { } marker)
+        {
+            this.sentenceQueue.Writer.TryWrite(marker);
+        }
     }
 
     private async Task ProducerLoopAsync(CancellationToken ct)
@@ -306,8 +299,10 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                 // playback can react strictly after the last sentence before them.
                 if (msg.IsMarker)
                 {
+                    // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
+                    this.noticePlayedThisResponse &= !msg.EndOfResponse;
                     var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken);
-                    if (!await this.ForwardMarkerAsync(marker, ct).ConfigureAwait(false))
+                    if (!await VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, marker, ct).ConfigureAwait(false))
                     {
                         break;
                     }
@@ -448,23 +443,13 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         }
     }
 
-    private async Task<bool> ForwardMarkerAsync(AudioItem marker, CancellationToken ct)
+    private SentenceMsg? TakeDrainedMarker()
     {
-        // A new response begins after an end-of-response marker — let it warn again
-        // if its synthesis also fails entirely.
-        if (marker.EndOfResponse)
+        lock (this.progressLock)
         {
-            this.noticePlayedThisResponse = false;
-        }
-
-        try
-        {
-            await this.audioQueue.Writer.WriteAsync(marker, ct).ConfigureAwait(false);
-            return true;
-        }
-        catch (ChannelClosedException)
-        {
-            return false;
+            var marker = this.drainedMarker;
+            this.drainedMarker = null;
+            return marker;
         }
     }
 
