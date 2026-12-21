@@ -50,3 +50,12 @@ digest at startup (the script already pulled it, so the 60 s start window is eno
   Bridge so its compose calls inherit it, then
   `docker compose -f "$env:LOCALAPPDATA\Cortex\docker-compose.yml" --profile voice up -d stt`.
   Remove the variable after the revert is deployed.
+
+## Results
+
+- 2026-12-21, candidate `0.1.10-ct2` (digest `sha256:7a02dcad48bf0a4b23ad77132787f1be6a0df97e59c62afb21d31819e7cfafbd`), synthetic TTS corpus (24 en, 24 ru, 12 non-speech), Docker Desktop (memory unmeasured):
+  FAILED — accuracy_regression:ru, non_speech_hallucination_regression. Next candidate per spec §4.5: Parakeet TDT v3.
+  - Latency (detailed path, p50/p95 ms, Transformers -> CT2): en 2050/2248 -> 585/608; ru 2055/2313 -> 619/666 (about 70 % faster; latency criterion met).
+  - WER: en 4.1 % -> 4.1 %; ru 5.9 % (9/152) -> 7.2 % (11/152) — regression.
+  - Non-speech hallucinations (detailed path): 6/12 -> 8/12 — regression. Speech hallucinations: 0 in both.
+  - The CT2 image ran on the GPU without crashing (smoke test passed). Report: `report.json` in `%LOCALAPPDATA%\Cortex\stt-eval\20261221-132831`.
