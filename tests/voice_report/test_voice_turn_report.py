@@ -112,11 +112,28 @@ def test_pipecat_voice_turn_lines_are_summarized_on_their_own():
     turns, barge_ins = report.build_turns(events)
     summary = report.summarize(turns, barge_ins, 0, report.pipecat_turns(events))
     assert len(turns) == 1
-    assert summary["pipecat"] == {
-        "turns": 2,
-        "endOfSpeechToUserTurnMs": {"n": 2, "median": 420, "p90": 420},
-        "endOfSpeechToFirstAudioMs": {"n": 1, "median": 2300, "p90": 2300},
-        "toolTurnEndOfSpeechToFirstAudioMs": {"n": 1, "median": 2300, "p90": 2300},
-        "sttMs": {"n": 2, "median": 310, "p90": 310},
-        "interruptedPct": 50.0,
-    }
+    pipecat = summary["pipecat"]
+    assert (pipecat["turns"], pipecat["dispatched"], pipecat["rejectedTurns"]) == (2, 2, 0)
+    assert pipecat["endOfSpeechToUserTurnMs"] == {"n": 2, "median": 420, "p90": 420}
+    assert pipecat["endOfSpeechToFirstAudioMs"] == {"n": 1, "median": 2300, "p90": 2300}
+    assert pipecat["toolTurnEndOfSpeechToFirstAudioMs"] == {"n": 1, "median": 2300, "p90": 2300}
+    assert pipecat["sttMs"] == {"n": 2, "median": 310, "p90": 310}
+    assert pipecat["interruptedPct"] == 50.0 and pipecat["vadStopMs"]["n"] == 0
+
+
+P2_TURN = (f"2026-12-28 10:00:01.000 +01:00 {CHANNEL} [voice-turn] turn=ef56 engine=pipecat eosToTurnMs=820 "
+           "vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=300 dispatchMs=860 agentFirstTextMs=1500 firstAudioMs=1700 "
+           "toolRound=true cue=true interrupted=false falseInterrupt=1 outcome=dispatched")
+REJECTED_TURN = (f"2026-12-28 10:00:05.000 +01:00 {CHANNEL} [voice-turn] turn=ab90 engine=pipecat eosToTurnMs=800 "
+                 "vadStopMs=200 smartTurnMs=30 pTurn=-1 sttMs=280 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 "
+                 "toolRound=false cue=false interrupted=false falseInterrupt=0 outcome=rejected")
+
+
+def test_p2_voice_turn_lines_add_stage_timings_cues_false_interruptions_and_rejections():
+    events = report.read_events([P2_TURN, REJECTED_TURN], report.parse_bridge_line)
+    pipecat = report.summarize_pipecat(report.pipecat_turns(events))
+    assert (pipecat["turns"], pipecat["dispatched"], pipecat["rejectedTurns"]) == (2, 1, 1)
+    assert pipecat["vadStopMs"] == {"n": 2, "median": 200, "p90": 210}
+    assert pipecat["smartTurnMs"]["median"] == 30 and pipecat["dispatchMs"]["median"] == 860
+    assert pipecat["toolTurnCuePct"] == 100.0
+    assert (pipecat["falseInterruptions"], pipecat["falseInterruptionsPer50Turns"]) == (1, 50.0)

@@ -33,9 +33,11 @@ BRIDGE_PATTERNS = (
     ("audio", re.compile(r"voice-out: sentence synthesized .*? in (?P<synth>\d+) ms \(audio \d+ ms\)")),
     ("barge_in", re.compile(r"voice-out: barge-in stop")),
     ("voice_turn", re.compile(r"\[voice-turn\] turn=(?P<turn>\S+) engine=pipecat eosToTurnMs=(?P<eos>-?\d+) "
+                              r"(?:vadStopMs=(?P<vad>-?\d+) smartTurnMs=(?P<smart>-?\d+) pTurn=(?P<pturn>-?[\d.]+) )?"
                               r"sttMs=(?P<stt>-?\d+) dispatchMs=(?P<dispatch>-?\d+) agentFirstTextMs=(?P<text>-?\d+) "
                               r"firstAudioMs=(?P<audio>-?\d+) toolRound=(?P<tool>true|false) "
-                              r"interrupted=(?P<interrupted>true|false)")),
+                              r"(?:cue=(?P<cue>true|false) )?interrupted=(?P<interrupted>true|false)"
+                              r"(?: falseInterrupt=(?P<false>\d+) outcome=(?P<outcome>\w+))?")),
 )
 AGENT_PATTERNS = (
     ("enqueued", re.compile(r"Message enqueued for discord-voice\S*: correlationId=(?P<corr>\w+)")),
@@ -238,20 +240,35 @@ def pipecat_turns(events):
 
 
 def _ms(values):
-    return quantiles([int(value) for value in values if int(value) >= 0])
+    return quantiles([int(value) for value in values if value is not None and int(value) >= 0])
+
+
+def _count(turns, field, value):
+    return sum(1 for turn in turns if turn.get(field) == value)
 
 
 def summarize_pipecat(voice_turns):
-    """Spec section 2 metrics of the Pipecat engine, from its own per-turn timing lines."""
-    tool = [turn for turn in voice_turns if turn["tool"] == "true"]
-    interrupted = sum(1 for turn in voice_turns if turn["interrupted"] == "true")
+    """Spec section 2 and 7 metrics of the Pipecat engine, from its own per-turn timing lines.
+    P0 lines lack the vad/smart turn/cue/false interruption/outcome fields; they count as dispatched."""
+    dispatched = [turn for turn in voice_turns if turn.get("outcome", "dispatched") == "dispatched"]
+    tool = [turn for turn in dispatched if turn["tool"] == "true"]
+    false_interrupts = sum(int(turn.get("false", 0)) for turn in dispatched)
     return {
         "turns": len(voice_turns),
+        "dispatched": len(dispatched),
+        "rejectedTurns": _count(voice_turns, "outcome", "rejected"),
         "endOfSpeechToUserTurnMs": _ms(turn["eos"] for turn in voice_turns),
-        "endOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in voice_turns),
-        "toolTurnEndOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in tool),
+        "vadStopMs": _ms(turn.get("vad") for turn in voice_turns),
+        "smartTurnMs": _ms(turn.get("smart") for turn in voice_turns),
         "sttMs": _ms(turn["stt"] for turn in voice_turns),
-        "interruptedPct": _share(interrupted, len(voice_turns)),
+        "dispatchMs": _ms(turn["dispatch"] for turn in dispatched),
+        "agentFirstTextMs": _ms(turn["text"] for turn in dispatched),
+        "endOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in dispatched),
+        "toolTurnEndOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in tool),
+        "toolTurnCuePct": _share(_count(tool, "cue", "true"), len(tool)),
+        "interruptedPct": _share(_count(dispatched, "interrupted", "true"), len(dispatched)),
+        "falseInterruptions": false_interrupts,
+        "falseInterruptionsPer50Turns": round(50 * false_interrupts / len(dispatched), 2) if dispatched else None,
     }
 
 
