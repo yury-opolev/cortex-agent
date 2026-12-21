@@ -54,9 +54,6 @@ function tenantSettingsPage() {
         decidingProposal: false,
         consolidation: { enabled: true, startTime: "03:30", windowEnd: "06:00", autoApplyLowRisk: false, maxLlmCalls: 60, timeZone: "", pendingProposals: 0, lastRun: null },
         savingConsolidation: false,
-        experiments: { workingMemory: false, compactWindow: false, longCacheTtl: false, tailPlacement: "after", richSystemPrompt: false, overridden: [] },
-        savingExperiments: false,
-        experimentsError: "",
         newMuteKeywords: "",
         notifyChannelOptions: [
             { id: "", label: "Most recent conversation" },
@@ -112,7 +109,7 @@ function tenantSettingsPage() {
 
         async init() {
             await Promise.all([this.load(), this.loadBotInfo()]);
-            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId(), this.loadNotify(), this.loadProposals(), this.loadConsolidation(), this.loadExperiments()]);
+            await Promise.all([this.loadPersonality(), this.loadSystemPrompt(), this.loadSelfNotes(), this.loadVoiceId(), this.loadNotify(), this.loadProposals(), this.loadConsolidation()]);
         },
 
         async load() {
@@ -482,47 +479,6 @@ function tenantSettingsPage() {
                 Alpine.store("toast").error(e.body && e.body.reason === "already_running" ? "A run is already in progress" : e.message);
             }
             this.savingConsolidation = false;
-        },
-
-        // ── Experiments ────────────────────────────────────
-
-        experimentsBase() {
-            return `/api/tenants/${encodeURIComponent(this.tenantId)}/experiments`;
-        },
-
-        async loadExperiments() {
-            this.experimentsError = "";
-            try {
-                const settings = await api.get(this.experimentsBase());
-                if (settings) this.experiments = settings;
-            } catch (e) {
-                this.experimentsError = "Experiments unavailable: " + e.message;
-            }
-        },
-
-        async saveExperiments(resetToDefaults = false) {
-            this.savingExperiments = true;
-            try {
-                const result = await api.put(this.experimentsBase(), resetToDefaults ? { resetToDefaults: true } : {
-                    workingMemory: this.experiments.workingMemory,
-                    compactWindow: this.experiments.compactWindow,
-                    longCacheTtl: this.experiments.longCacheTtl,
-                    tailPlacement: this.experiments.tailPlacement,
-                    richSystemPrompt: this.experiments.richSystemPrompt,
-                });
-                this.experiments = result.settings;
-                Alpine.store("toast").success("Experiments saved");
-            } catch (e) {
-                Alpine.store("toast").error(e.body && Array.isArray(e.body.errors) && e.body.errors.length > 0 ? e.body.errors.join(" ") : e.message);
-            }
-            this.savingExperiments = false;
-        },
-
-        async resetExperiments() {
-            if (!(await Alpine.store("confirm").ask({ title: "Use configured values", message: "Drop your experiment switches and use the configured values?", confirmText: "Reset" }))) {
-                return;
-            }
-            await this.saveExperiments(true);
         },
 
         // ── Notifications ──────────────────────────────────

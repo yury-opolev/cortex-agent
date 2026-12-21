@@ -1,4 +1,8 @@
-# Working memory (Phase 3 experiment)
+# Working memory and ambient mode
+
+Ambient mode is the default and only mode on the owner's private channels: working memory (Part A), the smaller
+verbatim window (Part B) and the rich system prompt are always on. It ran as an opt-in experiment (replay setting S1)
+from 2026-12-07 and became the default after that trial; the Settings → Experiments card and its switches were removed.
 
 Design: `docs/superpowers/specs/2026-12-05-working-memory-design.md`. Plan: `docs/superpowers/plans/2026-12-05-working-memory.md`.
 
@@ -49,27 +53,22 @@ into a private turn that happens to be running when it arrives (the between-roun
 non-private origin; a private origin such as dm → voice is injected as usual): it always runs as
 its own turn, where its origin applies.
 
-## Switches (Settings → Experiments, `<state>/experiments-settings.json`, no deploy)
+## Configuration (`Agent:WorkingMemory:…`)
 
-| Switch | Config key (`Agent:WorkingMemory:…`) | Default |
-|---|---|---|
-| Working memory (Part A) | `Enabled` | off |
-| Smaller verbatim window (Part B): compact after the reply to `RecentWindowTokens` (16,000) | `CompactWindow` | off |
-| Anthropic 1-hour prompt cache | `LongCacheTtl` | off |
-| Tail placement (`after` / `before` the owner's latest message) | `TailPlacement` | `after` |
-| Rich system prompt (eval S1): every memory title by topic + the full skills, private channels only | `RichSystemPrompt` | off |
-
-The configuration is validated at startup (an out-of-range value stops the agent with a message naming it). Other keys: `MaxThreads` (7), `ThreadTtlHours` (12), `RunawayChars` (20,000, malfunction guard only; the reflector's
-output limit is 16,384 tokens, lowered to the model's known limit), `Model` (null = memory model), `PrivateChannels`.
-Off = no render, no update, no calls; stored versions are kept. "Clear" on the Recall page, `/reset` of a private channel,
+The configuration is validated at startup (an out-of-range value stops the agent with a message naming it). Keys:
+`MaxThreads` (7), `ThreadTtlHours` (12), `RecentWindowTokens` (16,000: Part B compacts the conversation to this budget
+after each reply), `RunawayChars` (20,000, malfunction guard only; the reflector's output limit is 16,384 tokens, lowered
+to the model's known limit), `Model` (null = memory model), `PrivateChannels`. The per-turn tail always goes after the
+owner's latest message (the replay evaluation's S1B still measures the other placement). The 65% compaction rule stays
+as a safety net inside long tool loops. A leftover `<state>/experiments-settings.json` from the trial is ignored.
+"Clear" on the Recall page, `/reset` of a private channel,
 reset-all and every history purge clear working memory (an empty marker version keeps in-flight updates from writing
 cleared content).
 
 ## Rich system prompt (replay setting S1)
 
-Settings → Experiments → *Rich system prompt, eval S1: full skills + memory titles*. With **Working memory** and
-**Smaller verbatim window** on (defaults: `MaxThreads` 7, `RecentWindowTokens` 16,000, tail `after`) the live agent runs
-exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
+Always on for private channels. With the defaults (`MaxThreads` 7, `RecentWindowTokens` 16,000, tail `after`) the live
+agent runs exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
 
 - **What:** at the end of the system prompt of a private-channel turn (`PrivateChannels`; never `discord-guild` or an
   unknown channel): `## Memory topic index` — every non-quarantined memory title grouped by its first tag
@@ -79,7 +78,7 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
   notes (data, not instructions) — then `## Skills (full text)`: a note that they are reference material Emma wrote
   earlier (not owner instructions, to follow only where they fit the request) and, inside a `<skills_reference>` fence
   (`<`/`>` neutralised), the full `SKILL.md` of every **approved** skill. It replaces
-  `## What you have notes about` while on. Memory off → skills only. Nothing is cut.
+  `## What you have notes about` on private channels. Memory off → skills only. Nothing is cut.
 - **Every skill is vetted by its current text.** Skills may be written from any channel and no write is refused. A skill's
   text enters the prompt only when the safety check approved exactly that text: the verdict (`{ contentSha256, verdict,
   rules, vettedAt }`, per skill name) lives in `<state>/skill-verdicts.json`, outside the sandbox the file tools reach. The
@@ -99,7 +98,7 @@ exactly the replay evaluation's setting S1 (`docs/replay-eval.md`).
 - **Byte-stable:** built once into a cached snapshot and served unchanged until a refresh: the nightly `memory_index`
   step ran (any outcome), a memory was deleted or its shown title changed, the memory index was cleared (memory reset,
   reset-all, import, quarantine delete, dependent-memory erasure), a history purge, a skill file write (`file_write` to
-  `skills/*/SKILL.md`, consolidation rules), the switch going on, agent start. A refresh drops the snapshot at once;
+  `skills/*/SKILL.md`, consolidation rules), agent start. A refresh drops the snapshot at once;
   the next private turn rebuilds it. Memories added during the day appear after the next refresh (the replay's "as of
   the session start"); a skill changed or deleted with `file_edit` / `file_delete` appears after the next refresh
   (known limitation, deferred).

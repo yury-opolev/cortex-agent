@@ -1,8 +1,8 @@
 # Replay evaluation of ambient mode
 
-Before working memory and the smaller verbatim window are switched on for real, the agent replays the owner's own past
-sessions offline and measures whether Emma would have answered better under the "ambient" settings than today, for
-each candidate model. Design: `docs/superpowers/specs/2026-12-05-replay-eval-design.md`; implementation plan:
+The agent replays the owner's own past sessions offline and measures whether Emma would have answered better under
+the "ambient" settings than under the previous mode (S0), for each candidate model. Ambient mode (S1) has since become
+the live default; the replay stays as a regression tool for models and settings. Design: `docs/superpowers/specs/2026-12-05-replay-eval-design.md`; implementation plan:
 `docs/superpowers/plans/2026-12-05-replay-eval.md`.
 
 ## What it measures
@@ -15,7 +15,7 @@ with the call (name and arguments) and judged on it.
 
 | Setting | Verbatim window | Working memory | System prompt | Per-turn blocks |
 |---|---|---|---|---|
-| S0 — today | today's 65% compaction rule, older content in the rolling digest | none | today's | after your message |
+| S0 — previous mode | the 65% compaction rule, older content in the rolling digest | none | compact index | after your message |
 | S1 — ambient 16k | 16k tokens, cut in one step to 70% when over | 7 concise threads | + memory topic index and full skills | after your message |
 | S1B — placement | as S1 | as S1 | as S1 | a separate item ahead of your message |
 | S2 — ambient 64k | 64k tokens | 12 richer threads | + index, skills and memory detail (40k tokens) | after your message |
@@ -23,8 +23,7 @@ with the call (name and arguments) and judged on it.
 Matrix: models (default `claude-opus-5.5`, `claude-sonnet-5.5`) × 4 settings = 8 configurations; per model 4
 comparisons: S1 vs S0, S2 vs S0, S2 vs S1, S1B vs S1.
 
-The live agent runs S1 with Settings → Experiments: Working memory + Smaller verbatim window + Rich system prompt
-(`docs/working-memory.md`). The live section uses the same topic, title and skill rules (`RichPromptText`), fences the
+The live agent always runs S1 (`docs/working-memory.md`). The live section uses the same topic, title and skill rules (`RichPromptText`), fences the
 titles as data and is never cut.
 
 Working memory is rebuilt by replaying the reflector over every private-channel turn completed before the point

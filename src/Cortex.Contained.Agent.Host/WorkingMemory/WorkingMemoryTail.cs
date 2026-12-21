@@ -1,11 +1,10 @@
 using Cortex.Contained.Agent.Host.Agent;
-using Cortex.Contained.Agent.Host.Agent.Context;
 using Cortex.Contained.Agent.Host.Storage;
 
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
 
 /// <summary>
-/// The working-memory block for one prompt build: only when Part A is on, the channel is private, the conversation is
+/// The working-memory block for one prompt build: only when the channel is private, the conversation is
 /// not a subagent's and the store can answer without waiting for the storage key. Renders the latest stored version
 /// (a turn never waits for a running update). Failures leave the block out.
 /// </summary>
@@ -25,19 +24,12 @@ public sealed partial class WorkingMemoryTail
         this.storage = storage;
     }
 
-    /// <summary>Part A is on (the system-prompt note is added).</summary>
-    public bool IsEnabled => this.options().Enabled;
-
-    /// <summary>Where the whole tail goes (applies even when Part A is off).</summary>
-    public TailPlacement Placement => this.options().TailPlacement;
-
     /// <summary>The block, or null.</summary>
     public async Task<string?> RenderAsync(string conversationId, string? channelId, DateTimeOffset now, TimeZoneInfo zone, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(conversationId);
         var current = this.options();
-        if (!current.Enabled
-            || !current.IsPrivateChannel(channelId)
+        if (!current.IsPrivateChannel(channelId)
             || SubagentConversationIds.IsSubagentConversation(conversationId)
             || this.storage is { CanServeWithoutWaiting: false })
         {

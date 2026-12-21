@@ -170,31 +170,6 @@ public sealed class WorkingMemoryRuntimeTests
         }
     }
 
-    [Fact]
-    public async Task PartAOff_EnqueuesNothing()
-    {
-        this.options = WorkingMemoryTestKit.MindOptions(o => o.Enabled = false);
-
-        await this.RunTurnAsync(ContextRuntimeHarness.UserMessage("webchat-default", "hi"));
-
-        this.workingMemory.DidNotReceiveWithAnyArgs().OnTurnCompleted(default!);
-    }
-
-    [Theory]
-    [InlineData(true, "1h")]
-    [InlineData(false, null)]
-    public async Task LongCacheTtl_SetsTheOneHourCacheOnTurnRequests(bool on, string? expected)
-    {
-        this.options = WorkingMemoryTestKit.MindOptions(o => o.LongCacheTtl = on);
-
-        await this.RunTurnAsync(ContextRuntimeHarness.UserMessage("webchat-default", "hi"));
-
-        lock (this.requests)
-        {
-            Assert.Equal(expected, this.requests[0].PromptCacheTtl);
-        }
-    }
-
     [Theory]
     [InlineData("webchat-default", 1)]
     [InlineData("discord-voice-default", 1)]

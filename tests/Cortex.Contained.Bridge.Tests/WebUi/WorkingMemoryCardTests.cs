@@ -2,7 +2,6 @@ namespace Cortex.Contained.Bridge.Tests.WebUi;
 
 /// <summary>
 /// "On Emma's mind" renders model-written notes: x-text only, threads keyed by id, Clear behind the in-page confirm.
-/// The Experiments card wires the three switches, the tail placement and Save.
 /// </summary>
 public sealed class WorkingMemoryCardTests
 {
@@ -31,18 +30,6 @@ public sealed class WorkingMemoryCardTests
     }
 
     [Fact]
-    public void ExperimentsCard_WiresTheSwitchesPlacementAndSave()
-    {
-        var card = Between(Html(), "<!-- Experiments Card -->", "<!-- Proposed Rule Changes Card -->");
-
-        Assert.Contains("x-model=\"experiments.workingMemory\"", card, StringComparison.Ordinal);
-        Assert.Contains("x-model=\"experiments.compactWindow\"", card, StringComparison.Ordinal);
-        Assert.Contains("x-model=\"experiments.longCacheTtl\"", card, StringComparison.Ordinal);
-        Assert.Contains("x-model=\"experiments.tailPlacement\"", card, StringComparison.Ordinal);
-        Assert.Contains("saveExperiments()", card, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Scripts_CallTheApiAndConfirmInPage()
     {
         var recall = Js("tenant-recall.js");
@@ -51,8 +38,7 @@ public sealed class WorkingMemoryCardTests
         Assert.Contains("/working-memory", recall, StringComparison.Ordinal);
         Assert.Contains("async clearWorkingMemory()", recall, StringComparison.Ordinal);
         Assert.Contains("Alpine.store(\"confirm\").ask({ title: \"Clear working memory\"", recall, StringComparison.Ordinal);
-        Assert.Contains("async loadExperiments()", settings, StringComparison.Ordinal);
-        Assert.Contains("/experiments", settings, StringComparison.Ordinal);
+        Assert.DoesNotContain("/experiments", settings, StringComparison.Ordinal);
     }
 
     private static string RepoRoot()

@@ -66,10 +66,9 @@ public sealed class ReplayWorkingMemoryReflectorAdapter : IReplayWorkingMemory
         };
     }
 
-    /// <summary>The real reflector's options for a profile (Part A on; nothing else of the live options matters to one call).</summary>
+    /// <summary>The real reflector's options for a profile (nothing else of the live options matters to one call).</summary>
     internal static WorkingMemoryOptions Options(ReplayWorkingMemoryProfile profile, string? model) => new()
     {
-        Enabled = true,
         MaxThreads = profile.MaxThreads,
         ThreadTtlHours = profile.ThreadTtlHours,
         RunawayChars = profile.RunawayChars,

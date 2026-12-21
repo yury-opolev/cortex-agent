@@ -20,7 +20,7 @@ public sealed class PromptAssemblerWorkingMemoryTests
             .Returns(new WorkingMemoryVersion(3, [MindThread("wm_a", "Gym session", "Day B")], 1, 1, 1, Now.AddMinutes(-2)));
     }
 
-    private PromptAssembler Assembler(StateSnapshotConfig? snapshotConfig = null)
+    private PromptAssembler Assembler(StateSnapshotConfig? snapshotConfig = null, TailPlacement placement = TailPlacement.After)
     {
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.ContextWindow.Returns(128_000);
@@ -34,7 +34,10 @@ public sealed class PromptAssemblerWorkingMemoryTests
             NullLogger<PromptAssembler>.Instance,
             ownerClock: StateTestKit.Clock(),
             stateSnapshots: PromptAssemblerStateTailTests.Builder(snapshotConfig),
-            workingMemory: new WorkingMemoryTail(this.store, () => this.options, NullLogger<WorkingMemoryTail>.Instance));
+            workingMemory: new WorkingMemoryTail(this.store, () => this.options, NullLogger<WorkingMemoryTail>.Instance))
+        {
+            TailPlacement = placement,
+        };
     }
 
     private static AgentSession Session()
@@ -57,18 +60,6 @@ public sealed class PromptAssemblerWorkingMemoryTests
         Assert.Contains("</working_memory>\n<state_snapshot source=\"system\"", tail.Content, StringComparison.Ordinal);
         Assert.Contains(WorkingMemoryRenderer.SystemPromptNote, messages[0].Content, StringComparison.Ordinal);
         Assert.Single(session.GetHistory());
-    }
-
-    [Fact]
-    public async Task BuildPrompt_PartAOff_NoBlockAndNoNote()
-    {
-        this.options = MindOptions(o => o.Enabled = false);
-        using var session = Session();
-
-        var messages = await this.Assembler().BuildPromptAsync(session, CancellationToken.None, "discord-dm");
-
-        Assert.DoesNotContain("<working_memory", messages[^1].Content, StringComparison.Ordinal);
-        Assert.DoesNotContain(WorkingMemoryRenderer.SystemPromptNote, messages[0].Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -97,10 +88,9 @@ public sealed class PromptAssemblerWorkingMemoryTests
     [Fact]
     public async Task BuildPrompt_TailPlacementBefore_PutsTheTailBeforeTheOwnersLatestMessage()
     {
-        this.options = MindOptions(o => o.TailPlacement = TailPlacement.Before);
         using var session = Session();
 
-        var messages = await this.Assembler().BuildPromptAsync(session, CancellationToken.None, "discord-dm");
+        var messages = await this.Assembler(placement: TailPlacement.Before).BuildPromptAsync(session, CancellationToken.None, "discord-dm");
 
         Assert.Equal(LlmMessageType.StateTail, messages[^2].MessageType);
         Assert.EndsWith("hi", messages[^1].Content, StringComparison.Ordinal);

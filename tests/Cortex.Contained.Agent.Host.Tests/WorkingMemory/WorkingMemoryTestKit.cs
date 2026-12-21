@@ -43,7 +43,7 @@ internal static class WorkingMemoryTestKit
 
     public static WorkingMemoryOptions MindOptions(Action<WorkingMemoryOptions>? configure = null)
     {
-        var options = new WorkingMemoryOptions { Enabled = true };
+        var options = new WorkingMemoryOptions();
         configure?.Invoke(options);
         return options;
     }

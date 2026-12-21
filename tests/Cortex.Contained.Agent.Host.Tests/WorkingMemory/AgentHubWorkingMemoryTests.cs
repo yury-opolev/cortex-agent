@@ -28,13 +28,5 @@ public sealed class AgentHubWorkingMemoryTests
     {
         await Assert.ThrowsAsync<HubException>(() => this.hub.GetWorkingMemory());
         await Assert.ThrowsAsync<HubException>(() => this.hub.ClearWorkingMemory());
-        await Assert.ThrowsAsync<HubException>(() => this.hub.GetExperimentSettings());
-        await Assert.ThrowsAsync<HubException>(() => this.hub.SetExperimentSettings(new ExperimentSettingsPatchDto()));
-    }
-
-    [Fact]
-    public async Task NullPatch_IsAHubException()
-    {
-        await Assert.ThrowsAsync<HubException>(() => this.hub.SetExperimentSettings(null!));
     }
 }

@@ -1,10 +1,8 @@
-using Cortex.Contained.Agent.Host.Agent.Context;
-
 namespace Cortex.Contained.Agent.Host.WorkingMemory;
 
 /// <summary>
-/// <c>Agent:WorkingMemory</c>: the working-memory experiment (Part A), the smaller verbatim window (Part B), the
-/// 1-hour prompt cache and the tail placement. The owner's runtime switches are overlaid by <see cref="ExperimentSettings"/>.
+/// <c>Agent:WorkingMemory</c>: ambient mode on the owner's private channels — working memory (Part A), the smaller verbatim
+/// window (Part B) and the rich system prompt. All three are always on; these are their tuning values.
 /// </summary>
 public sealed class WorkingMemoryOptions
 {
@@ -16,12 +14,6 @@ public sealed class WorkingMemoryOptions
 
     /// <summary>A server channel other people read: never private, whatever the configuration says.</summary>
     public const string GuildChannel = "discord-guild";
-
-    /// <summary>Part A: render and update working memory.</summary>
-    public bool Enabled { get; set; }
-
-    /// <summary>Part B: compact the conversation to <see cref="RecentWindowTokens"/> after each reply.</summary>
-    public bool CompactWindow { get; set; }
 
     /// <summary>Threads rendered (3–12).</summary>
     public int MaxThreads { get; set; } = 7;
@@ -38,17 +30,8 @@ public sealed class WorkingMemoryOptions
     /// <summary><c>|</c>-separated private channel ids.</summary>
     public string PrivateChannels { get; set; } = DefaultPrivateChannels;
 
-    /// <summary>Part B soft budget of the verbatim window, in estimated tokens.</summary>
+    /// <summary>Part B soft budget of the verbatim window (compacted after each reply), in estimated tokens.</summary>
     public int RecentWindowTokens { get; set; } = 16_000;
-
-    /// <summary>Use Anthropic's 1-hour prompt cache instead of 5 minutes.</summary>
-    public bool LongCacheTtl { get; set; }
-
-    /// <summary>Where the tail goes in the final user turn.</summary>
-    public TailPlacement TailPlacement { get; set; } = TailPlacement.After;
-
-    /// <summary>Replay setting S1's large system prompt on private channels: every memory title by topic and the full skills.</summary>
-    public bool RichSystemPrompt { get; set; }
 
     /// <summary>The private channel ids (trimmed, distinct, never <see cref="GuildChannel"/>).</summary>
     public IReadOnlyList<string> PrivateChannelIds =>
@@ -95,11 +78,6 @@ public sealed class WorkingMemoryOptions
         if (this.RecentWindowTokens is < 2_000 or > 200_000)
         {
             errors.Add("recentWindowTokens must be between 2000 and 200000.");
-        }
-
-        if (!Enum.IsDefined(this.TailPlacement))
-        {
-            errors.Add("tailPlacement must be after or before.");
         }
 
         return errors;

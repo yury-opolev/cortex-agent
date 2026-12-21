@@ -15,7 +15,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// Assembles the per-call LLM message list for the main agent in cache-friendly order:
 /// <c>[0]</c> the static system prompt (personality, self-notes, skills, channel, voice, coding relay,
 /// static notes, and — while memory is on — the nightly memory index after <c>## Memory</c>, read per build like the
-/// digest; with the rich system prompt switched on, every memory title and the full skills at the end instead of the index),
+/// digest; on private channels the rich system prompt: every memory title and the full skills at the end instead of the index),
 /// <c>[1]</c> the conversation digest when one exists (<see cref="DigestRenderer"/>; read by
 /// primary key on every build, with no cache, so a purge or reset is seen at once), then the conversation
 /// history (prepared and stamped copies), then — when a
@@ -96,6 +96,9 @@ internal sealed partial class PromptAssembler
         this.systemPromptStore = systemPromptStore;
     }
 
+    /// <summary>Where the per-call tail goes; the live agent always uses <see cref="TailPlacement.After"/> (replay setting S1B varies it).</summary>
+    public TailPlacement TailPlacement { get; init; } = TailPlacement.After;
+
     /// <summary>
     /// Builds the system prompt + conversation history message list for an LLM call, prunes/strips/trims
     /// it to fit the context window, stamps user messages (when an <see cref="OwnerClock"/> is configured)
@@ -148,7 +151,8 @@ internal sealed partial class PromptAssembler
         // the topic index follows it and its bytes change only when the nightly step stores a new version.
         var memoryEnabled = this.memoryNote?.Invoke() == true;
 
-        // Replay setting S1: while in force, every memory title (replacing the compact index) and the full skills go last.
+        // Ambient mode (replay setting S1): on private channels every memory title (replacing the compact index) and the full
+        // skills go last; elsewhere, or when the snapshot is unavailable, the compact index stays.
         var richSection = this.richPrompt is null
             ? null
             : await this.richPrompt.RenderAsync(channelId, memoryEnabled, ct).ConfigureAwait(false);
@@ -179,8 +183,8 @@ internal sealed partial class PromptAssembler
             systemPrompt += StateTailRenderer.SystemPromptNote;
         }
 
-        // Static, so the cached prefix changes only when the owner switches Part A on or off.
-        var workingMemory = this.workingMemory is { IsEnabled: true } active ? active : null;
+        // Static, so the cached prefix never changes because of it.
+        var workingMemory = this.workingMemory;
         if (workingMemory is not null)
         {
             systemPrompt += WorkingMemoryRenderer.SystemPromptNote;
@@ -266,7 +270,7 @@ internal sealed partial class PromptAssembler
 
         if (stateTail is not null)
         {
-            TailPlacer.Place(prepared, stateTail, this.workingMemory?.Placement ?? TailPlacement.After);
+            TailPlacer.Place(prepared, stateTail, this.TailPlacement);
         }
 
         // Diagnostic: log all message roles to trace "must end with user message" errors

@@ -20,16 +20,13 @@ public static class RichPromptRefreshReasons
     /// <summary>A skill file was written.</summary>
     public const string SkillChange = "skill_change";
 
-    /// <summary>The owner switched the rich system prompt on.</summary>
-    public const string SwitchOn = "switch_on";
-
     /// <summary>A background vetting pass stored a skill verdict.</summary>
     public const string SkillVetted = "skill_vetted";
 }
 
 /// <summary>
 /// The version of what the rich system prompt may show. Every change that must reach the prompt — a deletion, a title
-/// edit, an index clear, a purge, a skill write, the nightly step, the switch going on — calls <see cref="Invalidate"/>;
+/// edit, an index clear, a purge, a skill write, the nightly step — calls <see cref="Invalidate"/>;
 /// <see cref="RichPromptSnapshot"/> never serves a snapshot built for an older generation. Dependency-free and O(1), so the
 /// memory decorator and the stores can call it without a cycle.
 /// </summary>

@@ -102,7 +102,7 @@ reviewed edits to the agent's self-notes and skills while the owner is away. Spe
    and the Recall quarantine bulk delete still clear the index (wholesale paths); a purge that
    only quarantines needs nothing. Owner view:
    Recall page → "What Emma knows about".
-   Every run, whatever its outcome, also refreshes the rich system prompt (Experiments → `richSystemPrompt`, replay
+   Every run, whatever its outcome, also refreshes the rich system prompt (ambient mode, replay
    setting S1; see `working-memory.md`).
 5. **digests** — conversations idle ≥ `digestIdleHours` with ≥ `digestMinMessages` evictable messages get a
    maintenance compaction on their own lane (aborts if a message is pending); a digest with ≥ 5 merges since its last

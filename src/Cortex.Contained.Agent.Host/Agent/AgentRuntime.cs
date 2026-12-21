@@ -944,7 +944,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// <summary>Enqueues a working-memory update for a completed private turn (spec A3.1).</summary>
     private void NotifyWorkingMemory(AgentMessage message, TurnOutcome turn)
     {
-        if (this.workingMemory is not { } memory || !memory.Options.Enabled)
+        if (this.workingMemory is not { } memory)
         {
             return;
         }
@@ -1091,7 +1091,6 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 ConversationId = session.ConversationId,
                 Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
                 ReasoningEffort = this.reasoningEffort,
-                PromptCacheTtl = this.workingMemory?.Options.LongCacheTtl == true ? LlmCompletionRequest.OneHourCacheTtl : null,
             };
 
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
@@ -1973,10 +1972,9 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     internal Action<AgentSession>? AfterWindowCompactionRegistered { get; set; }
 
     /// <summary>
-    /// Part B: when <see cref="WorkingMemory.WorkingMemoryOptions.CompactWindow"/> is on and the conversation's history is
-    /// over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (one step: the newest whole turns up to about half of the budget stay verbatim, at least the newest turn; nothing runs unless
+    /// Part B: when the conversation's history is over <see cref="WorkingMemory.WorkingMemoryOptions.RecentWindowTokens"/>, runs the maintenance compaction now (one step: the newest whole turns up to about half of the budget stay verbatim, at least the newest turn; nothing runs unless
     /// the evictable part is at least half the budget, so the cached history prefix stays stable between cuts).
-    /// With Part A on it first waits for a pending working-memory update, so nothing evicted exists only in a
+    /// It first waits for a pending working-memory update, so nothing evicted exists only in a
     /// not-yet-updated working memory. Returns null when nothing ran; an arriving message cancels it.
     /// </summary>
     internal async Task<MaintenanceCompactionOutcome?> CompactRecentWindowAsync(AgentSession session, CancellationToken cancellationToken)
@@ -1988,7 +1986,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         }
 
         var options = memory.Options;
-        if (!options.CompactWindow || !RecentWindowPolicy.IsOverBudget(session, options.RecentWindowTokens))
+        if (!RecentWindowPolicy.IsOverBudget(session, options.RecentWindowTokens))
         {
             return null;
         }
@@ -2006,8 +2004,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
                 return null;
             }
 
-            if (options.Enabled
-                && memory.HasPendingUpdates
+            if (memory.HasPendingUpdates
                 && !await memory.WaitForIdleAsync(RecentWindowPolicy.WorkingMemoryLagWait, cts.Token).ConfigureAwait(false))
             {
                 this.LogRecentWindowDeferred(session.ConversationId);

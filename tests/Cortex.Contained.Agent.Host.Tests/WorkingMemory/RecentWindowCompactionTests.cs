@@ -12,12 +12,7 @@ public sealed class RecentWindowCompactionTests
     private readonly IWorkingMemoryRuntime workingMemory = Substitute.For<IWorkingMemoryRuntime>();
     private readonly ILlmClient llm = Substitute.For<ILlmClient>();
     private readonly InMemoryConversationDigestStore digests = new();
-    private WorkingMemoryOptions options = WorkingMemoryTestKit.MindOptions(o =>
-    {
-        o.Enabled = false;
-        o.CompactWindow = true;
-        o.RecentWindowTokens = 2_000;
-    });
+    private WorkingMemoryOptions options = WorkingMemoryTestKit.MindOptions(o => o.RecentWindowTokens = 2_000);
 
     public RecentWindowCompactionTests()
     {
@@ -110,18 +105,6 @@ public sealed class RecentWindowCompactionTests
     }
 
     [Fact]
-    public async Task PartBOff_DoesNothing()
-    {
-        this.options = WorkingMemoryTestKit.MindOptions(o => o.CompactWindow = false);
-        var runtime = this.Runtime();
-        var session = runtime.GetOrCreateSessionForTest("webchat-default");
-        Fill(session);
-
-        Assert.Null(await runtime.CompactRecentWindowAsync(session, CancellationToken.None));
-        await this.llm.DidNotReceiveWithAnyArgs().CompleteAsync(default!, default);
-    }
-
-    [Fact]
     public async Task UnderBudget_DoesNothing()
     {
         var runtime = this.Runtime();
@@ -132,9 +115,9 @@ public sealed class RecentWindowCompactionTests
     }
 
     [Fact]
-    public async Task PartAOn_PendingUpdate_WaitsForItThenCompacts()
+    public async Task PendingUpdate_WaitsForItThenCompacts()
     {
-        this.options = WorkingMemoryTestKit.MindOptions(o => { o.CompactWindow = true; o.RecentWindowTokens = 2_000; });
+        this.options = WorkingMemoryTestKit.MindOptions(o => o.RecentWindowTokens = 2_000);
         this.workingMemory.HasPendingUpdates.Returns(true);
         this.workingMemory.WaitForIdleAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).Returns(true);
         var runtime = this.Runtime();
@@ -146,9 +129,9 @@ public sealed class RecentWindowCompactionTests
     }
 
     [Fact]
-    public async Task PartAOn_UpdateNeverFinishes_DefersToTheNextTurn()
+    public async Task UpdateNeverFinishes_DefersToTheNextTurn()
     {
-        this.options = WorkingMemoryTestKit.MindOptions(o => { o.CompactWindow = true; o.RecentWindowTokens = 2_000; });
+        this.options = WorkingMemoryTestKit.MindOptions(o => o.RecentWindowTokens = 2_000);
         this.workingMemory.HasPendingUpdates.Returns(true);
         this.workingMemory.WaitForIdleAsync(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).Returns(false);
         var runtime = this.Runtime();

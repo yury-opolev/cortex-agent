@@ -25,13 +25,6 @@ public sealed partial class MessageStore : IWorkingMemoryStore
     private static string FirstInsertOriginSql(string rowIdExpression) =>
         $"(SELECT json_extract(e.Payload, '$.origin') FROM Events e WHERE e.MessageRowId = {rowIdExpression} AND e.Type IN ('message_sent', 'internal_note') ORDER BY e.Seq LIMIT 1)";
 
-    /// <summary>
-    /// Whether Part A is switched on (wired in <c>Program.cs</c> to the effective options). A clear with nothing stored is a
-    /// no-op only when this says off (nothing can be in flight); null or on always bumps the version so an in-flight
-    /// update conflicts.
-    /// </summary>
-    internal Func<bool>? WorkingMemoryEnabled { get; set; }
-
     /// <inheritdoc />
     public async Task<WorkingMemoryVersion?> GetLatestWorkingMemoryAsync(CancellationToken cancellationToken)
     {
@@ -200,14 +193,9 @@ public sealed partial class MessageStore : IWorkingMemoryStore
             latestThreads = reader.IsDBNull(2) ? null : reader.GetString(2);
         }
 
-        // Nothing stored (or only an empty marker). With Part A off nothing can be in flight, so leave no trace (a reset with the
-        // feature off writes nothing). With Part A on an update may be running: the marker still bumps the version so that
+        // Nothing stored (or only an empty marker): an update may still be running, so the marker bumps the version and that
         // writer conflicts, but with nothing deleted there is no event.
         var nothingToClear = deleted == 0 && (latestThreads is null || WorkingMemoryJson.Deserialize(latestThreads).Count == 0);
-        if (nothingToClear && !this.IsWorkingMemoryEnabled())
-        {
-            return 0;
-        }
 
         await using (var delete = this.WriterCommand(transaction, "DELETE FROM WorkingMemoryVersions;"))
         {
@@ -239,8 +227,6 @@ public sealed partial class MessageStore : IWorkingMemoryStore
 
         return (int)deleted;
     }
-
-    private bool IsWorkingMemoryEnabled() => this.WorkingMemoryEnabled?.Invoke() ?? true;
 
     private void InitializeWorkingMemorySchema()
     {

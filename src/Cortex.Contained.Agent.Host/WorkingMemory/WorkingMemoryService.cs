@@ -5,9 +5,6 @@ namespace Cortex.Contained.Agent.Host.WorkingMemory;
 /// <summary>How one update ended.</summary>
 public enum WorkingMemoryUpdateStatus
 {
-    /// <summary>Part A is off; nothing was read or written.</summary>
-    Disabled,
-
     /// <summary>No new private exchange since the last version.</summary>
     NoExchanges,
 
@@ -81,7 +78,7 @@ public sealed partial class WorkingMemoryService : BackgroundService, IWorkingMe
     {
         ArgumentNullException.ThrowIfNull(trigger);
         var current = this.options();
-        if (!current.Enabled || !current.IsPrivateChannel(trigger.ChannelId))
+        if (!current.IsPrivateChannel(trigger.ChannelId))
         {
             return;
         }
@@ -125,12 +122,6 @@ public sealed partial class WorkingMemoryService : BackgroundService, IWorkingMe
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var current = this.options();
-            if (!current.Enabled)
-            {
-                this.LogSkipped("disabled", batch.Count);
-                return WorkingMemoryUpdateStatus.Disabled;
-            }
-
             var started = this.time.GetTimestamp();
             var latest = await this.store.GetLatestWorkingMemoryAsync(cancellationToken).ConfigureAwait(false);
             var now = this.time.GetUtcNow();
@@ -154,12 +145,6 @@ public sealed partial class WorkingMemoryService : BackgroundService, IWorkingMe
             {
                 this.LogKept(reflection.FailureReason ?? reflection.Outcome.ToString(), batch.Count, exchanges.Count);
                 return WorkingMemoryUpdateStatus.Failed;
-            }
-
-            if (!this.options().Enabled)
-            {
-                this.LogSkipped("disabled", batch.Count);
-                return WorkingMemoryUpdateStatus.Disabled;
             }
 
             var expected = latest?.Version ?? 0;
