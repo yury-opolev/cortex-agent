@@ -35,7 +35,7 @@ whisper-stt digest after its promotion gate: see [STT backend evaluation](stt-ba
 
 The dialog sidecar (`cortex-dialog`, used with `Discord:Voice:Engine=pipecat`) is pinned the same
 way (`CORTEX_DIALOG_IMAGE` for a local build). The deploy pulls the pinned image before the Bridge
-restarts, so the Bridge can start it within its 60 s compose window. See
+restarts, so the Bridge can start it within its 60 s compose window; the restarted Bridge runs `compose up -d dialog`, which recreates the container on the new image. See
 [Voice dialog engine](voice-dialog-engine.md).
 
 **Do not run `Build-All.ps1` first and then pass `-TargetVersion`.** `Build-All` bumps
