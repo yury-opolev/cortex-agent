@@ -44,7 +44,7 @@ public sealed class DialogClientTests
             new UserStoppedSpeakingMessage(), new UserTurnMessage { TurnId = "t1", Text = "Hi" }, new TurnConfirmedMessage("t1", "Hi"),
             new TurnResumedMessage("t1"), new AgentTextMessage("t1", "Hi"), new AgentDoneMessage("t1"), new AgentToolStartedMessage("t1"),
             new BotStartedSpeakingMessage("t1"), new BotStoppedSpeakingMessage("t1", "Hi", Interrupted: false),
-            new InterruptedMessage("t1", "Hi"), new SpeakMessage("p1", "Hello", "en"), new CancelMessage("t1"),
+            new TurnFinishedMessage("t1"), new InterruptedMessage("t1", "Hi"), new SpeakMessage("p1", "Hello", "en"), new CancelMessage("t1"),
         ];
 
         foreach (var message in messages)

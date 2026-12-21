@@ -15,6 +15,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private readonly List<string> aborted = [];
     private readonly List<TurnInterruptedNotification> interrupted = [];
     private readonly ListLogger logger = new();
+    private Exception? firstConnectError;
     private PipecatVoiceEngine engine = null!;
 
     public Task InitializeAsync()
@@ -43,7 +44,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
     private FakeDialogSocket NextSocket()
     {
-        var socket = new FakeDialogSocket();
+        var socket = new FakeDialogSocket { ConnectError = this.sockets.Count == 0 ? this.firstConnectError : null };
         lock (this.sockets)
         {
             this.sockets.Add(socket);
@@ -168,6 +169,74 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TurnFinished_AfterPlaybackStoppedBeforeAgentDone_EndsTheTurn()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Let me check.");
+        this.Socket.Receive(new BotStoppedSpeakingMessage("t1", "Let me check.", Interrupted: false));
+        this.engine.OnAgentDone();
+
+        this.Socket.Receive(new TurnFinishedMessage("t1"));
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.Contains("interrupted=false", StringComparison.Ordinal)), "turn logged");
+
+        this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
+        await Task.Delay(50);
+        Assert.Empty(this.interrupted);
+        Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task Interrupted_DuringThePostToolAnswer_AbortsTheGeneration()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Let me check.");
+        this.engine.OnAgentSegmentEnd();
+        this.engine.OnAgentText("Found it, ");
+
+        this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
+
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "interruption recorded");
+        Assert.Equal(["discord-voice-default"], this.aborted);
+    }
+
+    [Fact]
+    public async Task Interrupted_DuringAToolRound_DiscardsTheOldReplyAndTheNextTurnFlowsNormally()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Let me check.");
+        this.engine.OnAgentSegmentEnd();
+        this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "interruption recorded");
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t2", Text = "Never mind.", EosToTurnMs = 300, SttMs = 200 });
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "second turn dispatched");
+
+        this.engine.OnAgentText("Found it, ");
+        this.engine.OnAgentSegmentEnd();
+        this.engine.OnAgentText("all logged.");
+        this.engine.OnAgentDone();
+        await Task.Delay(50);
+        Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage { TurnId: "t2" } or AgentDoneMessage { TurnId: "t2" } or AgentToolStartedMessage { TurnId: "t2" });
+
+        this.engine.OnAgentText("Sure.");
+        this.engine.OnAgentDone();
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count(m => m is AgentDoneMessage { TurnId: "t2" }) == 1, "t2 reply relayed");
+        Assert.Equal(new AgentTextMessage("t2", "Sure."), this.Socket.SentMessages.OfType<AgentTextMessage>().Single(m => m.TurnId == "t2"));
+        Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task ConnectionFailure_OfAnyKind_ReconnectsAfterTheDelay()
+    {
+        this.firstConnectError = new InvalidOperationException("boom");
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.sockets[0].Disposed, "first attempt failed");
+        this.time.Advance(PipecatVoiceEngine.ReconnectDelay);
+
+        await Eventually.TrueAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
+        Assert.Contains(this.logger.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
+        Assert.DoesNotContain(this.logger.Lines, l => l.Contains("boom", StringComparison.Ordinal));
+    }
+    [Fact]
     public async Task OwnerAudio_IsStreamedAs16kMonoFrames_UntilTheStreamEnds()
     {
         await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
@@ -187,7 +256,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         this.engine.OnAgentText("Done.");
         this.engine.OnAgentDone();
 
-        this.Socket.Receive(new BotStoppedSpeakingMessage("t1", "Done.", Interrupted: false));
+        this.Socket.Receive(new TurnFinishedMessage("t1"));
 
         await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal)), "turn logged");
     }

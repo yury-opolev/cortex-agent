@@ -20,6 +20,7 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 [JsonDerivedType(typeof(AgentToolStartedMessage), "agent_tool_started")]
 [JsonDerivedType(typeof(BotStartedSpeakingMessage), "bot_started_speaking")]
 [JsonDerivedType(typeof(BotStoppedSpeakingMessage), "bot_stopped_speaking")]
+[JsonDerivedType(typeof(TurnFinishedMessage), "turn_finished")]
 [JsonDerivedType(typeof(InterruptedMessage), "interrupted")]
 [JsonDerivedType(typeof(SpeakMessage), "speak")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
@@ -75,6 +76,9 @@ internal sealed record BotStartedSpeakingMessage(string? TurnId) : DialogMessage
 
 /// <summary>dialog → Bridge: reply audio stopped.</summary>
 internal sealed record BotStoppedSpeakingMessage(string? TurnId, string PlayedText, bool Interrupted) : DialogMessage;
+
+/// <summary>dialog → Bridge: the reply was fully played (or had nothing to play); the turn is over.</summary>
+internal sealed record TurnFinishedMessage(string TurnId) : DialogMessage;
 
 /// <summary>dialog → Bridge: the user took the floor during the turn; <see cref="PlayedText"/> is what they heard.</summary>
 internal sealed record InterruptedMessage(string TurnId, string PlayedText) : DialogMessage;

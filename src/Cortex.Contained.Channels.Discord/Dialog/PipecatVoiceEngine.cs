@@ -8,8 +8,9 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 /// keeps one WebSocket open (reconnecting every <see cref="ReconnectDelay"/> while the session
 /// lasts), streams the owner's microphone into it, dispatches each <c>user_turn</c> through the
 /// legacy dispatch path, relays the agent's streamed reply as <c>agent_text</c> and plays the
-/// reply audio it gets back. On <c>interrupted</c> it aborts the generation (unless a tool round
-/// already runs) and records what the user heard.
+/// reply audio it gets back. On <c>interrupted</c> it aborts the generation (unless a tool is
+/// executing, whose generation runs on and is then discarded up to its <c>OnAgentDone</c>) and
+/// records what the user heard; <c>turn_finished</c> ends the turn.
 /// </summary>
 internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 {
@@ -27,6 +28,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private volatile string? currentTurnId;
     private volatile bool toolRound;
     private volatile bool agentDone;
+    private volatile bool discardingGeneration;
 
     public PipecatVoiceEngine(VoiceEngineContext context, Func<IDialogSocket> socketFactory)
     {
@@ -63,6 +65,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         cts.Dispose();
         this.telemetry.Complete(interrupted: false);
         this.currentTurnId = null;
+        this.discardingGeneration = false;
     }
 
     public async Task PumpOwnerAudioAsync(Stream audioIn, CancellationToken ct)
@@ -85,8 +88,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentText(string chunk)
     {
-        if (this.currentTurnId is { } turnId && this.client is { } connected)
+        if (!this.discardingGeneration && this.currentTurnId is { } turnId && this.client is { } connected)
         {
+            this.toolRound = false;
             this.telemetry.FirstText();
             connected.Post(new AgentTextMessage(turnId, chunk));
         }
@@ -94,7 +98,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentSegmentEnd()
     {
-        if (this.currentTurnId is { } turnId && this.client is { } connected)
+        if (!this.discardingGeneration && this.currentTurnId is { } turnId && this.client is { } connected)
         {
             this.toolRound = true;
             this.telemetry.ToolRound();
@@ -104,6 +108,12 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public void OnAgentDone()
     {
+        if (this.discardingGeneration)
+        {
+            this.discardingGeneration = false;
+            return;
+        }
+
         if (this.currentTurnId is { } turnId && this.client is { } connected)
         {
             this.agentDone = true;
@@ -115,7 +125,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     {
         UserTurnMessage turn => this.OnUserTurnAsync(turn),
         InterruptedMessage interrupted => this.OnInterruptedAsync(interrupted),
-        BotStoppedSpeakingMessage stopped => this.OnBotStopped(stopped),
+        TurnFinishedMessage finished => this.OnTurnFinished(finished),
         _ => Task.CompletedTask,
     };
 
@@ -159,13 +169,13 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
                 await connected.RunAsync(this, ct).ConfigureAwait(false);
                 this.LogDisconnected();
             }
-            catch (Exception ex) when (ex is WebSocketException or IOException && !ct.IsCancellationRequested)
-            {
-                this.LogConnectionFailed(this.context.Config.DialogUri, ex.Message);
-            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // Session over.
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                this.LogConnectionFailed(this.context.Config.DialogUri, ex.GetType().Name);
             }
             finally
             {
@@ -212,6 +222,10 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
             await VoiceAgentActions.AbortGenerationAsync(
                 this.logger, this.conversationId, this.context.Agent.OnAbortGeneration, "pipecat-interrupted").ConfigureAwait(false);
         }
+        else if (!this.agentDone)
+        {
+            this.discardingGeneration = true;
+        }
 
         if (!string.IsNullOrWhiteSpace(interrupted.PlayedText))
         {
@@ -221,10 +235,11 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
-    private Task OnBotStopped(BotStoppedSpeakingMessage stopped)
+    private Task OnTurnFinished(TurnFinishedMessage finished)
     {
-        if (this.agentDone && stopped.TurnId is not null && stopped.TurnId == this.currentTurnId)
+        if (finished.TurnId == this.currentTurnId)
         {
+            this.currentTurnId = null;
             this.telemetry.Complete(interrupted: false);
         }
 
@@ -237,8 +252,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: connection closed by cortex-dialog; reconnecting")]
     private partial void LogDisconnected();
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: cannot reach {DialogUri}: {Error}; retrying")]
-    private partial void LogConnectionFailed(Uri dialogUri, string error);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: connection to {DialogUri} failed ({ErrorType}); retrying")]
+    private partial void LogConnectionFailed(Uri dialogUri, string errorType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: microphone stream ended: {Error}")]
     private partial void LogPumpEnded(string error);
