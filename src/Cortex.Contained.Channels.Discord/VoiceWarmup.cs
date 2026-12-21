@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Cortex.Contained.Channels.Discord.Dialog;
 using Cortex.Contained.Speech;
 using Microsoft.Extensions.Logging;
 
@@ -7,7 +8,8 @@ namespace Cortex.Contained.Channels.Discord;
 /// <summary>
 /// Wakes the speech sidecars when the owner joins voice, so the first reply does not pay the
 /// cold start after their idle unload (3–16 s measured). Fire-and-forget: one STT
-/// transcription of a quiet tone and one short TTS synthesis, results discarded, at most once
+/// transcription of a quiet tone and one short TTS synthesis, results discarded, and with the
+/// Pipecat engine cortex-dialog is started if it is not running (spec §4.6), at most once
 /// per <see cref="MinInterval"/> per handler (one handler per tenant). Never blocks the join;
 /// failures are logged only.
 /// </summary>
@@ -22,16 +24,18 @@ internal sealed partial class VoiceWarmup
     private readonly TimeProvider timeProvider;
     private readonly ILogger logger;
     private readonly Func<string?> languageHint;
+    private readonly IDialogRecovery? dialog;
     private readonly object gate = new();
     private DateTimeOffset? lastStartedAt;
 
-    public VoiceWarmup(ISpeechToText stt, ITextToSpeech tts, TimeProvider timeProvider, ILogger logger, Func<string?>? languageHint = null)
+    public VoiceWarmup(ISpeechToText stt, ITextToSpeech tts, TimeProvider timeProvider, ILogger logger, Func<string?>? languageHint = null, IDialogRecovery? dialog = null)
     {
         this.stt = stt;
         this.tts = tts;
         this.timeProvider = timeProvider;
         this.logger = logger;
         this.languageHint = languageHint ?? (static () => null);
+        this.dialog = dialog;
     }
 
     /// <summary>
@@ -76,9 +80,9 @@ internal sealed partial class VoiceWarmup
     private async Task RunAsync()
     {
         var started = this.timeProvider.GetTimestamp();
-        var results = await Task.WhenAll(this.WarmSttAsync(), this.WarmTtsAsync()).ConfigureAwait(false);
+        var results = await Task.WhenAll(this.WarmSttAsync(), this.WarmTtsAsync(), this.WarmDialogAsync()).ConfigureAwait(false);
         var elapsedMs = (long)this.timeProvider.GetElapsedTime(started).TotalMilliseconds;
-        this.LogWarmupFinished(results[0], results[1], elapsedMs);
+        this.LogWarmupFinished(results[0], results[1], results[2], elapsedMs);
     }
 
     private Task<string> WarmSttAsync()
@@ -90,6 +94,18 @@ internal sealed partial class VoiceWarmup
         var phrase = string.Equals(language, "ru", StringComparison.OrdinalIgnoreCase) ? "Привет." : "Hi.";
         return this.GuardAsync("tts", ct => this.tts.SynthesizeAsync(phrase, language, ct));
     }
+
+    private Task<string> WarmDialogAsync()
+        => this.dialog is { } recovery
+            ? this.GuardAsync("dialog", async _ =>
+            {
+                // Not cancelled by the call timeout: a compose start must not be killed half-way; the lifecycle bounds itself.
+                if (!await recovery.EnsureRunningAsync(CancellationToken.None).ConfigureAwait(false))
+                {
+                    throw new TimeoutException("cortex-dialog is not ready");
+                }
+            })
+            : Task.FromResult("off");
 
     private async Task<string> GuardAsync(string sidecar, Func<CancellationToken, Task> call)
     {
@@ -111,8 +127,8 @@ internal sealed partial class VoiceWarmup
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-warmup: started trigger={Trigger}")]
     private partial void LogWarmupStarted(string trigger);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-warmup: done stt={Stt} tts={Tts} ms={ElapsedMs}")]
-    private partial void LogWarmupFinished(string stt, string tts, long elapsedMs);
+    [LoggerMessage(Level = LogLevel.Information, Message = "voice-warmup: done stt={Stt} tts={Tts} dialog={Dialog} ms={ElapsedMs}")]
+    private partial void LogWarmupFinished(string stt, string tts, string dialog, long elapsedMs);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-warmup: {Sidecar} warm-up failed ({ErrorType}): {Reason}")]
     private partial void LogWarmupFailed(string sidecar, string errorType, string reason);

@@ -11,7 +11,20 @@ public sealed class VoiceWarmupTests
     private readonly ITextToSpeech tts = Substitute.For<ITextToSpeech>();
     private readonly FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
 
-    private VoiceWarmup NewWarmup(Func<string?>? language = null) => new(this.stt, this.tts, this.time, NullLogger.Instance, language);
+    private VoiceWarmup NewWarmup(Func<string?>? language = null, Cortex.Contained.Channels.Discord.Dialog.IDialogRecovery? dialog = null)
+        => new(this.stt, this.tts, this.time, NullLogger.Instance, language, dialog);
+
+    [Fact]
+    public async Task TryStart_WithThePipecatEngine_AlsoStartsTheDialogSidecar()
+    {
+        var dialog = Substitute.For<Cortex.Contained.Channels.Discord.Dialog.IDialogRecovery>();
+        dialog.EnsureRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
+
+        await this.NewWarmup(dialog: dialog).TryStart("user-joined")!;
+
+        await dialog.Received(1).EnsureRunningAsync(Arg.Any<CancellationToken>());
+        await dialog.DidNotReceive().RestartAsync(Arg.Any<CancellationToken>());
+    }
 
     [Fact]
     public async Task TryStart_FirstJoin_WarmsSttAndTts()

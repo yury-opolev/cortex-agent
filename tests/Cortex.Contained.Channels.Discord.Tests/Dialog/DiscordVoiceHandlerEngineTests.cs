@@ -50,6 +50,23 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SendVoice_WithEngine_IsSpokenByTheEngine()
+    {
+        await this.handler.SendVoiceAsync("Your timer is done.", languageHint: "en");
+
+        Assert.Equal(["speak:Your timer is done.:en"], this.engine.Calls);
+    }
+
+    [Fact]
+    public async Task SendVoice_WhenTheEngineCannotSpeak_FallsBackToTheHandlersPipeline()
+    {
+        this.engine.CanSpeak = false;
+
+        await Assert.ThrowsAsync<VoiceNotConnectedException>(() => this.handler.SendVoiceAsync("Hello."));
+        Assert.Equal(["speak:Hello.:"], this.engine.Calls);
+    }
+
+    [Fact]
     public async Task LegacyHandler_WithoutEngine_RoutesNothingToAnEngine()
     {
         await using var legacyClient = new DiscordSocketClient();
@@ -80,6 +97,8 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
     {
         public List<string> Calls { get; } = [];
 
+        public bool CanSpeak { get; set; } = true;
+
         public Task StartSessionAsync(IAudioOutSink sink, CancellationToken ct) => Task.CompletedTask;
 
         public Task StopSessionAsync() => Task.CompletedTask;
@@ -91,5 +110,11 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
         public void OnAgentSegmentEnd() => this.Calls.Add("segment-end");
 
         public void OnAgentDone() => this.Calls.Add("done");
+
+        public bool TrySpeak(string text, string? language)
+        {
+            this.Calls.Add($"speak:{text}:{language}");
+            return this.CanSpeak;
+        }
     }
 }

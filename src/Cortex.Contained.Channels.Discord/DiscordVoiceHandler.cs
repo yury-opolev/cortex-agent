@@ -320,15 +320,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
     private readonly ProactiveVoiceCoordinator proactiveCoordinator;
 
-    // ── Enrollment wizard (channel lock) ─────────────────────────────
-    // When non-null, this handler is running the deterministic enrollment
-    // wizard: committed utterances feed capture only (agent bypassed), the
-    // speaker-id gate and barge-in are suspended, and the wizard speaks
-    // scripted prompts. Guarded by wizardLock.
-    private readonly object wizardLock = new();
-    private WizardEnrollmentSession? wizardSession;
-    private Timer? wizardTimeoutTimer;
-    private bool pendingEnrollment;
+    /// <summary>The voice-id enrollment wizard (channel lock), for either engine.</summary>
+    private readonly VoiceEnrollmentWizard enrollment;
 
     // ── Constructor ──────────────────────────────────────────────────
 
@@ -361,9 +354,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.speakerVerifier = config.SpeakerVerifier;
         this.verificationMetrics = config.VerificationMetrics;
         this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed(), () => this.voiceOut?.EnqueueSequence ?? 0);
-        this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey));
+        this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey), config.VoiceEngine == VoiceEngineKind.Pipecat ? config.DialogRecovery : null);
+        this.enrollment = new VoiceEnrollmentWizard(config, (text, ct) => this.EnqueueProactiveAsync(text, languageHint: "en", ct: ct), logger);
         this.engine = VoiceEngineFactory.Create(new VoiceEngineContext(
-            config, logger, this.timeProvider, new VoiceAgentCallbacks(onTranscription, this.onAbortGeneration, this.onTurnInterrupted), this.DisplayNameOf));
+            config, logger, this.timeProvider, new VoiceAgentCallbacks(onTranscription, this.onAbortGeneration, this.onTurnInterrupted), this.DisplayNameOf, this.EngineHooks()));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
         // on the Discord voice path by architecture: the only LLM client
@@ -494,145 +488,16 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         return await this.proactiveCoordinator.EnqueueAsync(text, userInVoice, ct, languageHint).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Begin the deterministic enrollment wizard on this voice channel. Locks the
-    /// channel (committed utterances feed capture only), speaks the intro + first
-    /// phrase, and arms an inactivity timeout. No-op (logs) when the embedder or
-    /// submit delegate is not configured. Safe to call when the user is connected.
-    /// </summary>
+    /// <summary>Begin the deterministic enrollment wizard on this voice channel (<see cref="VoiceEnrollmentWizard.StartAsync"/>).</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task StartEnrollmentWizardAsync(CancellationToken cancellationToken = default)
-    {
-        if (this.config.SpeakerEmbedder is null || this.config.SubmitVoiceprintAsync is null)
-        {
-            this.LogWizardUnavailable(this.config.TenantId);
-            return;
-        }
-
-        lock (this.wizardLock)
-        {
-            if (this.wizardSession is not null)
-            {
-                return; // already running
-            }
-
-            this.wizardSession = new WizardEnrollmentSession(
-                this.config.SpeakerEmbedder,
-                this.config.EnrollSamplesRequired,
-                this.config.EnrollMatchesRequired,
-                this.config.EnrollConfirmThreshold);
-            this.ArmWizardTimeout();
-        }
-
-        this.LogWizardStarted(this.config.TenantId);
-        var line = WizardScriptMapper.LineFor(WizardPhase.Enrolling, 0, this.config.EnrollSamplesRequired, this.config.EnrollMatchesRequired);
-        await this.EnqueueProactiveAsync(line.Text, languageHint: "en", ct: cancellationToken).ConfigureAwait(false);
-    }
+    public Task StartEnrollmentWizardAsync(CancellationToken cancellationToken = default) => this.enrollment.StartAsync(cancellationToken);
 
     /// <summary>
     /// Arm the wizard to start automatically the next time the linked user joins the
     /// configured voice channel. Used when <c>/voice-id enroll</c> is run while the
     /// user is not yet in voice — the bot rings them in, and the wizard begins on join.
     /// </summary>
-    public void ArmPendingEnrollment()
-    {
-        lock (this.wizardLock)
-        {
-            this.pendingEnrollment = true;
-        }
-    }
-
-    private async Task MaybeStartPendingEnrollmentAsync()
-    {
-        bool pending;
-        lock (this.wizardLock)
-        {
-            pending = this.pendingEnrollment;
-            this.pendingEnrollment = false;
-        }
-
-        if (pending)
-        {
-            await this.StartEnrollmentWizardAsync().ConfigureAwait(false);
-        }
-    }
-
-    private void ArmWizardTimeout()
-    {
-        // caller holds wizardLock
-        this.wizardTimeoutTimer?.Dispose();
-        this.wizardTimeoutTimer = new Timer(_ => this.OnWizardTimeout(), null, this.config.EnrollTimeoutMs, Timeout.Infinite);
-    }
-
-    private void OnWizardTimeout()
-    {
-        if (!this.EndEnrollmentWizard())
-        {
-            return;
-        }
-
-        this.LogWizardTimedOut(this.config.TenantId);
-        _ = this.EnqueueProactiveAsync("I didn't catch enough to enroll your voice — run /voice-id enroll to try again.", languageHint: "en", ct: CancellationToken.None);
-    }
-
-    /// <summary>Releases the wizard lock. Returns true if a wizard was active (so callers
-    /// don't double-fire end logic). Always safe to call (idempotent).</summary>
-    private bool EndEnrollmentWizard()
-    {
-        lock (this.wizardLock)
-        {
-            if (this.wizardSession is null)
-            {
-                return false;
-            }
-
-            this.wizardSession = null;
-            this.wizardTimeoutTimer?.Dispose();
-            this.wizardTimeoutTimer = null;
-            this.pendingEnrollment = false;
-            return true;
-        }
-    }
-
-    private async Task HandleEnrollmentUtteranceAsync(ReadOnlyMemory<short> pcm16kShorts)
-    {
-        WizardEnrollmentSession? session;
-        lock (this.wizardLock)
-        {
-            session = this.wizardSession;
-            if (session is null)
-            {
-                return;
-            }
-
-            this.ArmWizardTimeout(); // reset inactivity timer on each repeat
-        }
-
-        try
-        {
-            var result = await WizardTurnAdvancer.AdvanceAsync(
-                session,
-                pcm16kShorts,
-                async text => { await this.EnqueueProactiveAsync(text, languageHint: "en").ConfigureAwait(false); },
-                (vp, modelId) => this.config.SubmitVoiceprintAsync!(this.config.TenantId, vp, modelId),
-                this.config.EnrollSamplesRequired,
-                this.config.EnrollMatchesRequired,
-                CancellationToken.None).ConfigureAwait(false);
-
-            if (result == WizardAdvanceResult.Completed)
-            {
-                this.EndEnrollmentWizard();
-                this.LogWizardCompleted(this.config.TenantId);
-            }
-        }
-#pragma warning disable CA1031 // wizard capture must never crash the audio loop
-        catch (Exception ex)
-        {
-            this.LogWizardCaptureFailed(this.config.TenantId, ex.Message);
-            this.EndEnrollmentWizard();
-        }
-#pragma warning restore CA1031
-    }
+    public void ArmPendingEnrollment() => this.enrollment.ArmPending();
 
     /// <summary>
     /// Handle a user voice state update. When the user joins the configured voice channel,
@@ -674,7 +539,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                 {
                     await EnsureConnectedAsync("user-joined").ConfigureAwait(false);
                     await this.proactiveCoordinator.OnUserJoinedAsync(CancellationToken.None).ConfigureAwait(false);
-                    await this.MaybeStartPendingEnrollmentAsync().ConfigureAwait(false);
+                    await this.enrollment.MaybeStartPendingAsync().ConfigureAwait(false);
                 });
                 break;
 
@@ -686,7 +551,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                 _ = Task.Run(async () =>
                 {
                     await this.proactiveCoordinator.OnUserJoinedAsync(CancellationToken.None).ConfigureAwait(false);
-                    await this.MaybeStartPendingEnrollmentAsync().ConfigureAwait(false);
+                    await this.enrollment.MaybeStartPendingAsync().ConfigureAwait(false);
                 });
                 break;
 
@@ -750,7 +615,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     {
         // The user is leaving the channel — release any active wizard lock so it
         // cannot get stuck holding the channel.
-        this.EndEnrollmentWizard();
+        this.enrollment.End();
 
         await this.connectionGate.WaitAsync().ConfigureAwait(false);
         try
@@ -1230,6 +1095,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// <param name="ct">Cancellation token (API-compat only — see remarks).</param>
     public Task SendVoiceAsync(string text, string? languageHint = null, CancellationToken ct = default)
     {
+        if (this.engine is { } dialog && dialog.TrySpeak(text, languageHint))
+        {
+            return Task.CompletedTask;
+        }
+
         if (this.voiceOut is not { } pipeline)
         {
             throw new VoiceNotConnectedException("Bot is not connected to a voice channel");
@@ -1335,7 +1205,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
         this.watchdogCts.Dispose();
 
-        this.EndEnrollmentWizard();
+        this.enrollment.Dispose();
         await LeaveVoiceChannelAsync().ConfigureAwait(false);
         this.connectionGate.Dispose();
     }
@@ -1521,6 +1391,25 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         => this.client.GetUser(userId) is { } u
             ? (u.GlobalName ?? u.Username)
             : userId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>What the voice engine borrows from this handler: the wizard, local speech (notices), the channel language.</summary>
+    private VoiceEngineHooks EngineHooks() => new(
+        this.enrollment.TryCaptureAsync,
+        (text, language) => this.voiceOut?.TryEnqueue(text, language) == true,
+        () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
+        this.ObserveUserLanguage);
+
+    /// <summary>Updates the channel's sticky language from what the owner said.</summary>
+    private void ObserveUserLanguage(string? transcription)
+    {
+        if (!string.IsNullOrWhiteSpace(transcription)
+            && this.config.LanguageDetector is { } detector
+            && this.config.LanguageStore is { } store)
+        {
+            var result = store.UpdateFromDetection(this.LanguageChannelKey, transcription, detector, this.config.LanguageSwitchThresholds);
+            this.LogLangDetect("user-in", this.LanguageChannelKey, result);
+        }
+    }
 
     private async Task LeaveVoiceChannelAsync()
     {
@@ -1762,7 +1651,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                         // classifier (the arbiter serializes phase transitions
                         // itself and gates on EnableBargeIn internally).
                         if (!state.OnsetSignalledToArbiter
-                            && this.wizardSession is null
+                            && !this.enrollment.IsActive
                             && this.turnArbiter is { } arbiter
                             && state.SpeechStartTime is { } onsetStart
                             && (state.LastSpeechTime - onsetStart).TotalMilliseconds
@@ -2042,10 +1931,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         // Channel wizard lock: while the enrollment wizard owns this channel,
         // committed utterances feed capture only — the verify gate, STT,
         // recorder tap, and agent dispatch are all bypassed.
-        if (WizardLockDecision.Route(this.wizardSession is not null) == UtteranceRoute.EnrollmentCapture)
+        if (WizardLockDecision.Route(this.enrollment.IsActive) == UtteranceRoute.EnrollmentCapture)
         {
             this.sttCoordinator.DiscardUtterance(sttMark); // capture bypasses STT; drop its streamed frames
-            await this.HandleEnrollmentUtteranceAsync(pcm16kShorts).ConfigureAwait(false);
+            await this.enrollment.TryCaptureAsync(pcm16kShorts).ConfigureAwait(false);
             return;
         }
 
@@ -2081,17 +1970,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
             // Run language detection BEFORE dispatch so the agent's reply
             // (synthesized later via the TTS pipeline) reads the freshly
             // updated sticky current language from the store.
-            if (!string.IsNullOrWhiteSpace(transcription)
-                && this.config.LanguageDetector is { } userInDetector
-                && this.config.LanguageStore is { } userInStore)
-            {
-                var userInResult = userInStore.UpdateFromDetection(
-                    this.LanguageChannelKey,
-                    transcription,
-                    userInDetector,
-                    this.config.LanguageSwitchThresholds);
-                this.LogLangDetect("user-in", this.LanguageChannelKey, userInResult);
-            }
+            this.ObserveUserLanguage(transcription);
 
             var dispatchOutcome = await TryDispatchUtteranceAsync(
                 this.logger,
@@ -2345,21 +2224,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: barge-in classifier mode HeuristicPlusLlm is configured but the LLM tier is unavailable on the Discord/Bridge path by architecture (the LLM client lives in the Agent Host container); running heuristic-only — Unsure resolves to Real (the safe default)")]
     private partial void LogBargeInLlmTierUnavailable();
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-enroll-wizard: started tenant={TenantId}")]
-    private partial void LogWizardStarted(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-enroll-wizard: completed tenant={TenantId}")]
-    private partial void LogWizardCompleted(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: timed out tenant={TenantId}")]
-    private partial void LogWizardTimedOut(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: unavailable (no embedder/submit) tenant={TenantId}")]
-    private partial void LogWizardUnavailable(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: capture failed tenant={TenantId} error={Error}")]
-    private partial void LogWizardCaptureFailed(string tenantId, string error);
 
     [LoggerMessage(Level = LogLevel.Information,
         Message = "lang-detect src={Source} channel={Channel} text_len={TextLength} top={Candidate} conf={ConfTop:F2} current_before={CurrentBefore} margin={Margin:F2} decision={Decision} current_after={CurrentAfter}")]

@@ -93,4 +93,7 @@ public sealed record DiscordChannelOptions
 
     /// <summary>cortex-dialog session endpoint (<c>Discord:Voice:DialogUrl</c>), used with the Pipecat engine.</summary>
     public Uri DialogUri { get; init; } = DefaultDialogUri;
+
+    /// <summary>Starts/restarts cortex-dialog (the Bridge's sidecar lifecycle); set by the Bridge, not by configuration.</summary>
+    public Dialog.IDialogRecovery? DialogRecovery { get; init; }
 }

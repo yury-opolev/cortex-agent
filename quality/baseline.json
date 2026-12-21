@@ -18,7 +18,7 @@
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.SetupHelpers": 576,
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Tenants.TenantEndpoints": 1180,
   "class-lines:src/Cortex.Contained.Channels.Discord|Cortex.Contained.Channels.Discord.DiscordChannel": 859,
-  "class-lines:src/Cortex.Contained.Channels.Discord|Cortex.Contained.Channels.Discord.DiscordVoiceHandler": 1452,
+  "class-lines:src/Cortex.Contained.Channels.Discord|Cortex.Contained.Channels.Discord.DiscordVoiceHandler": 1344,
   "class-lines:tests/Cortex.Contained.Agent.Host.Tests|Cortex.Contained.Agent.Host.Tests.TransferSessionToolTests": 1017,
   "class-lines:tests/Cortex.Contained.Bridge.Tests|Cortex.Contained.Bridge.Tests.Connectors.ConnectorSessionTests": 1479,
   "complexity:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.Agent.AgentLoop.ExecuteAsync(AgentLoopConfig,IAgentLoopCallbacks,CancellationToken)": 26,

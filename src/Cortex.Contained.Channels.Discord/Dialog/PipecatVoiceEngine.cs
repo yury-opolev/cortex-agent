@@ -121,6 +121,17 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
+    public bool TrySpeak(string text, string? language)
+    {
+        if (this.client is not { } connected)
+        {
+            return false;
+        }
+
+        connected.Post(new SpeakMessage(Guid.NewGuid().ToString("N")[..8], text, language));
+        return true;
+    }
+
     public Task OnMessageAsync(DialogMessage message) => message switch
     {
         UserTurnMessage turn => this.OnUserTurnAsync(turn),

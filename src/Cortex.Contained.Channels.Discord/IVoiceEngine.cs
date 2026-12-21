@@ -31,6 +31,9 @@ internal interface IVoiceEngine
 
     /// <summary>The agent's reply is complete.</summary>
     void OnAgentDone();
+
+    /// <summary>Proactive speech (a greeting, a reminder, a wizard prompt), spoken by the engine when the owner is not talking. False when the engine cannot speak now (the caller speaks it itself).</summary>
+    bool TrySpeak(string text, string? language);
 }
 
 /// <summary>The Bridge → Agent calls a voice engine makes for the voice conversation.</summary>
@@ -39,13 +42,31 @@ internal sealed record VoiceAgentCallbacks(
     Func<string, Task> OnAbortGeneration,
     Func<TurnInterruptedNotification, Task> OnTurnInterrupted);
 
+/// <summary>
+/// What a voice engine borrows from its handler besides the agent: the enrollment wizard (true when it
+/// captured the turn's 16 kHz audio), local speech through the handler's TTS pipeline (false when no
+/// session), the channel's sticky language, and the owner's text for language detection.
+/// </summary>
+internal sealed record VoiceEngineHooks(
+    Func<ReadOnlyMemory<short>, Task<bool>> CaptureEnrollment,
+    Func<string, string?, bool> SpeakLocally,
+    Func<string?> Language,
+    Action<string> ObserveUserText)
+{
+    public static VoiceEngineHooks None { get; } = new(_ => Task.FromResult(false), (_, _) => false, () => null, _ => { });
+}
+
 /// <summary>What a voice engine needs from its handler.</summary>
 internal sealed record VoiceEngineContext(
     VoiceHandlerConfig Config,
     ILogger Logger,
     TimeProvider Time,
     VoiceAgentCallbacks Agent,
-    Func<ulong, string> DisplayName);
+    Func<ulong, string> DisplayName,
+    VoiceEngineHooks? Hooks = null)
+{
+    public VoiceEngineHooks Handler => this.Hooks ?? VoiceEngineHooks.None;
+}
 
 /// <summary>Builds the configured engine; null means the handler's legacy turn logic.</summary>
 internal static class VoiceEngineFactory
