@@ -143,4 +143,7 @@ public sealed record VoiceHandlerConfig
 
     /// <summary>cortex-dialog session endpoint (copied from <see cref="DiscordChannelOptions.DialogUri"/>).</summary>
     public Uri DialogUri { get; init; } = DiscordChannelOptions.DefaultDialogUri;
+
+    /// <summary>Test seam: replaces the engine <see cref="VoiceEngineFactory"/> would build.</summary>
+    internal Func<VoiceEngineContext, IVoiceEngine?>? EngineFactory { get; init; }
 }

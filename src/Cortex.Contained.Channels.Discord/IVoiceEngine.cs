@@ -51,7 +51,9 @@ internal sealed record VoiceEngineContext(
 internal static class VoiceEngineFactory
 {
     public static IVoiceEngine? Create(VoiceEngineContext context)
-        => context.Config.VoiceEngine == VoiceEngineKind.Pipecat
+        => context.Config.EngineFactory is { } custom
+            ? custom(context)
+            : context.Config.VoiceEngine == VoiceEngineKind.Pipecat
             ? new PipecatVoiceEngine(context, () => new ClientDialogSocket())
             : null;
 }

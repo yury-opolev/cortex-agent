@@ -1,0 +1,95 @@
+using Cortex.Contained.Channels.Discord.Dialog;
+using Cortex.Contained.Speech;
+using Discord.WebSocket;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Cortex.Contained.Channels.Discord.Tests.Dialog;
+
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "Disposed in DisposeAsync (IAsyncLifetime).")]
+public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
+{
+    private readonly RecordingEngine engine = new();
+    private readonly DiscordSocketClient client = new();
+    private DiscordVoiceHandler handler = null!;
+
+    public Task InitializeAsync()
+    {
+        this.handler = CreateHandler(this.client, this.engine);
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        await this.handler.DisposeAsync();
+        await this.client.DisposeAsync();
+    }
+
+    [Fact]
+    public void AcceptTextChunk_WithEngine_ForwardsTheChunk()
+    {
+        this.handler.AcceptTextChunk("Hello ");
+
+        Assert.Equal(["text:Hello "], this.engine.Calls);
+    }
+
+    [Fact]
+    public void ThinkingCompletion_WithEngine_EndsOnlyTheSegment()
+    {
+        VoiceReplyCompletion.Complete(this.handler, isThinking: true);
+
+        Assert.Equal(["segment-end"], this.engine.Calls);
+    }
+
+    [Fact]
+    public void FinalCompletion_WithEngine_EndsTheReplyOnce()
+    {
+        VoiceReplyCompletion.Complete(this.handler, isThinking: true);
+        VoiceReplyCompletion.Complete(this.handler, isThinking: false);
+
+        Assert.Equal(["segment-end", "done"], this.engine.Calls);
+    }
+
+    [Fact]
+    public async Task LegacyHandler_WithoutEngine_RoutesNothingToAnEngine()
+    {
+        await using var legacyClient = new DiscordSocketClient();
+        await using var legacy = CreateHandler(legacyClient, engine: null);
+
+        legacy.AcceptTextChunk("Hello");
+        VoiceReplyCompletion.Complete(legacy, isThinking: true);
+        VoiceReplyCompletion.Complete(legacy, isThinking: false);
+
+        Assert.Empty(this.engine.Calls);
+    }
+
+    private static DiscordVoiceHandler CreateHandler(DiscordSocketClient client, IVoiceEngine? engine)
+    {
+        var config = new VoiceHandlerConfig
+        {
+            TenantId = "default",
+            GuildId = 1,
+            VoiceChannelId = 2,
+            LinkedUserId = 42,
+            EngineFactory = engine is null ? null : _ => engine,
+        };
+        return new DiscordVoiceHandler(
+            NullLogger.Instance, config, Substitute.For<ISpeechToText>(), new StubTextToSpeech(), client, _ => Task.CompletedTask);
+    }
+
+    private sealed class RecordingEngine : IVoiceEngine
+    {
+        public List<string> Calls { get; } = [];
+
+        public Task StartSessionAsync(IAudioOutSink sink, CancellationToken ct) => Task.CompletedTask;
+
+        public Task StopSessionAsync() => Task.CompletedTask;
+
+        public Task PumpOwnerAudioAsync(Stream audioIn, CancellationToken ct) => Task.CompletedTask;
+
+        public void OnAgentText(string chunk) => this.Calls.Add("text:" + chunk);
+
+        public void OnAgentSegmentEnd() => this.Calls.Add("segment-end");
+
+        public void OnAgentDone() => this.Calls.Add("done");
+    }
+}

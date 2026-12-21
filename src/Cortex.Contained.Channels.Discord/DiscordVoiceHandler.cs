@@ -307,6 +307,9 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// <summary>Wakes the STT/TTS sidecars when the owner joins (throttled).</summary>
     private readonly VoiceWarmup warmup;
 
+    /// <summary>The cortex-dialog engine (<c>Discord:Voice:Engine=pipecat</c>); null runs the legacy turn logic below.</summary>
+    private readonly IVoiceEngine? engine;
+
     // ── Proactive delivery ───────────────────────────────────────────
 
     /// <summary>Voice invite TTL for the proactive "ring" DM (1 minute).</summary>
@@ -359,6 +362,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.verificationMetrics = config.VerificationMetrics;
         this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed(), () => this.voiceOut?.EnqueueSequence ?? 0);
         this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey));
+        this.engine = VoiceEngineFactory.Create(new VoiceEngineContext(
+            config, logger, this.timeProvider, new VoiceAgentCallbacks(onTranscription, this.onAbortGeneration, this.onTurnInterrupted), this.DisplayNameOf));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
         // on the Discord voice path by architecture: the only LLM client
@@ -388,11 +393,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
             && turnDetector.IsReady
             && this.sttCoordinator.IsStreaming;
 
+        var proactiveDms = new ProactiveDmSender(client, config, tts, logger, ProactiveRingTtl, this.LanguageChannelKey);
         this.proactiveCoordinator = new ProactiveVoiceCoordinator(
             joinVoice: _ => EnsureConnectedAsync("proactive-ring"),
-            createInvite: CreateVoiceInviteAsync,
-            sendRingDm: SendRingDmAsync,
-            sendVoiceMessageDm: SendVoiceMessageDmAsync,
+            createInvite: proactiveDms.CreateVoiceInviteAsync,
+            sendRingDm: proactiveDms.SendRingDmAsync,
+            sendVoiceMessageDm: proactiveDms.SendVoiceMessageDmAsync,
             speak: SpeakProactiveAsync,
             leaveVoice: _ => LeaveGatedAsync(),
             ringTtl: ProactiveRingTtl,
@@ -1150,7 +1156,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// </summary>
     public void AcceptTextChunk(string chunk)
     {
-        if (this.voiceOut is { } pipeline)
+        if (this.engine is { } dialog)
+        {
+            dialog.OnAgentText(chunk);
+        }
+        else if (this.voiceOut is { } pipeline)
         {
             this.replyStream.Accept(chunk, pipeline);
         }
@@ -1163,7 +1173,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// </summary>
     public void FlushPendingSentence()
     {
-        if (this.voiceOut is { } pipeline)
+        if (this.engine is { } dialog)
+        {
+            dialog.OnAgentSegmentEnd();
+        }
+        else if (this.voiceOut is { } pipeline)
         {
             this.replyStream.FlushSegment(pipeline);
         }
@@ -1175,6 +1189,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// </summary>
     public void FlushAccumulator()
     {
+        if (this.engine is { } dialog)
+        {
+            dialog.OnAgentDone();
+            return;
+        }
+
         if (this.voiceOut is not { } pipeline)
         {
             return;
@@ -1320,68 +1340,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.connectionGate.Dispose();
     }
 
-    // ── Proactive ring callbacks ─────────────────────────────────────
-
-    private async Task<string> CreateVoiceInviteAsync(CancellationToken ct)
-    {
-        var guild = this.client.GetGuild(this.config.GuildId)
-            ?? throw new InvalidOperationException($"Guild {this.config.GuildId} not found");
-        var channel = guild.GetVoiceChannel(this.config.VoiceChannelId)
-            ?? throw new InvalidOperationException($"Voice channel {this.config.VoiceChannelId} not found");
-
-        var invite = await channel.CreateInviteAsync(
-            maxAge: (int)ProactiveRingTtl.TotalSeconds,
-            maxUses: 1,
-            isTemporary: false,
-            isUnique: true).ConfigureAwait(false);
-        return invite.Url;
-    }
-
-    private async Task SendRingDmAsync(string inviteUrl, CancellationToken ct)
-    {
-        var user = await this.client.GetUserAsync(this.config.LinkedUserId).ConfigureAwait(false);
-        if (user is null)
-        {
-            this.LogProactiveDmUserMissing(this.config.LinkedUserId);
-            return;
-        }
-
-        var dm = await user.CreateDMChannelAsync().ConfigureAwait(false);
-        await dm.SendMessageAsync(inviteUrl).ConfigureAwait(false);
-    }
-
-    private async Task SendVoiceMessageDmAsync(string text, CancellationToken ct)
-    {
-        var user = await this.client.GetUserAsync(this.config.LinkedUserId).ConfigureAwait(false);
-        if (user is null)
-        {
-            this.LogProactiveDmUserMissing(this.config.LinkedUserId);
-            return;
-        }
-
-        var dm = await user.CreateDMChannelAsync().ConfigureAwait(false);
-
-        byte[] oggData;
-        try
-        {
-            var pcm = await this.tts.SynthesizeAsync(
-                text,
-                languageHint: this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-                cancellationToken: ct).ConfigureAwait(false);
-            oggData = Cortex.Contained.Speech.AudioConverter.EncodeOggOpus(pcm, this.tts.OutputFormat.SampleRate);
-        }
-        catch (Exception ex)
-        {
-            this.LogProactiveVoiceDmSynthesisFailed(ex.Message);
-            // Fall back to plain-text DM so the message is still delivered.
-            await dm.SendMessageAsync(text).ConfigureAwait(false);
-            return;
-        }
-
-        using var stream = new MemoryStream(oggData);
-        await dm.SendFileAsync(stream, "proactive.ogg", text: text).ConfigureAwait(false);
-    }
-
     // ── Voice channel lifecycle ──────────────────────────────────────
 
     private async Task JoinVoiceChannelAsync(ulong voiceChannelId)
@@ -1424,28 +1382,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
             this.sessionCts?.Dispose();
             this.sessionCts = new CancellationTokenSource();
 
-            // One pipeline per voice session. Disposed in LeaveVoiceChannelAsync.
-            var sink = new DiscordAudioOutSink(this.audioOutStream);
-            var voiceOutOptions = new VoiceOutOptions
-            {
-                OutputGain = this.config.OutputGain,
-                SourceSampleRate = this.tts.OutputFormat.SampleRate,
-            };
-            // onResponsePlaybackComplete fires when the in-band end-of-response
-            // marker reaches playback (i.e. the agent's whole answer has been
-            // spoken) and no barge-in superseded it → back to Listening. This
-            // is the per-answer "agent finished speaking" signal; without it
-            // Phase stayed Speaking and every normal answer was mis-read as a
-            // barge-in. turnArbiter is assigned just below; the callback only
-            // runs later, on the playback thread, by which time it is set.
-            this.voiceOut = new VoiceOutPipeline(
-                this.tts,
-                sink,
-                voiceOutOptions,
-                this.logger,
-                onResponsePlaybackComplete: () => this.turnArbiter?.OnAgentFinished(),
-                defaultLanguageHintProvider: () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-                noticeGender: this.config.VoiceGender) { SegmentPlaybackReached = this.replyStream.OnSegmentMarkerPlayed };
+            // One pipeline per voice session. Disposed in LeaveVoiceChannelAsync. The sink is
+            // shared: with the Pipecat engine its reply audio is written to the same stream.
+            var sink = new SharedAudioOutSink(new DiscordAudioOutSink(this.audioOutStream));
+            this.voiceOut = this.CreateVoiceOut(sink);
 
             // One turn-arbiter per voice session — owns the conversation phase
             // and drives barge-in / hold-back via the pipeline + handler seams.
@@ -1488,6 +1428,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                 logger: this.logger);
 
             this.replyStream.Reset();
+            if (this.engine is { } dialog)
+            {
+                await dialog.StartSessionAsync(sink, this.sessionCts.Token).ConfigureAwait(false);
+            }
 
             // Fresh transport — clear any stale death/MLS suspicion so the watchdog
             // doesn't immediately force another reconnect, and stamp the join time
@@ -1549,8 +1493,42 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         }
     }
 
+    /// <summary>
+    /// The session's voice-out pipeline. onResponsePlaybackComplete fires when the in-band
+    /// end-of-response marker reaches playback (the agent's whole answer has been spoken) and no
+    /// barge-in superseded it → back to Listening; without it Phase stayed Speaking and every
+    /// normal answer was mis-read as a barge-in. turnArbiter is assigned after this; the callback
+    /// only runs later, on the playback thread, by which time it is set.
+    /// </summary>
+    private VoiceOutPipeline CreateVoiceOut(IAudioOutSink sink)
+    {
+        var voiceOutOptions = new VoiceOutOptions
+        {
+            OutputGain = this.config.OutputGain,
+            SourceSampleRate = this.tts.OutputFormat.SampleRate,
+        };
+        return new VoiceOutPipeline(
+            this.tts,
+            sink,
+            voiceOutOptions,
+            this.logger,
+            onResponsePlaybackComplete: () => this.turnArbiter?.OnAgentFinished(),
+            defaultLanguageHintProvider: () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
+            noticeGender: this.config.VoiceGender) { SegmentPlaybackReached = this.replyStream.OnSegmentMarkerPlayed };
+    }
+
+    private string DisplayNameOf(ulong userId)
+        => this.client.GetUser(userId) is { } u
+            ? (u.GlobalName ?? u.Username)
+            : userId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     private async Task LeaveVoiceChannelAsync()
     {
+        if (this.engine is { } dialog)
+        {
+            await dialog.StopSessionAsync().ConfigureAwait(false);
+        }
+
         // Dispose the pipeline first — it cancels its own CTS, awaits its loops,
         // disposes the sink (which owns audioOutStream), and drops queued sentences/audio.
         if (this.voiceOut is { } pipeline)
@@ -1619,6 +1597,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
     private async Task CleanupAfterJoinFailureAsync()
     {
+        if (this.engine is { } dialog)
+        {
+            await dialog.StopSessionAsync().ConfigureAwait(false);
+        }
+
         if (this.voiceOut is { } pipeline)
         {
             this.voiceOut = null;
@@ -1664,10 +1647,21 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     {
         this.LogAudioStreamCreated(userId);
 
+        var ct = this.sessionCts?.Token ?? CancellationToken.None;
+        if (this.engine is { } dialog)
+        {
+            // Pipecat hears only the owner; other speakers are ignored, as in the legacy owner filter.
+            if (userId == this.config.LinkedUserId)
+            {
+                _ = Task.Run(() => dialog.PumpOwnerAudioAsync(audioStream, ct), ct);
+            }
+
+            return Task.CompletedTask;
+        }
+
         var state = new UserAudioState(userId);
         this.userAudioStates[userId] = state;
 
-        var ct = this.sessionCts?.Token ?? CancellationToken.None;
         _ = Task.Run(() => ReceiveUserAudioAsync(userId, audioStream, state, ct), ct);
 
         return Task.CompletedTask;
@@ -2082,9 +2076,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
             // observing here is cheap.
             var gateDecision = await verifyTask.ConfigureAwait(false);
 
-            var displayName = this.client.GetUser(state.UserId) is { } u
-                ? (u.GlobalName ?? u.Username)
-                : state.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var displayName = this.DisplayNameOf(state.UserId);
 
             // Run language detection BEFORE dispatch so the agent's reply
             // (synthesized later via the TTS pipeline) reads the freshly
@@ -2302,12 +2294,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to join voice channel: {ErrorMessage}")]
     private partial void LogVoiceJoinFailed(string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Proactive DM skipped — Discord user {LinkedUserId} not found (not in a shared guild or blocked the bot)")]
-    private partial void LogProactiveDmUserMissing(ulong linkedUserId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Proactive voice-message TTS synthesis failed — falling back to plain-text DM: {ErrorMessage}")]
-    private partial void LogProactiveVoiceDmSynthesisFailed(string errorMessage);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Left voice channel")]
     private partial void LogVoiceLeft();
