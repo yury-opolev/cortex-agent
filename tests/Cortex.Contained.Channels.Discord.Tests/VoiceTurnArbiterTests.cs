@@ -122,4 +122,84 @@ public class VoiceTurnArbiterTests
 
         Assert.Equal(ConversationPhase.Listening, arb.Phase);
     }
+
+    [Fact]
+    public async Task AgentWorking_UserCommitsThenSpeaksAgain_DoesNotAbortTheRunningToolTurn()
+    {
+        var (arb, calls) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+        arb.OnUserCommit();
+
+        await arb.OnUserSpeechOnsetAsync("and also", pEou: 0.3f, CancellationToken.None);
+
+        Assert.Empty(calls);
+        Assert.Equal(ConversationPhase.AgentWorking, arb.Phase);
+    }
+
+    [Fact]
+    public async Task AgentWorking_DispatchedUtteranceThenOnset_DoesNotAbortTheRunningToolTurn()
+    {
+        var (arb, calls) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+        arb.OnUserCommit();
+        arb.OnAgentSentToLlm();
+
+        await arb.OnUserSpeechOnsetAsync("and also", pEou: 0.3f, CancellationToken.None);
+
+        Assert.Empty(calls);
+        Assert.Equal(ConversationPhase.AgentWorking, arb.Phase);
+    }
+
+    [Fact]
+    public async Task CommittedOnset_AfterTheAgentTurnFinished_StillCancelsTheGeneration()
+    {
+        var (arb, calls) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+        arb.OnAgentFinished();
+        arb.OnUserCommit();
+
+        await arb.OnUserSpeechOnsetAsync("wait", pEou: 0.3f, CancellationToken.None);
+
+        Assert.Contains("cancelgen:committed", calls);
+        Assert.Equal(ConversationPhase.Listening, arb.Phase);
+    }
+
+    [Fact]
+    public void UtteranceSettled_NotDispatchedWhileAgentWorking_RestoresAgentWorking()
+    {
+        var (arb, _) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+        arb.OnUserCommit();
+
+        arb.OnUtteranceSettled();
+
+        Assert.Equal(ConversationPhase.AgentWorking, arb.Phase);
+    }
+
+    [Fact]
+    public void UtteranceSettled_NotDispatchedWithNoAgentTurn_RestoresListening()
+    {
+        var (arb, _) = Build();
+        arb.OnUserCommit();
+
+        arb.OnUtteranceSettled();
+
+        Assert.Equal(ConversationPhase.Listening, arb.Phase);
+    }
+
+    [Fact]
+    public void UtteranceSettled_DispatchedUtterance_KeepsThinking()
+    {
+        var (arb, _) = Build();
+        arb.OnUserCommit();
+        arb.OnAgentSentToLlm();
+
+        arb.OnUtteranceSettled();
+
+        Assert.Equal(ConversationPhase.Thinking, arb.Phase);
+    }
 }

@@ -1931,13 +1931,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
                             this.LogDecryptBurstEnded(fs.UserId, fs.FailureCount, fs.DurationMs, fs.ResultCode);
                         }
 
-                        // Phase transition fires only on a real dispatch — not on
-                        // a held tentative commit (which may be re-absorbed).
+                        // Phase moves only on a real dispatch; a non-dispatched utterance is settled below.
                         this.replyStream.BeginTurn();
                         this.turnArbiter?.OnUserCommit();
 
                         this.listeningState = ListeningState.Processing;
-                        await ProcessUserAudioAsync(state).ConfigureAwait(false);
+                        await UtteranceSettle.AfterAsync(this.turnArbiter, ProcessUserAudioAsync(state)).ConfigureAwait(false);
                         this.listeningState = ListeningState.Idle;
                     }
                 }
