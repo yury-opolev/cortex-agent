@@ -83,6 +83,40 @@ public sealed class DialogSidecarLifecycleTests
     }
 
     [Fact]
+    public async Task Restart_WhenTheSidecarAnswersHealthAlready_DoesNothing()
+    {
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(true);
+
+        Assert.True(await this.Sut().RestartAsync(CancellationToken.None));
+
+        await this.runner.DidNotReceive().RestartDialogAsync(Arg.Any<CancellationToken>());
+        await this.runner.DidNotReceive().StartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Restart_RightAfterASuccessfulRestart_IsSkipped_ButNotMuchLater()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var sut = new DialogSidecarLifecycle(this.runner, this.probe, NullLogger<DialogSidecarLifecycle>.Instance, time)
+        {
+            ReadyPollInterval = TimeSpan.Zero,
+            ReadyPollAttempts = 3,
+        };
+        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.runner.RestartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(false, true, false, false, true);
+
+        Assert.True(await sut.RestartAsync(CancellationToken.None));
+        time.Advance(TimeSpan.FromSeconds(5));
+        Assert.True(await sut.RestartAsync(CancellationToken.None));
+        await this.runner.Received(1).RestartDialogAsync(Arg.Any<CancellationToken>());
+
+        time.Advance(TimeSpan.FromSeconds(6));
+        Assert.True(await sut.RestartAsync(CancellationToken.None));
+        await this.runner.Received(2).RestartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Restart_StoppedSidecar_IsStarted()
     {
         this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(false);

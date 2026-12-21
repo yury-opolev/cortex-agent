@@ -15,11 +15,14 @@ namespace Cortex.Contained.Bridge.Speech;
 /// </summary>
 public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposable
 {
+    private static readonly TimeSpan RestartCooldown = TimeSpan.FromSeconds(10);
+
     private readonly IDialogComposeRunner runner;
     private readonly IDialogReadinessProbe probe;
     private readonly ILogger<DialogSidecarLifecycle> logger;
     private readonly TimeProvider time;
     private readonly SemaphoreSlim gate = new(1, 1);
+    private DateTimeOffset? lastReadyAt;
 
     public DialogSidecarLifecycle(
         IDialogComposeRunner runner, IDialogReadinessProbe probe, ILogger<DialogSidecarLifecycle> logger, TimeProvider? time = null)
@@ -83,6 +86,17 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
         => this.SerializedAsync(
             async ct =>
             {
+                // One lost connection makes every voice session ask: restart only what is really down, and not twice in a row.
+                if (await this.probe.IsReadyAsync(ct).ConfigureAwait(false))
+                {
+                    return true;
+                }
+
+                if (this.lastReadyAt is { } ready && this.time.GetUtcNow() - ready < RestartCooldown)
+                {
+                    return true;
+                }
+
                 this.LogRestarting();
                 var running = await this.runner.IsDialogRunningAsync(ct).ConfigureAwait(false);
                 var done = running
@@ -128,6 +142,7 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
             if (await this.probe.IsReadyAsync(cancellationToken).ConfigureAwait(false))
             {
                 this.LogReady();
+                this.lastReadyAt = this.time.GetUtcNow();
                 return true;
             }
 
