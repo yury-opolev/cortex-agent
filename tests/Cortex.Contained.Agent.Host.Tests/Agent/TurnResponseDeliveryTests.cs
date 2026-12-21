@@ -260,6 +260,41 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable, IAsyncLifetime
     private static TurnResponseDelivery Durable(OutboxHarness h, bool proactive = false, bool isVoice = false) =>
         new(Substitute.For<IAgentHubClient>(), h.Store, h.Outbox, new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", proactive, isVoice), NullLogger.Instance);
 
+    private static TurnResponseDelivery Voice(OutboxHarness h, IAgentHubClient client, CancellationToken generation = default) =>
+        new(client, h.Store, h.Outbox, new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", UseProactiveDelivery: false, IsVoice: true), NullLogger.Instance)
+        {
+            GenerationToken = generation,
+        };
+
+    [Fact]
+    public async Task Dispose_AVoiceReplyLeftOpenByAFailedTurn_IsEndedWithAnEmptyCompletion()
+    {
+        await using var h = new OutboxHarness();
+        var client = Substitute.For<IAgentHubClient>();
+        var delivery = Voice(h, client);
+        await delivery.DeliverPreToolTextAsync("Logging that set.", CancellationToken.None);
+
+        await delivery.DisposeAsync();
+        await delivery.DisposeAsync();
+
+        await client.Received(1).OnResponseComplete(Arg.Is<ResponseCompleteMessage>(m => m.FullText == string.Empty && !m.IsThinking));
+    }
+
+    [Fact]
+    public async Task Dispose_AnAbortedVoiceTurn_SendsNoCompletion()
+    {
+        await using var h = new OutboxHarness();
+        var client = Substitute.For<IAgentHubClient>();
+        using var generation = new CancellationTokenSource();
+        var delivery = Voice(h, client, generation.Token);
+        await delivery.DeliverPreToolTextAsync("Checking.", CancellationToken.None);
+        await generation.CancelAsync();
+
+        await delivery.DisposeAsync();
+
+        await client.DidNotReceive().OnResponseComplete(Arg.Any<ResponseCompleteMessage>());
+    }
+
     [Fact]
     public async Task DeliverFinalResponse_Durable_OneReplyPerCorrelation()
     {

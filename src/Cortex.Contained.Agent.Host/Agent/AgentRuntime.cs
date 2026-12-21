@@ -1053,11 +1053,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         var reply = obligation ?? new ReplyObligation(directed: false, enforced: false);
         var turnEnd = ReplyTurnEnd.Completed;
 
-        var delivery = new TurnResponseDelivery(
+        await using var delivery = new TurnResponseDelivery(
             client, this.messageStore, this.outbox,
             new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId,
                 BufferStream: followupSourceId is not null && !isVoice && this.notificationsGoverned?.Invoke() == true),
-            this.logger);
+            this.logger) { GenerationToken = cancellationToken };
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
         var latency = new TurnLatencyTracker(TimeProvider.System);

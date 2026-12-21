@@ -25,7 +25,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// accept none, so there would be nothing to honour. The persistence methods take one because
 /// their <see cref="MessageStore"/> writes do observe it.
 /// </remarks>
-internal sealed partial class TurnResponseDelivery
+internal sealed partial class TurnResponseDelivery : IAsyncDisposable
 {
     private readonly IAgentHubClient client;
     private readonly IMessageStore messageStore;
@@ -66,6 +66,9 @@ internal sealed partial class TurnResponseDelivery
             logger)
     {
     }
+
+    /// <summary>The turn's generation token: an aborted turn (barge-in, /stop) leaves its voice reply alone.</summary>
+    public CancellationToken GenerationToken { get; init; }
 
     /// <summary>Outcome of the last pre-tool segment send, if any.</summary>
     public OutboxResult? LastSegment { get; private set; }
@@ -183,6 +186,19 @@ internal sealed partial class TurnResponseDelivery
             this.LogEndVoiceReplyFailed(this.target.ReplyConversationId, ex.Message);
         }
 #pragma warning restore CA1031
+    }
+
+    /// <summary>
+    /// The turn is over. A voice reply still open here ended without settling (an exception escaped the turn):
+    /// it is ended like an empty last round, so the voice channel is not left waiting for a completion. An aborted
+    /// turn is not: the Bridge already ended it, and a late completion could end the owner's next turn.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (!this.GenerationToken.IsCancellationRequested)
+        {
+            await this.EndOpenVoiceReplyAsync().ConfigureAwait(false);
+        }
     }
 
     public async Task NotifyToolStartedAsync(string toolName, string input)
