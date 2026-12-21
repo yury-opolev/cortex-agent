@@ -1,0 +1,93 @@
+using System.Text.Json.Serialization;
+
+namespace Cortex.Contained.Channels.Discord.Dialog;
+
+/// <summary>
+/// A Bridge ↔ cortex-dialog control message: one JSON text frame whose first property is
+/// <c>"type"</c>. Binary frames carry PCM. Mirrors <c>cortex_dialog/protocol.py</c> in
+/// lib/cortex-dialog; every message of the design is defined even where P0 does not act on it.
+/// </summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(SessionStartMessage), "session_start")]
+[JsonDerivedType(typeof(SessionEndMessage), "session_end")]
+[JsonDerivedType(typeof(UserStartedSpeakingMessage), "user_started_speaking")]
+[JsonDerivedType(typeof(UserStoppedSpeakingMessage), "user_stopped_speaking")]
+[JsonDerivedType(typeof(UserTurnMessage), "user_turn")]
+[JsonDerivedType(typeof(TurnConfirmedMessage), "turn_confirmed")]
+[JsonDerivedType(typeof(TurnResumedMessage), "turn_resumed")]
+[JsonDerivedType(typeof(AgentTextMessage), "agent_text")]
+[JsonDerivedType(typeof(AgentDoneMessage), "agent_done")]
+[JsonDerivedType(typeof(AgentToolStartedMessage), "agent_tool_started")]
+[JsonDerivedType(typeof(BotStartedSpeakingMessage), "bot_started_speaking")]
+[JsonDerivedType(typeof(BotStoppedSpeakingMessage), "bot_stopped_speaking")]
+[JsonDerivedType(typeof(InterruptedMessage), "interrupted")]
+[JsonDerivedType(typeof(SpeakMessage), "speak")]
+[JsonDerivedType(typeof(CancelMessage), "cancel")]
+internal abstract record DialogMessage;
+
+/// <summary>Bridge → dialog: a voice session begins.</summary>
+internal sealed record SessionStartMessage(string SessionId, string? Language) : DialogMessage;
+
+/// <summary>Bridge → dialog: the voice session ends.</summary>
+internal sealed record SessionEndMessage : DialogMessage;
+
+/// <summary>dialog → Bridge: a user turn started (VAD).</summary>
+internal sealed record UserStartedSpeakingMessage : DialogMessage;
+
+/// <summary>dialog → Bridge: the user turn ended.</summary>
+internal sealed record UserStoppedSpeakingMessage : DialogMessage;
+
+/// <summary>dialog → Bridge: a finished user turn to dispatch. Timings are measured from the end of speech.</summary>
+internal sealed record UserTurnMessage : DialogMessage
+{
+    public required string TurnId { get; init; }
+
+    public required string Text { get; init; }
+
+    public string Language { get; init; } = "en";
+
+    public bool Preemptive { get; init; }
+
+    public int AudioMs { get; init; }
+
+    public int EosToTurnMs { get; init; }
+
+    public int SttMs { get; init; }
+}
+
+/// <summary>dialog → Bridge: a preemptive turn was confirmed (P3).</summary>
+internal sealed record TurnConfirmedMessage(string TurnId, string Text) : DialogMessage;
+
+/// <summary>dialog → Bridge: the user kept talking after a preemptive turn (P3).</summary>
+internal sealed record TurnResumedMessage(string TurnId) : DialogMessage;
+
+/// <summary>Bridge → dialog: a chunk of the agent's streamed reply.</summary>
+internal sealed record AgentTextMessage(string TurnId, string Delta) : DialogMessage;
+
+/// <summary>Bridge → dialog: the agent's reply is complete.</summary>
+internal sealed record AgentDoneMessage(string TurnId) : DialogMessage;
+
+/// <summary>Bridge → dialog: the agent started a tool round; speak what is pending now.</summary>
+internal sealed record AgentToolStartedMessage(string TurnId) : DialogMessage;
+
+/// <summary>dialog → Bridge: reply audio started playing.</summary>
+internal sealed record BotStartedSpeakingMessage(string? TurnId) : DialogMessage;
+
+/// <summary>dialog → Bridge: reply audio stopped.</summary>
+internal sealed record BotStoppedSpeakingMessage(string? TurnId, string PlayedText, bool Interrupted) : DialogMessage;
+
+/// <summary>dialog → Bridge: the user took the floor during the turn; <see cref="PlayedText"/> is what they heard.</summary>
+internal sealed record InterruptedMessage(string TurnId, string PlayedText) : DialogMessage;
+
+/// <summary>Bridge → dialog: proactive speech, queued while the user talks (P2).</summary>
+internal sealed record SpeakMessage(string Id, string Text, string? Language) : DialogMessage;
+
+/// <summary>Bridge → dialog: abort the turn (e.g. transport loss).</summary>
+internal sealed record CancelMessage(string TurnId) : DialogMessage;
+
+/// <summary>Source-generated JSON for the protocol (camelCase on the wire).</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(DialogMessage))]
+internal sealed partial class DialogJsonContext : JsonSerializerContext
+{
+}
