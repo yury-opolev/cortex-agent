@@ -30,10 +30,17 @@ internal sealed partial class DialogUserTurns
         this.audio = audio;
     }
 
-    public async Task<UserTurnOutcome> HandleAsync(UserTurnMessage turn)
+    /// <summary>The turn's audio, cut at once: a turn that is held back must not lose it to the rolling buffer.</summary>
+    public byte[] Cut(UserTurnMessage turn) => this.audio.Slice(turn.SpeechStartMs, turn.SpeechEndMs);
+
+    public Task<UserTurnOutcome> HandleAsync(UserTurnMessage turn) => this.HandleAsync(turn, this.Cut(turn), static () => { });
+
+    /// <param name="turn">The turn.</param>
+    /// <param name="pcm">Its audio (<see cref="Cut"/>).</param>
+    /// <param name="beforeDispatch">Called right before the turn goes to the agent.</param>
+    public async Task<UserTurnOutcome> HandleAsync(UserTurnMessage turn, byte[] pcm, Action beforeDispatch)
     {
         var config = this.context.Config;
-        var pcm = this.audio.Slice(turn.SpeechStartMs, turn.SpeechEndMs);
         var samples = AudioConverter.BytesToShorts(pcm);
         if (await this.context.Handler.CaptureEnrollment(samples).ConfigureAwait(false))
         {
@@ -53,7 +60,11 @@ internal sealed partial class DialogUserTurns
             gate,
             config.TenantId,
             this.context.DisplayName(config.LinkedUserId),
-            this.context.Agent.OnTranscription).ConfigureAwait(false);
+            message =>
+            {
+                beforeDispatch();
+                return this.context.Agent.OnTranscription(message);
+            }).ConfigureAwait(false);
         return outcome switch
         {
             DiscordVoiceHandler.UtteranceDispatchOutcome.Dispatched => UserTurnOutcome.Dispatched,

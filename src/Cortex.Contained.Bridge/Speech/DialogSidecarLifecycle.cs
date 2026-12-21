@@ -22,7 +22,7 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
     private readonly ILogger<DialogSidecarLifecycle> logger;
     private readonly TimeProvider time;
     private readonly SemaphoreSlim gate = new(1, 1);
-    private DateTimeOffset? lastReadyAt;
+    private DateTimeOffset? lastRestartAt;
 
     public DialogSidecarLifecycle(
         IDialogComposeRunner runner, IDialogReadinessProbe probe, ILogger<DialogSidecarLifecycle> logger, TimeProvider? time = null)
@@ -92,7 +92,7 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
                     return true;
                 }
 
-                if (this.lastReadyAt is { } ready && this.time.GetUtcNow() - ready < RestartCooldown)
+                if (this.lastRestartAt is { } restarted && this.time.GetUtcNow() - restarted < RestartCooldown)
                 {
                     return true;
                 }
@@ -108,7 +108,13 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
                     return false;
                 }
 
-                return await this.WaitReadyAsync(ct).ConfigureAwait(false);
+                var ready = await this.WaitReadyAsync(ct).ConfigureAwait(false);
+                if (ready)
+                {
+                    this.lastRestartAt = this.time.GetUtcNow();
+                }
+
+                return ready;
             },
             cancellationToken);
 
@@ -142,7 +148,6 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
             if (await this.probe.IsReadyAsync(cancellationToken).ConfigureAwait(false))
             {
                 this.LogReady();
-                this.lastReadyAt = this.time.GetUtcNow();
                 return true;
             }
 

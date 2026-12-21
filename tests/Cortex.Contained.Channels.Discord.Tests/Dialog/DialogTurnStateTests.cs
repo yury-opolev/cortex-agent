@@ -104,7 +104,7 @@ public sealed class DialogTurnStateTests
     }
 
     [Fact]
-    public async Task ReleasingTheWaiters_KeepsTheOldOutputDiscarded()
+    public async Task EndingTheDiscardAfterAnAbort_ReleasesTheWaiters_AndIgnoresOutputUntilTheNextTurnIsDispatched()
     {
         var state = WithTurn();
         state.OnSegmentEnd();
@@ -112,11 +112,26 @@ public sealed class DialogTurnStateTests
         state.Begin("t2");
         var waiting = state.WaitDiscardEndAsync();
 
-        state.ReleaseDiscardWaiters();
+        state.EndAbortedDiscard();
 
         await waiting.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Null(state.OnText());
         Assert.Null(state.OnDone());
+        state.ResumeOutput();
+        Assert.Equal("t2", state.OnText());
+        Assert.Equal("t2", state.OnDone());
+    }
+
+    [Fact]
+    public void AnIgnoredOutputWindow_EndsWithTheNextTurn()
+    {
+        var state = WithTurn();
+        state.OnSegmentEnd();
+        state.Interrupt("t1");
+        state.EndAbortedDiscard();
+
+        state.Begin("t2");
+
         Assert.Equal("t2", state.OnText());
     }
 

@@ -35,6 +35,7 @@ internal sealed class DialogTurnState
     private bool toolRound;
     private bool agentDone;
     private bool discarding;
+    private bool ignoring;
     private TaskCompletionSource? discardEnd;
 
     public string? CurrentTurnId
@@ -53,6 +54,7 @@ internal sealed class DialogTurnState
         lock (this.gate)
         {
             this.turnId = id;
+            this.ignoring = false;
             this.toolRound = false;
             this.agentDone = false;
         }
@@ -93,6 +95,11 @@ internal sealed class DialogTurnState
     {
         lock (this.gate)
         {
+            if (this.ignoring)
+            {
+                return null;
+            }
+
             if (this.discarding)
             {
                 this.EndDiscard();
@@ -166,6 +173,7 @@ internal sealed class DialogTurnState
         lock (this.gate)
         {
             this.turnId = null;
+            this.ignoring = false;
             this.EndDiscard();
         }
     }
@@ -180,14 +188,26 @@ internal sealed class DialogTurnState
     }
 
     /// <summary>
-    /// Releases whoever waits for the discarded generation (the engine aborted it after <see cref="DiscardLimit"/>)
-    /// while keeping its output discarded until its completion arrives.
+    /// The engine aborted the discarded generation (<see cref="DiscardLimit"/>, no completion came): the
+    /// discard ends and its waiters go, but the agent produces no completion for an aborted generation, so
+    /// output stays ignored (a chunk of the old generation may still be in flight) until the waiting turn
+    /// reaches the agent (<see cref="ResumeOutput"/>) or another turn begins.
     /// </summary>
-    public void ReleaseDiscardWaiters()
+    public void EndAbortedDiscard()
     {
         lock (this.gate)
         {
-            this.discardEnd?.TrySetResult();
+            this.EndDiscard();
+            this.ignoring = true;
+        }
+    }
+
+    /// <summary>The turn that waited is about to be dispatched to the agent: its output is its own.</summary>
+    public void ResumeOutput()
+    {
+        lock (this.gate)
+        {
+            this.ignoring = false;
         }
     }
 
@@ -198,5 +218,5 @@ internal sealed class DialogTurnState
         this.discardEnd = null;
     }
 
-    private string? Receiving() => this.discarding ? null : this.turnId;
+    private string? Receiving() => this.discarding || this.ignoring ? null : this.turnId;
 }

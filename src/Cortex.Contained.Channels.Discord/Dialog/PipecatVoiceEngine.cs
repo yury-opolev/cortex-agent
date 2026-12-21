@@ -247,19 +247,20 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     {
         this.telemetry.Begin(turn);
         this.turns.Begin(turn.TurnId);
+        var pcm = this.userTurns.Cut(turn);
         var discarded = this.turns.WaitDiscardEndAsync();
         if (!discarded.IsCompleted && this.sessionCts is { } cts)
         {
             // Off the receive loop: it must keep handling the sidecar's messages and audio meanwhile.
-            _ = this.HandleAfterDiscardAsync(turn, discarded, cts.Token);
+            _ = this.HandleAfterDiscardAsync(turn, pcm, discarded, cts.Token);
             return;
         }
 
-        await this.HandleUserTurnAsync(turn).ConfigureAwait(false);
+        await this.HandleUserTurnAsync(turn, pcm).ConfigureAwait(false);
     }
 
     /// <summary>Holds a turn back until the generation the user interrupted during a tool round is over, so the agent runs it as its own turn.</summary>
-    private async Task HandleAfterDiscardAsync(UserTurnMessage turn, Task discarded, CancellationToken ct)
+    private async Task HandleAfterDiscardAsync(UserTurnMessage turn, byte[] pcm, Task discarded, CancellationToken ct)
     {
         try
         {
@@ -272,12 +273,12 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
                 this.LogDiscardLimit(turn.TurnId);
                 await VoiceAgentActions.AbortGenerationAsync(
                     this.logger, this.conversationId, this.context.Agent.OnAbortGeneration, "pipecat-discard-limit").ConfigureAwait(false);
-                this.turns.ReleaseDiscardWaiters();
+                this.turns.EndAbortedDiscard();
             }
 
             if (this.turns.CurrentTurnId == turn.TurnId)
             {
-                await this.HandleUserTurnAsync(turn).ConfigureAwait(false);
+                await this.HandleUserTurnAsync(turn, pcm).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -286,9 +287,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
-    private async Task HandleUserTurnAsync(UserTurnMessage turn)
+    private async Task HandleUserTurnAsync(UserTurnMessage turn, byte[] pcm)
     {
-        var outcome = await this.userTurns.HandleAsync(turn).ConfigureAwait(false);
+        var outcome = await this.userTurns.HandleAsync(turn, pcm, this.turns.ResumeOutput).ConfigureAwait(false);
         if (outcome == UserTurnOutcome.Dispatched)
         {
             this.telemetry.Dispatched();

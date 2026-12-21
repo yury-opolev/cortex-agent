@@ -285,12 +285,30 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         await this.AdvanceUntilAsync(() => this.dispatched.Count == 2, "second turn dispatched at the limit");
 
         Assert.Equal(["discord-voice-default"], this.aborted);
-        this.engine.OnAgentText("Late old text.");
-        await Task.Delay(50);
-        Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage { TurnId: "t2" });
-        this.engine.OnAgentDone();
         this.engine.OnAgentText("Sure.");
-        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new AgentTextMessage("t2", "Sure.")), "t2 reply relayed");
+        this.engine.OnAgentDone();
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new AgentDoneMessage("t2")), "t2 reply relayed");
+        Assert.Contains(new AgentTextMessage("t2", "Sure."), this.Socket.SentMessages);
+    }
+
+    [Fact]
+    public async Task UserTurn_HeldDuringADiscard_GetsItsSpeakerCheckAudioEvenAfterALongHold()
+    {
+        await this.StartWithTurnAsync();
+        using var first = new MemoryStream(new byte[MicrophonePump.DiscordFrameBytes * 50]);
+        await this.engine.PumpOwnerAudioAsync(first, CancellationToken.None);
+        this.engine.OnAgentSegmentEnd();
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty));
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.Contains("interrupted=true", StringComparison.Ordinal)), "interruption logged");
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t2", Text = "Never mind.", SpeechStartMs = 300, SpeechEndMs = 700 });
+        await Task.Delay(50);
+        using var later = new MemoryStream(new byte[MicrophonePump.DiscordFrameBytes * 1600]);
+        await this.engine.PumpOwnerAudioAsync(later, CancellationToken.None);
+
+        this.engine.OnAgentDone();
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "second turn dispatched");
+        Assert.Equal(1000 * 16, this.verifier.LastSamples);
     }
 
     [Fact]

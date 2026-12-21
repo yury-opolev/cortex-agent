@@ -117,6 +117,27 @@ public sealed class DialogSidecarLifecycleTests
     }
 
     [Fact]
+    public async Task Restart_ShortlyAfterTheInitialStart_IsNotHeldBackByTheCooldown()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var sut = new DialogSidecarLifecycle(this.runner, this.probe, NullLogger<DialogSidecarLifecycle>.Instance, time)
+        {
+            ReadyPollInterval = TimeSpan.Zero,
+            ReadyPollAttempts = 3,
+        };
+        this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.runner.RestartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(true, false, true);
+        Assert.True(await sut.EnsureRunningAsync(CancellationToken.None));
+        time.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.True(await sut.RestartAsync(CancellationToken.None));
+
+        await this.runner.Received(1).RestartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Restart_StoppedSidecar_IsStarted()
     {
         this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(false);
