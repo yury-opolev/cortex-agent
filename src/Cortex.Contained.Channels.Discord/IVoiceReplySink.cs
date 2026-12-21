@@ -7,6 +7,6 @@ internal interface IVoiceReplySink
 
     void MarkEndOfResponse();
 
-    /// <summary>Marks the end of a pre-tool segment in-band; <paramref name="token"/> identifies what had been enqueued so far.</summary>
-    void MarkSegmentEnd(long token);
+    /// <summary>Marks the end of a pre-tool segment in-band; its token is the sink's enqueue sequence at this point.</summary>
+    void MarkSegmentEnd();
 }

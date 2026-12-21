@@ -357,7 +357,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.speakerVerifier = config.SpeakerVerifier;
         this.verificationMetrics = config.VerificationMetrics;
-        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed());
+        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed(), () => this.voiceOut?.EnqueueSequence ?? 0);
         this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
@@ -1244,8 +1244,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.pendingProactiveReplayHint = languageHint;
         Interlocked.Exchange(ref this.pendingProactiveReplayTicks, this.timeProvider.GetUtcNow().UtcTicks);
 
-        this.turnArbiter?.OnAgentFirstAudio();
         await this.SendVoiceAsync(text, languageHint, ct).ConfigureAwait(false);
+        this.turnArbiter?.OnAgentFirstAudio(); // after the enqueue: a segment marker played in between must not demote this audio
         this.voiceOut?.MarkEndOfResponse();
     }
 

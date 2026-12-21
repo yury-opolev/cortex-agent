@@ -74,6 +74,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     // Newest end-of-response / segment-end marker the last barge-in drained (guarded by progressLock).
     private SentenceMsg? drainedMarker;
 
+    // Count of accepted TryEnqueue calls: a segment-end marker's token, so any later enqueue (reply or proactive) is visible.
+    private long enqueueSequence;
+
+    /// <summary>Accepted <see cref="TryEnqueue"/> calls so far.</summary>
+    public long EnqueueSequence => Volatile.Read(ref this.enqueueSequence);
+
     // Per-sentence frame accounting for barge-in progress reporting.
     private readonly object progressLock = new();
     private string? currentSentence;
@@ -155,6 +161,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             return true;
         }
 
+        Interlocked.Increment(ref this.enqueueSequence);
         var sentences = SentenceChunker.Split(text, this.options.MaxChunkChars);
         var queuedCount = 0;
         foreach (var sentence in sentences)
@@ -197,16 +204,16 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
     /// <summary>
     /// Mark the end of a pre-tool segment in-band: when playback reaches it (under the same barge-in epoch)
-    /// <c>onSegmentPlaybackReached</c> fires with <paramref name="token"/>. The response stays open.
+    /// <see cref="SegmentPlaybackReached"/> fires with the enqueue sequence at marking time. The response stays open.
     /// </summary>
-    public void MarkSegmentEnd(long token)
+    public void MarkSegmentEnd()
     {
         if (Volatile.Read(ref this.disposed) != 0)
         {
             return;
         }
 
-        if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: token)))
+        if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: this.EnqueueSequence)))
         {
             this.LogEndOfResponseMarkerDropped();
         }

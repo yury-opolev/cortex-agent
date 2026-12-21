@@ -18,16 +18,17 @@ internal sealed partial class VoiceReplyStream
     private readonly TimeProvider timeProvider;
     private readonly Action onFirstAudio;
     private readonly Action onSegmentPlayed;
-    private long enqueuedCount;
+    private readonly Func<long> enqueueSequence;
     private bool firstAudioSignalled;
     private long lastEnqueueTimestamp;
 
-    public VoiceReplyStream(ILogger logger, TimeProvider timeProvider, Action onFirstAudio, Action onSegmentPlayed)
+    public VoiceReplyStream(ILogger logger, TimeProvider timeProvider, Action onFirstAudio, Action onSegmentPlayed, Func<long> enqueueSequence)
     {
         this.logger = logger;
         this.timeProvider = timeProvider;
         this.onFirstAudio = onFirstAudio;
         this.onSegmentPlayed = onSegmentPlayed;
+        this.enqueueSequence = enqueueSequence;
     }
 
     /// <summary>A new user turn: its first enqueued sentence signals first audio again.</summary>
@@ -73,20 +74,20 @@ internal sealed partial class VoiceReplyStream
 
             // The reply goes on after the tool: its next sentence is first audio again (Speaking).
             this.firstAudioSignalled = false;
-            sink.MarkSegmentEnd(this.enqueuedCount);
+            sink.MarkSegmentEnd();
         }
     }
 
     /// <summary>
-    /// Playback reached a segment-end marker. Reports the segment played only when nothing was enqueued
-    /// after it (the next round's audio may already be queued behind the marker, and then the agent is still speaking).
+    /// Playback reached a segment-end marker. Reports the segment played only when nothing (reply or proactive)
+    /// was enqueued into the pipeline after it (the next round's audio may already be queued behind the marker, and then the agent is still speaking).
     /// </summary>
     public void OnSegmentMarkerPlayed(long token)
     {
         // Under the gate: a concurrent enqueue must not signal Speaking between the check and the report.
         lock (this.gate)
         {
-            if (this.enqueuedCount == token)
+            if (this.enqueueSequence() == token)
             {
                 this.onSegmentPlayed();
             }
@@ -137,7 +138,6 @@ internal sealed partial class VoiceReplyStream
         this.lastEnqueueTimestamp = now;
         this.LogSentenceEnqueued(sentence.Length, gapMs);
         sink.TryEnqueue(sentence);
-        this.enqueuedCount++;
         this.message.Append(sentence).Append(' ');
 
         // First audio of this answer is on its way: the agent owns the turn (Speaking).

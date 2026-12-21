@@ -154,7 +154,7 @@ public class VoiceOutPipelineBargeInTests
             onResponsePlaybackComplete: () => Interlocked.Increment(ref completions)) { SegmentPlaybackReached = segments.Enqueue };
 
         p.TryEnqueue("Logging that set.");
-        p.MarkSegmentEnd(7);
+        p.MarkSegmentEnd();
         await WaitForFramesAsync(sink, atLeast: 1);
 
         var deadline = DateTime.UtcNow.AddMilliseconds(5000);
@@ -163,8 +163,9 @@ public class VoiceOutPipelineBargeInTests
             await Task.Delay(20);
         }
 
-        Assert.Equal([7L], segments.ToArray());
+        Assert.Equal([1L], segments.ToArray());
         Assert.Equal(0, Volatile.Read(ref completions));
+        Assert.Equal(1, p.EnqueueSequence);
     }
 
     [Fact]
@@ -177,7 +178,7 @@ public class VoiceOutPipelineBargeInTests
         await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
 
         p.TryEnqueue("Lead in sentence.");
-        p.MarkSegmentEnd(7);
+        p.MarkSegmentEnd();
         await sink.WaitForGateAsync();
         var progress = await p.StopForBargeInAsync();
         p.ReenqueueSentence(progress.InterruptedSentenceText!);
@@ -189,7 +190,7 @@ public class VoiceOutPipelineBargeInTests
             await Task.Delay(20);
         }
 
-        Assert.Equal([7L], segments.ToArray());
+        Assert.Equal([1L], segments.ToArray());
     }
 
     [Fact]
@@ -202,7 +203,7 @@ public class VoiceOutPipelineBargeInTests
         await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
 
         p.TryEnqueue("Lead in sentence.");
-        p.MarkSegmentEnd(7);
+        p.MarkSegmentEnd();
         await sink.WaitForGateAsync();
         await p.StopForBargeInAsync();
         var second = await p.StopForBargeInAsync();
