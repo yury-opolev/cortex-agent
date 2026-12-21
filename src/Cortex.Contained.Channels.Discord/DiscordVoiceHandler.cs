@@ -2164,72 +2164,16 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
             ReenqueueSentence = reenqueueSentence,
             Classify = classify,
 
-            // Hold-back actuator (phases Committed/Thinking): the user kept
-            // talking after the end-of-turn detector committed, so the
-            // premature LLM turn must be cancelled in the Agent Host (a separate
-            // process — no local per-turn CTS exists Bridge-side; sessionCts is
-            // session-wide and must not be touched here) before the re-absorbed
-            // audio re-runs end-of-turn detection as one continuous turn.
-            CancelGenerationAndReabsorb = async reason =>
-            {
-                LogStaticHoldBackCancel(logger, reason);
-                try
-                {
-                    await onAbortGeneration(conversationId).ConfigureAwait(false);
-                }
-#pragma warning disable CA1031 // best-effort cross-process abort; never throw out of the actuator
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        await onAbortGeneration(conversationId).ConfigureAwait(false);
-                    }
-                    catch (Exception retryEx)
-                    {
-                        LogStaticHoldBackAbortFailed(logger, conversationId, retryEx.Message);
-                        return;
-                    }
+            // Hold-back (phases Committed/Thinking): the user kept talking after the end-of-turn
+            // detector committed, so the premature LLM turn is cancelled in the Agent Host before
+            // the re-absorbed audio re-runs end-of-turn detection as one continuous turn.
+            CancelGenerationAndReabsorb = reason =>
+                VoiceAgentActions.AbortGenerationAsync(logger, conversationId, onAbortGeneration, reason),
 
-                    LogStaticHoldBackAbortRetried(logger, conversationId, ex.Message);
-                }
-#pragma warning restore CA1031
-            },
-
-            // Barge-in commit actuator (phase Speaking, classifier said Real):
-            // playback was already stopped; record what the user actually heard
-            // (playedText, already ending with "…") as the truncated assistant
-            // turn Agent-Host-side, then the interrupting utterance is taken as
-            // the next user turn.
-            CommitInterrupt = async progress =>
-            {
-                var playedText = PlaybackTruncation.BuildPlayedText(progress);
-                var notification = new TurnInterruptedNotification
-                {
-                    ConversationId = conversationId,
-                    PlayedText = playedText,
-                };
-                LogStaticBargeInCommitted(logger, playedText.Length);
-                try
-                {
-                    await onTurnInterrupted(notification).ConfigureAwait(false);
-                }
-#pragma warning disable CA1031 // best-effort; a lost notification only makes one turn's history optimistic
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        await onTurnInterrupted(notification).ConfigureAwait(false);
-                    }
-                    catch (Exception retryEx)
-                    {
-                        LogStaticBargeInSendFailed(logger, conversationId, retryEx.Message);
-                        return;
-                    }
-
-                    LogStaticBargeInSendRetried(logger, conversationId, ex.Message);
-                }
-#pragma warning restore CA1031
-            },
+            // Barge-in commit (phase Speaking, classifier said Real): playback was already stopped;
+            // record what the user actually heard as the truncated assistant turn.
+            CommitInterrupt = progress =>
+                VoiceAgentActions.CommitInterruptAsync(logger, conversationId, onTurnInterrupted, progress),
         };
     }
 
@@ -2430,29 +2374,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: capture failed tenant={TenantId} error={Error}")]
     private partial void LogWizardCaptureFailed(string tenantId, string error);
-
-    // ── Turn-arbitration actuator diagnostics ────────────────────────
-    //
-    // Static (take ILogger) so BuildArbiterCallbacks — itself static for
-    // testability, mirroring TryDispatchUtteranceAsync — can emit them.
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: hold-back cancel ({Reason}) — aborting in-flight Agent generation")]
-    private static partial void LogStaticHoldBackCancel(ILogger logger, string reason);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: hold-back abort retried after error conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticHoldBackAbortRetried(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: hold-back abort failed (both attempts) conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticHoldBackAbortFailed(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: barge-in committed, playedText={PlayedTextChars} chars — sending OnTurnInterrupted")]
-    private static partial void LogStaticBargeInCommitted(ILogger logger, int playedTextChars);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: OnTurnInterrupted retried after error conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticBargeInSendRetried(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: OnTurnInterrupted failed (both attempts) conv={ConversationId}: {ErrorMessage} — that turn's Agent history stays optimistic")]
-    private static partial void LogStaticBargeInSendFailed(ILogger logger, string conversationId, string errorMessage);
 
     [LoggerMessage(Level = LogLevel.Information,
         Message = "lang-detect src={Source} channel={Channel} text_len={TextLength} top={Candidate} conf={ConfTop:F2} current_before={CurrentBefore} margin={Margin:F2} decision={Decision} current_after={CurrentAfter}")]
