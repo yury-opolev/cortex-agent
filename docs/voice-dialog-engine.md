@@ -1,7 +1,7 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking can run in a sidecar instead of the Bridge: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.2`,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.3`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
 This is phase P0: the engine works end to end behind a switch; P2 completes it (below).
 
@@ -35,7 +35,8 @@ cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collecto
    agent stream: AcceptTextChunk → agent_text, pre-tool segment → agent_tool_started, final → agent_done
         → Pipecat TTS (uni-voices, per sentence, en/ru by script) → 48 kHz PCM ─► Bridge → Opus
    user speaks over the reply → interrupted {playedText} → Bridge aborts the generation
-        (unless a tool round runs) and records what was heard (OnTurnInterrupted, "…")
+        (unless a tool is executing: that generation runs on and its leftover text and agent_done are
+        discarded) and records what was heard (OnTurnInterrupted, "…")
 ```
 
 Discord sends nothing while the user is silent; the Bridge keeps sending silence frames so the
@@ -53,12 +54,16 @@ out). Definitions: `cortex_dialog/protocol.py` and `Dialog/DialogMessages.cs`.
 | dialog → Bridge | `user_turn {turnId, text, language, preemptive, audioMs, eosToTurnMs, sttMs}` | dispatched |
 | Bridge → dialog | `agent_text {turnId, delta}` / `agent_done {turnId}` / `agent_tool_started {turnId}` | used |
 | dialog → Bridge | `bot_started_speaking {turnId}` / `bot_stopped_speaking {turnId, playedText, interrupted}` | telemetry |
+| dialog → Bridge | `turn_finished {turnId}` | the reply was fully played (or had nothing to play): the Bridge ends the turn, whichever of `agent_done` and the end of playback came first |
 | dialog → Bridge | `interrupted {turnId, playedText}` | abort + history truncation |
 | Bridge → dialog | `speak {id, text, language}` / `cancel {turnId}` | P2 / handled by the sidecar |
 | dialog → Bridge | `turn_confirmed` / `turn_resumed` | P3 |
 
-Messages for any turn but the active one are dropped on both sides. The Bridge reconnects the
-socket every 2 s while a voice session is live (`PipecatVoiceEngine.ReconnectDelay`).
+Messages for any turn but the active one are dropped on both sides. The sidecar ends a turn once
+the agent is done and no response is still being synthesized or played (it tracks responses, not
+only `bot_speaking`); a reply whose speech failed ends too. The Bridge reconnects the socket every
+2 s while a voice session is live (`PipecatVoiceEngine.ReconnectDelay`), after any connection
+failure (logged with the exception type only).
 
 ## Configuration of the sidecar
 
