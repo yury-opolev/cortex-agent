@@ -1182,10 +1182,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             break;
         }
 
-        if (reply.Required)
-        {
-            await this.SettleReplyAsync(reply, delivery, session, channelId, correlationId, turnEnd).ConfigureAwait(false);
-        }
+        await this.SettleReplyAsync(reply, delivery, session, channelId, correlationId, turnEnd).ConfigureAwait(false);
 
         // Inject proactive messages sent during this turn into target sessions.
         // Deferred until after the tool loop to avoid breaking tool_call → tool ordering.
@@ -1252,7 +1249,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         return new TurnOutcome(finalText, deliveredToConversation, [.. turnContext.ProactiveMessages.Collected.Select(p => p.ChannelId)]);
     }
 
-    /// <summary>Records the outcome of a directed turn (an empty final text sends nothing).</summary>
+    /// <summary>Closes a still-open voice reply, then records the outcome of a directed turn (an empty final text sends nothing).</summary>
     private async Task SettleReplyAsync(
         ReplyObligation reply,
         TurnResponseDelivery delivery,
@@ -1261,6 +1258,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string correlationId,
         ReplyTurnEnd turnEnd)
     {
+        await delivery.EndOpenVoiceReplyAsync().ConfigureAwait(false);
+        if (!reply.Required) { return; }
         var outcome = ReplyRule.Decide(reply, turnEnd, delivery.LastSegment is { ReachedOrUnconfirmed: true });
         if (outcome == ReplyOutcomes.Empty)
         {

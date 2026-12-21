@@ -34,6 +34,7 @@ internal sealed partial class TurnResponseDelivery
     private readonly ILogger logger;
     private readonly ToolCallAttributor attributor = new();
     private int segmentCount;
+    private bool finalCompleted;
 
     public TurnResponseDelivery(IAgentHubClient client, IMessageStore messageStore, IOutbox outbox, TurnDeliveryTarget target, ILogger logger)
     {
@@ -151,6 +152,39 @@ internal sealed partial class TurnResponseDelivery
         return this.LastSegment.MessageRowId;
     }
 
+    /// <summary>
+    /// A voice reply that spoke a pre-tool segment stays open until a final completion arrives. When the turn ends
+    /// without one (an empty last round), sends an empty final <c>OnResponseComplete</c> straight to the Bridge so the
+    /// voice channel ends the reply. No outbox row, no stored message and no outcome: nothing is shown or remembered.
+    /// </summary>
+    public async Task EndOpenVoiceReplyAsync()
+    {
+        if (!this.target.IsVoice || this.segmentCount == 0 || this.finalCompleted)
+        {
+            return;
+        }
+
+        this.finalCompleted = true;
+#pragma warning disable CA1031 // Ending the voice reply is best effort; a failed send must not fail the finished turn.
+        try
+        {
+            await this.client.OnResponseComplete(new ResponseCompleteMessage
+            {
+                ConversationId = this.target.ReplyConversationId,
+                MessageId = Guid.NewGuid().ToString("N"),
+                FullText = string.Empty,
+                Timestamp = DateTimeOffset.UtcNow,
+                CorrelationId = this.target.CorrelationId,
+                IsThinking = false,
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.LogEndVoiceReplyFailed(this.target.ReplyConversationId, ex.Message);
+        }
+#pragma warning restore CA1031
+    }
+
     public async Task NotifyToolStartedAsync(string toolName, string input)
     {
         await this.client.OnToolExecution(new ToolExecutionMessage
@@ -203,6 +237,7 @@ internal sealed partial class TurnResponseDelivery
         }
 
         this.LastNotice = await this.outbox.SendAsync(this.Notice(text, persistText: null, MessageCategory.Normal), cancellationToken).ConfigureAwait(false);
+        this.finalCompleted = true;
         return this.LastNotice;
     }
 
@@ -231,6 +266,7 @@ internal sealed partial class TurnResponseDelivery
                 : this.Final(session, responseText, usage, sequenceNumber, messageId, interruptedBeforeSave is not null),
             cancellationToken).ConfigureAwait(false);
 
+        this.finalCompleted = true;
         this.LogResponseComplete(session.ConversationId, messageId, responseText.Length,
             usage?.PromptTokens ?? 0, usage?.CompletionTokens ?? 0, usage?.TotalTokens ?? 0);
 
@@ -339,6 +375,9 @@ internal sealed partial class TurnResponseDelivery
         Category = category,
         Hints = new OutboundHints { IsVoice = this.target.IsVoice },
     };
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not end the open voice reply for {ConversationId}: {Reason}")]
+    private partial void LogEndVoiceReplyFailed(string conversationId, string reason);
 
     [LoggerMessage(EventId = 9210, Level = LogLevel.Information,
         Message = "Response complete for {ConversationId}: messageId={MessageId}, length={ResponseLength}, promptTokens={PromptTokens}, completionTokens={CompletionTokens}, totalTokens={TotalTokens}")]
