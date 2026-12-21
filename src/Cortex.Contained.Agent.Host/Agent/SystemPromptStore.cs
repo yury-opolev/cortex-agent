@@ -54,6 +54,7 @@ public sealed partial class SystemPromptStore
                 var parsed = JsonSerializer.Deserialize<SystemPromptConfig>(json, jsonOptions);
                 if (parsed is not null)
                 {
+                    this.UpgradeUncustomisedDefaults(parsed);
                     lock (this.cacheLock)
                     {
                         this.cached = parsed;
@@ -138,6 +139,27 @@ public sealed partial class SystemPromptStore
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
         return Convert.ToHexString(hash, 0, 4).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// A saved segment that still equals a previously shipped default was never customised, so it
+    /// follows the current default. Read-time only: the file is not rewritten, and any edit
+    /// (even whitespace) keeps the user's text. Line endings are ignored because the default's
+    /// raw string takes the build checkout's line endings.
+    /// </summary>
+    private void UpgradeUncustomisedDefaults(SystemPromptConfig config)
+    {
+        if (string.Equals(
+                config.VoiceMode.ReplaceLineEndings("\n"),
+                SystemPromptDefaults.PreviousVoiceMode.ReplaceLineEndings("\n"),
+                StringComparison.Ordinal))
+        {
+            config.VoiceMode = SystemPromptDefaults.VoiceMode;
+            this.LogDefaultUpgraded(nameof(SystemPromptConfig.VoiceMode));
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "[system-prompt] saved {Segment} equals the previous default; using the current default")]
+    private partial void LogDefaultUpgraded(string segment);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "[system-prompt] read failed for {Path}: {Reason}; using defaults")]
     private partial void LogReadFailed(string path, string reason);

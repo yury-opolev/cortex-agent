@@ -71,6 +71,52 @@ public class SystemPromptStoreTests : IDisposable
         Assert.NotEqual(before, store.Fingerprint());
     }
 
+    [Fact]
+    public void Read_SavedPreviousVoiceModeDefault_UsesCurrentDefault()
+    {
+        var config = SystemPromptDefaults.Create();
+        config.VoiceMode = SystemPromptDefaults.PreviousVoiceMode;
+        NewStore().Write(config);
+
+        Assert.Equal(SystemPromptDefaults.VoiceMode, NewStore().Read().VoiceMode);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Read_SavedPreviousVoiceModeWithOtherLineEndings_UsesCurrentDefault(string newline)
+    {
+        var config = SystemPromptDefaults.Create();
+        config.VoiceMode = SystemPromptDefaults.PreviousVoiceMode.ReplaceLineEndings(newline);
+        NewStore().Write(config);
+
+        Assert.Equal(SystemPromptDefaults.VoiceMode, NewStore().Read().VoiceMode);
+    }
+
+    [Fact]
+    public void Read_CustomisedVoiceMode_IsKept()
+    {
+        var config = SystemPromptDefaults.Create();
+        config.VoiceMode = SystemPromptDefaults.PreviousVoiceMode + "\n\n7. Always answer in rhyme.";
+        NewStore().Write(config);
+
+        Assert.Equal(config.VoiceMode, NewStore().Read().VoiceMode);
+    }
+
+    [Fact]
+    public void Read_SavedPreviousVoiceModeDefault_DoesNotRewriteTheFile()
+    {
+        var store = NewStore();
+        var config = SystemPromptDefaults.Create();
+        config.VoiceMode = SystemPromptDefaults.PreviousVoiceMode;
+        store.Write(config);
+        var before = File.ReadAllText(store.FilePath);
+
+        NewStore().Read();
+
+        Assert.Equal(before, File.ReadAllText(store.FilePath));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(this.dir))
