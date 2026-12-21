@@ -521,6 +521,12 @@ try {
         } catch { Say "could not snapshot reranker image for rollback: $_" 'Yellow' }
     }
 
+    # cortex-dialog (Discord:Voice:Engine=pipecat) is pinned by digest. Pull it before the Bridge restarts so
+    # the Bridge's 60 s `compose up dialog` never waits on a download. Best effort: the legacy engine needs none.
+    Say "pulling the pinned cortex-dialog image..."
+    & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') --profile voice pull dialog 2>&1 | ForEach-Object { Say "docker: $_" 'Gray' }
+    $global:LASTEXITCODE = 0
+
     # --- 7. Deploy: containers, then MSIX ------------------------------------
     Say "recreating containers ($($m.images.'cortex-agent'), $($m.images.'voice-id'))..."
     & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') up -d --force-recreate --no-deps cortex-agent voice-id 2>&1 | ForEach-Object { Say "docker: $_" 'Gray' }

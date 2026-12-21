@@ -10,13 +10,14 @@ namespace Cortex.Contained.Bridge.Speech;
 /// <see cref="Tenants.DockerContainerManager"/>. The compose file is resolved to
 /// <c>%LOCALAPPDATA%\Cortex\docker-compose.yml</c>.
 /// </summary>
-public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, ISttComposeRunner, IEmbeddingsComposeRunner, IVoiceIdComposeRunner, IRerankerComposeRunner
+public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, ISttComposeRunner, IEmbeddingsComposeRunner, IVoiceIdComposeRunner, IRerankerComposeRunner, IDialogComposeRunner
 {
     private const string DanishContainerName = "cortex-uni-voices";
     private const string SttContainerName = "cortex-stt";
     private const string EmbeddingsContainerName = "cortex-embeddings";
     private const string VoiceIdContainerName = "cortex-voice-id";
     private const string RerankerContainerName = "cortex-reranker";
+    private const string DialogContainerName = "cortex-dialog";
 
     /// <summary>Environment variable compose interpolates into the reranker's <c>LLAMA_API_KEY</c>.</summary>
     internal const string RerankerKeyVariable = "CORTEX_RERANKER_API_KEY";
@@ -114,6 +115,24 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
             $"compose -f \"{this.composeFilePath}\" --profile voice restart stt",
             StartTimeout,
             cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> StartDialogAsync(CancellationToken cancellationToken)
+        => this.RunCommandAsync(
+            $"compose -f \"{this.composeFilePath}\" --profile voice up -d dialog",
+            StartTimeout,
+            cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> StopDialogAsync(CancellationToken cancellationToken)
+        => this.RunCommandAsync(
+            $"compose -f \"{this.composeFilePath}\" --profile voice stop dialog",
+            ShortTimeout,
+            cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> IsDialogRunningAsync(CancellationToken cancellationToken)
+        => this.IsContainerRunningAsync(DialogContainerName, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> StartEmbeddingsAsync(bool useGpu, bool recreate, bool publishToHost, CancellationToken cancellationToken)
