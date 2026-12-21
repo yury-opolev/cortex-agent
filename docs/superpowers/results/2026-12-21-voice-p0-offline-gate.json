@@ -4,22 +4,18 @@
     "nonSpeech": 12
   },
   "endOfSpeechToUserTurnMs": {
-    "n": 57,
-    "median": 932,
-    "p90": 1071
+    "n": 58,
+    "median": 1012,
+    "p90": 1627
   },
   "endOfSpeechToFirstAudioMs": {
-    "n": 57,
-    "median": 1008,
-    "p90": 1216
+    "n": 58,
+    "median": 1064,
+    "p90": 1811
   },
   "legacyEndOfSpeechToTranscriptMs": 4456,
   "gateTargetMs": 2674,
-  "lostTurns": [
-    "0fa64999.wav",
-    "81a2721d.wav",
-    "af175016.wav"
-  ],
+  "lostTurns": [],
   "falseTurns": [],
-  "gatePassed": false
+  "gatePassed": true
 }
