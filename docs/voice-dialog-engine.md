@@ -1,7 +1,7 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking can run in a sidecar instead of the Bridge: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.1`,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.2`,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
 This is phase P0: the engine works end to end behind a switch; P2 completes it (below).
 
@@ -63,10 +63,15 @@ socket every 2 s while a voice session is live (`PipecatVoiceEngine.ReconnectDel
 ## Configuration of the sidecar
 
 Compose sets `DIALOG_STT_URL=http://stt:8000` and `DIALOG_TTS_URL=http://uni-voices:8000`; the
-other `DIALOG_*` variables (voices, VAD, silence cap 3 s, STT budget 10 s) are listed in
+other `DIALOG_*` variables (voices, VAD, silence cap 3 s, turn hold, STT budget 10 s) are listed in
 `lib/cortex-dialog/README.md`. The image is pinned by digest (`CORTEX_DIALOG_IMAGE` overrides it
 for a local build); `Self-Update.ps1` pulls it before the Bridge restarts, so the Bridge's
 `compose up dialog` (60 s start timeout) never waits on a download.
+
+Turn end: Smart Turn judges each pause when the VAD stops (0.2 s); a complete verdict ends the turn
+only after a hold of 0.6 s more silence (0.9 s when its probability is below 0.9), so an owner who
+resumes after a short mid-utterance pause stays in one turn (STT runs during the hold). An
+incomplete verdict waits for the 3 s silence cap.
 
 ## Telemetry
 
@@ -92,7 +97,8 @@ docker run --rm --network cortex-contained_cortex-internal -v "$env:LOCALAPPDATA
   --legacy-report /out/legacy.json --out /out/dialog-harness.json
 ```
 
-Each clip streams at real-time pace with 2.5 s trailing silence; a fake agent answers every
+Each clip streams at real-time pace, framed like the Bridge's audio by 1 s of silence before and 6 s
+after (longer than the silence cap); a fake agent answers every
 `user_turn` with "Okay, got it." The report gives end of speech → `user_turn` and → first audio
 (median/p90). **Gate (exit 0):** median end of speech → `user_turn` ≤ 60 % of the legacy
 `endOfSpeechToTranscriptMs` median, every speech clip exactly one `user_turn`, no `user_turn`
