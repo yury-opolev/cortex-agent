@@ -1,20 +1,25 @@
 using Cortex.Contained.Channels.Discord;
+using Cortex.Contained.Channels.Discord.Dialog;
 using Microsoft.Extensions.Logging;
 
 namespace Cortex.Contained.Bridge.Speech;
 
 /// <summary>
 /// Converges the dialog sidecar (cortex-dialog) with the Discord voice engine: it runs only when
-/// <c>Discord:Voice:Engine=pipecat</c>. Starting waits (bounded) until <c>/health</c> answers, so
-/// the log says when the engine is usable. Mirrors <see cref="SttSidecarLifecycle"/>: failures are
-/// logged, never propagated, so fire-and-forget startup cannot fault.
+/// <c>Discord:Voice:Engine=pipecat</c>. Starting always runs <c>compose up -d dialog</c>, which is a
+/// no-op for an up-to-date container and recreates it when the pinned image changed (a deploy pulls
+/// the new image, the Bridge restart picks it up). Starting and restarting wait (bounded) until
+/// <c>/health</c> answers and are serialized. As <see cref="IDialogRecovery"/> the Pipecat engine
+/// starts it on join (warm-up) and restarts it when a voice session loses it. Mirrors
+/// <see cref="SttSidecarLifecycle"/>: failures are logged, never propagated.
 /// </summary>
-public sealed partial class DialogSidecarLifecycle
+public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposable
 {
     private readonly IDialogComposeRunner runner;
     private readonly IDialogReadinessProbe probe;
     private readonly ILogger<DialogSidecarLifecycle> logger;
     private readonly TimeProvider time;
+    private readonly SemaphoreSlim gate = new(1, 1);
 
     public DialogSidecarLifecycle(
         IDialogComposeRunner runner, IDialogReadinessProbe probe, ILogger<DialogSidecarLifecycle> logger, TimeProvider? time = null)
@@ -34,63 +39,115 @@ public sealed partial class DialogSidecarLifecycle
     /// <summary>Whether the configured Discord voice engine needs cortex-dialog.</summary>
     public static bool IsWanted(DiscordChannelOptions? options) => options?.VoiceEngine == VoiceEngineKind.Pipecat;
 
+    /// <summary>Bridge start: up (and recreated if its image changed) when wanted, stopped otherwise.</summary>
     public async Task ReconcileAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        if (enabled)
+        {
+            await this.EnsureRunningAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await this.SerializedAsync(
+            async ct =>
+            {
+                if (await this.runner.IsDialogRunningAsync(ct).ConfigureAwait(false))
+                {
+                    this.LogStopping();
+                    await this.runner.StopDialogAsync(ct).ConfigureAwait(false);
+                }
+
+                return true;
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<bool> EnsureRunningAsync(CancellationToken cancellationToken)
+        => this.SerializedAsync(
+            async ct =>
+            {
+                this.LogStarting();
+                if (!await this.runner.StartDialogAsync(ct).ConfigureAwait(false))
+                {
+                    this.LogStartFailed();
+                    return false;
+                }
+
+                return await this.WaitReadyAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken);
+
+    /// <inheritdoc />
+    public Task<bool> RestartAsync(CancellationToken cancellationToken)
+        => this.SerializedAsync(
+            async ct =>
+            {
+                this.LogRestarting();
+                var running = await this.runner.IsDialogRunningAsync(ct).ConfigureAwait(false);
+                var done = running
+                    ? await this.runner.RestartDialogAsync(ct).ConfigureAwait(false)
+                    : await this.runner.StartDialogAsync(ct).ConfigureAwait(false);
+                if (!done)
+                {
+                    this.LogStartFailed();
+                    return false;
+                }
+
+                return await this.WaitReadyAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken);
+
+    public void Dispose() => this.gate.Dispose();
+
+    private async Task<bool> SerializedAsync(Func<CancellationToken, Task<bool>> action, CancellationToken cancellationToken)
     {
         try
         {
-            var running = await this.runner.IsDialogRunningAsync(cancellationToken).ConfigureAwait(false);
-            if (!enabled)
+            await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                if (running)
-                {
-                    this.LogStopping();
-                    await this.runner.StopDialogAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                return;
+                return await action(cancellationToken).ConfigureAwait(false);
             }
-
-            if (!running)
+            finally
             {
-                this.LogStarting();
-                if (!await this.runner.StartDialogAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    this.LogStartFailed();
-                    return;
-                }
+                this.gate.Release();
             }
-
-            await this.WaitReadyAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             this.LogReconcileFailed(ex.Message);
+            return false;
         }
     }
 
-    private async Task WaitReadyAsync(CancellationToken cancellationToken)
+    private async Task<bool> WaitReadyAsync(CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < this.ReadyPollAttempts; attempt++)
         {
             if (await this.probe.IsReadyAsync(cancellationToken).ConfigureAwait(false))
             {
                 this.LogReady();
-                return;
+                return true;
             }
 
             await Task.Delay(this.ReadyPollInterval, this.time, cancellationToken).ConfigureAwait(false);
         }
 
         this.LogNotReady(this.ReadyPollAttempts);
+        return false;
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "cortex-dialog sidecar down — starting it (Discord voice engine: pipecat)")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "cortex-dialog: compose up (Discord voice engine: pipecat; recreated if its image changed)")]
     private partial void LogStarting();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "cortex-dialog: restarting it for a voice session that lost it")]
+    private partial void LogRestarting();
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Discord voice engine is not pipecat — stopping cortex-dialog")]
     private partial void LogStopping();
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "cortex-dialog failed to start (docker compose --profile voice up -d dialog)")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "cortex-dialog failed to start (docker compose --profile voice up/restart dialog)")]
     private partial void LogStartFailed();
 
     [LoggerMessage(Level = LogLevel.Information, Message = "cortex-dialog ready")]

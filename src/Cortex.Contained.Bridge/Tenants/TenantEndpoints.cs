@@ -1425,9 +1425,7 @@ public static class TenantEndpoints
                 LanguageDetector = languageDetector,
                 LanguageStore = languageStore,
                 LanguageSwitchThresholds = languageSwitchThresholds ?? Cortex.Contained.Speech.Tts.LanguageSwitchThresholds.Default,
-                VoiceEngine = globalOptions.VoiceEngine,
-                DialogUri = globalOptions.DialogUri,
-            };
+            }.WithEngine(globalOptions);
         }
 
         return configs;

@@ -627,7 +627,7 @@ if (discordConfig is { Enabled: true })
         var discordOptions = Cortex.Contained.Bridge.Channels.DiscordChannelOptionsReader.Read(
             discordConfig.Settings, builder.Configuration, botToken);
 
-        builder.Services.AddSingleton(discordOptions);
+        builder.Services.AddSingleton(sp => discordOptions with { DialogRecovery = sp.GetRequiredService<Cortex.Contained.Bridge.Speech.DialogSidecarLifecycle>() });
         builder.Services.AddSingleton<DiscordChannel>(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger<DiscordChannel>();

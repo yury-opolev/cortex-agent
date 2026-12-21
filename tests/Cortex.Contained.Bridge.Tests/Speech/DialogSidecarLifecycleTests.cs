@@ -27,7 +27,6 @@ public sealed class DialogSidecarLifecycleTests
     [Fact]
     public async Task Enabled_NotRunning_StartsAndWaitsUntilReady()
     {
-        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(false);
         this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
         this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(false, true);
 
@@ -40,7 +39,6 @@ public sealed class DialogSidecarLifecycleTests
     [Fact]
     public async Task Enabled_StartFails_DoesNotPoll()
     {
-        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(false);
         this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(false);
 
         await this.Sut().ReconcileAsync(enabled: true, CancellationToken.None);
@@ -49,15 +47,60 @@ public sealed class DialogSidecarLifecycleTests
     }
 
     [Fact]
-    public async Task Enabled_NeverReady_GivesUpAfterTheAttempts()
+    public async Task Enabled_AlreadyRunning_StillComposesUp_SoANewlyPulledImageIsPickedUp()
     {
         this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
-        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(false);
+        this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(true);
 
         await this.Sut().ReconcileAsync(enabled: true, CancellationToken.None);
 
-        await this.runner.DidNotReceive().StartDialogAsync(Arg.Any<CancellationToken>());
+        await this.runner.Received(1).StartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Enabled_NeverReady_GivesUpAfterTheAttempts()
+    {
+        this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(false);
+
+        Assert.False(await this.Sut().EnsureRunningAsync(CancellationToken.None));
+
         await this.probe.Received(3).IsReadyAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Restart_RunningSidecar_IsRestartedAndWaitedFor()
+    {
+        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.runner.RestartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(false, true);
+
+        Assert.True(await this.Sut().RestartAsync(CancellationToken.None));
+
+        await this.runner.Received(1).RestartDialogAsync(Arg.Any<CancellationToken>());
+        await this.runner.DidNotReceive().StartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Restart_StoppedSidecar_IsStarted()
+    {
+        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>()).Returns(false);
+        this.runner.StartDialogAsync(Arg.Any<CancellationToken>()).Returns(true);
+        this.probe.IsReadyAsync(Arg.Any<CancellationToken>()).Returns(true);
+
+        Assert.True(await this.Sut().RestartAsync(CancellationToken.None));
+
+        await this.runner.DidNotReceive().RestartDialogAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Restart_RunnerThrows_IsFalseAndDoesNotPropagate()
+    {
+        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>())
+            .Returns<bool>(_ => throw new InvalidOperationException("docker exploded"));
+
+        Assert.False(await this.Sut().RestartAsync(CancellationToken.None));
     }
 
     [Fact]
@@ -74,7 +117,7 @@ public sealed class DialogSidecarLifecycleTests
     [Fact]
     public async Task RunnerThrows_DoesNotPropagate()
     {
-        this.runner.IsDialogRunningAsync(Arg.Any<CancellationToken>())
+        this.runner.StartDialogAsync(Arg.Any<CancellationToken>())
             .Returns<bool>(_ => throw new InvalidOperationException("docker exploded"));
 
         await this.Sut().ReconcileAsync(enabled: true, CancellationToken.None);

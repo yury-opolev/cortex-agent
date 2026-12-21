@@ -131,6 +131,13 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
             cancellationToken);
 
     /// <inheritdoc />
+    public Task<bool> RestartDialogAsync(CancellationToken cancellationToken)
+        => this.RunCommandAsync(
+            $"compose -f \"{this.composeFilePath}\" --profile voice restart dialog",
+            StartTimeout,
+            cancellationToken);
+
+    /// <inheritdoc />
     public Task<bool> IsDialogRunningAsync(CancellationToken cancellationToken)
         => this.IsContainerRunningAsync(DialogContainerName, cancellationToken);
 
