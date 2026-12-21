@@ -54,6 +54,21 @@ internal sealed record UserTurnMessage : DialogMessage
     public int EosToTurnMs { get; init; }
 
     public int SttMs { get; init; }
+
+    /// <summary>End of speech → the VAD's stop (ms), -1 when unknown.</summary>
+    public int VadStopMs { get; init; } = -1;
+
+    /// <summary>Smart Turn's inference time for the last pause (ms), -1 when it did not judge one.</summary>
+    public int SmartTurnMs { get; init; } = -1;
+
+    /// <summary>Smart Turn's probability that the turn was complete at the last pause, -1 when unknown.</summary>
+    public double PTurn { get; init; } = -1;
+
+    /// <summary>Where the turn's speech starts in the session's input audio (ms since the connection opened).</summary>
+    public int SpeechStartMs { get; init; }
+
+    /// <summary>Where the turn's speech ends in the session's input audio (ms since the connection opened).</summary>
+    public int SpeechEndMs { get; init; }
 }
 
 /// <summary>dialog → Bridge: a preemptive turn was confirmed (P3).</summary>
@@ -77,13 +92,13 @@ internal sealed record BotStartedSpeakingMessage(string? TurnId) : DialogMessage
 /// <summary>dialog → Bridge: reply audio stopped.</summary>
 internal sealed record BotStoppedSpeakingMessage(string? TurnId, string PlayedText, bool Interrupted) : DialogMessage;
 
-/// <summary>dialog → Bridge: the reply was fully played (or had nothing to play); the turn is over.</summary>
-internal sealed record TurnFinishedMessage(string TurnId) : DialogMessage;
+/// <summary>dialog → Bridge: the reply was fully played (or had nothing to play); the turn is over. <see cref="Cue"/>: a tool-round cue was played; <see cref="FalseInterrupts"/>: backchannels the reply resumed after.</summary>
+internal sealed record TurnFinishedMessage(string TurnId, bool Cue = false, int FalseInterrupts = 0) : DialogMessage;
 
 /// <summary>dialog → Bridge: the user took the floor during the turn; <see cref="PlayedText"/> is what they heard.</summary>
-internal sealed record InterruptedMessage(string TurnId, string PlayedText) : DialogMessage;
+internal sealed record InterruptedMessage(string TurnId, string PlayedText, bool Cue = false, int FalseInterrupts = 0) : DialogMessage;
 
-/// <summary>Bridge → dialog: proactive speech, queued while the user talks (P2).</summary>
+/// <summary>Bridge → dialog: proactive speech, played once the user is not talking and no reply plays.</summary>
 internal sealed record SpeakMessage(string Id, string Text, string? Language) : DialogMessage;
 
 /// <summary>Bridge → dialog: abort the turn (e.g. transport loss).</summary>

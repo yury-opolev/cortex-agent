@@ -17,12 +17,16 @@ public sealed class DialogClientTests
     [Fact]
     public void Parse_ReadsTheSidecarsUserTurn()
     {
-        const string json = """{"type":"user_turn","turnId":"t1","text":"Log a set.","language":"en","preemptive":false,"audioMs":900,"eosToTurnMs":380,"sttMs":250}""";
+        const string json = """{"type":"user_turn","turnId":"t1","text":"Log a set.","language":"en","preemptive":false,"audioMs":900,"eosToTurnMs":380,"sttMs":250,"vadStopMs":210,"smartTurnMs":35,"pTurn":0.97,"speechStartMs":4200,"speechEndMs":5100}""";
 
         var message = DialogClient.Parse(Encoding.UTF8.GetBytes(json));
 
         Assert.Equal(
-            new UserTurnMessage { TurnId = "t1", Text = "Log a set.", Language = "en", AudioMs = 900, EosToTurnMs = 380, SttMs = 250 },
+            new UserTurnMessage
+            {
+                TurnId = "t1", Text = "Log a set.", Language = "en", AudioMs = 900, EosToTurnMs = 380, SttMs = 250,
+                VadStopMs = 210, SmartTurnMs = 35, PTurn = 0.97, SpeechStartMs = 4200, SpeechEndMs = 5100,
+            },
             message);
     }
 
