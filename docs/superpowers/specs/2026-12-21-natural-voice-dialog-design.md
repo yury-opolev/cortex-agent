@@ -108,6 +108,20 @@ Three containers, two of which already exist.
 
 The cost of the split is one loopback HTTP hop per STT segment and per TTS request; it is measured in P0.
 
+**VRAM budget** (measured 2026-12-21 on the RTX 4070 Laptop, 8,188 MiB):
+
+| Load | Used |
+|---|---|
+| Windows desktop + embeddings (qwen3-embedding 0.6b, 1.5 GB, resident) + reranker (qwen3-reranker-0.6b) + TTS (Kokoro, plus Russian Silero when used) | 5,258 MiB |
+| + Whisper large-v3-turbo (Transformers FP16) loaded | +1,986 MiB → 7,244 MiB (≈ 0.9 GB free) |
+| + `cortex-dialog` (Silero VAD + Smart Turn, ONNX on CPU) | +0 MiB |
+
+The dialog engine adds no VRAM. Two changes reduce GPU pressure:
+- The CTranslate2 STT backend (§4.5) uses less memory. The promotion gate measures the actual saving.
+- Pipecat transcribes each finished segment once, instead of today's partial re-transcription every 250 ms (about 3 extra Whisper runs per turn).
+
+If headroom is still under 1 GB after P1, the reranker moves to CPU. It is not on the voice path.
+
 ### 4.1 `cortex-dialog` sidecar (new)
 
 - **Repository and runtime:**
@@ -160,9 +174,10 @@ The cost of the split is one loopback HTTP hop per STT segment and per TTS reque
   - relays tool-round notices (`OnToolExecution`) as `agent_tool_started`.
 - **On `interrupted`:** calls the existing `AbortGeneration` path, then `OnTurnInterrupted` with the played text. That keeps today's history truncation.
 - **Proactive speech:** sent as `speak`. Pipecat queues it while you are talking and plays it when you are silent, which fixes speaking over you.
-- **Selection and fallback:**
-  - `Discord:Voice:Engine` = `pipecat` | `legacy` (default `legacy` until the spike gate passes).
-  - If the sidecar is unhealthy at join, or the socket drops, that session falls back to the legacy pipeline and logs why.
+- **Selection (exclusive):**
+  - `Discord:Voice:Engine` = `pipecat` | `legacy` (default `legacy` until the spike gate passes; restart-required, like other channel settings).
+  - Only the selected engine is constructed. With `pipecat`, the Bridge loads none of the legacy pieces: no RMS VAD, no LiveKit turn-detector ONNX model, no background partial STT.
+  - There is no automatic per-session fallback. If `cortex-dialog` is unhealthy at join or the socket drops, Emma plays a short pre-synthesized notice ("I can't hear you right now, give me a moment"). The Bridge then restarts the sidecar and reconnects the session.
   - The legacy `DiscordVoiceHandler` turn logic is removed after two stable weeks on `pipecat`, the same as the ambient-mode switches.
 
 ### 4.3 Agent: speak before tools and gated preemption
@@ -223,7 +238,7 @@ Binary frames carry PCM in both directions. Every message carries `turnId` when 
 
 ## 6. Error handling
 
-- **cortex-dialog down at join, or the socket drops mid-session:** legacy pipeline for the session, a warning log, and a retry at the next join.
+- **cortex-dialog down at join, or the socket drops mid-session:** the spoken "can't hear you" notice, a warning log, a sidecar restart and an automatic reconnect. There is no fallback to the legacy engine; it isn't loaded.
 - **STT or TTS sidecar errors or timeouts:**
   - STT gets a 10 s budget per segment; a failure means one "Sorry, I missed that" cue, not a silent loss.
   - TTS keeps today's fallback notice.
@@ -261,7 +276,7 @@ Binary frames carry PCM in both directions. Every message carries `turnId` when 
   - a fake STT/TTS end-to-end run on recorded clips.
 - **Bridge (xUnit):**
   - `PipecatVoiceEngine` protocol handling, with a fake socket;
-  - fallback to legacy;
+  - engine exclusivity (no legacy pieces constructed with `pipecat`), sidecar-down notice and reconnect;
   - voice-id gating;
   - proactive `speak` queueing;
   - interruption → `AbortGeneration` + `OnTurnInterrupted`.
@@ -272,6 +287,6 @@ Binary frames carry PCM in both directions. Every message carries `turnId` when 
 
 - **Smart Turn quality in Russian:** the README lists Russian, but this is unverified. Measure it on Russian clips in P0. If it's poor, fall back to the silence cap only for `ru` turns.
 - **Pipecat API churn:** pin the exact version and upgrade deliberately.
-- **The 8 GB laptop GPU is still shared with other apps:** the CTranslate2 backend reduces VRAM, and timeouts now become a spoken "missed that" instead of silence.
+- **The 8 GB laptop GPU is still shared with other apps:** only about 0.9 GB is free with all models loaded. When other apps take VRAM, CUDA spills into shared memory and STT slows 30–100×. The CTranslate2 backend and single-pass segments reduce load, the reranker can move to CPU, and timeouts now become a spoken "missed that" instead of silence.
 - **One extra local hop per frame:** loopback WebSocket, expected to add well under 10 ms. Measure it in P0.
 - **Speaker verification needs the turn's audio:** the Bridge buffers each turn's PCM while forwarding it.
