@@ -1,39 +1,39 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
-Discord voice turn-taking runs in a sidecar by default: `cortex-dialog`
+Discord voice turn-taking runs in a sidecar: `cortex-dialog`
 (`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.10`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
-P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is).
+P0 built the engine; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is); P4b removed the legacy in-process engine, so Pipecat is the only Discord voice engine.
 
-## Selecting the engine
+## Configuration
 
-`Discord:Voice:Engine` = `pipecat` (default) | `legacy`, restart-required. Absent or empty means `pipecat`;
-an unknown name also means `pipecat`, with a warning in the Bridge log. In cortex.yml:
+There is no engine switch. In cortex.yml:
 
 ```yaml
 channels:
   discord:
     settings:
-      VoiceEngine: pipecat            # or env Discord__Voice__Engine; this line is optional
       DialogUrl: ws://127.0.0.1:5400/v1/session   # optional, the default. Any other URL: the Bridge runs no compose for
                                                   # it (no start/stop/restart), probes <its host:port>/health, and that
                                                   # sidecar must hold the Bridge's CORTEX_DIALOG_KEY.
 ```
 
-### Rolling back to `legacy`
+An existing `VoiceEngine: legacy` (or `Discord__Voice__Engine=legacy`) is ignored with one warning in the Bridge log
+(`DiscordChannelOptionsReader`); so are the removed settings `VoiceEngine`, `SilenceTimeoutMs`, `UseStreamingStt`,
+`UseTurnDetector`, `EnableBargeIn`, `BargeInOnsetGuardMs`, `BargeInClassifierMode` and `speech.stt.finalPass`. Nothing
+fails to load.
 
-Set `VoiceEngine: legacy` under `channels.discord.settings` in `%LOCALAPPDATA%\Cortex\cortex.yml` (or
-`Discord__Voice__Engine=legacy`; the yml setting wins) and restart the Bridge. The Bridge then stops
-`cortex-dialog` and builds the legacy pieces (the LiveKit turn-detector model must be in
-`%LOCALAPPDATA%\Cortex\models\turn-detector`). Remove the line to return to `pipecat`.
+### Rollback
 
-Only the selected engine is built (`VoiceEngineFactory`). With `pipecat` the Bridge never resolves
-the legacy streaming STT or the LiveKit turn detector (`DiscordChannelOptionsReader.LegacyVoiceServices`),
-runs no RMS VAD/receive loop, and starts `cortex-dialog` at startup whenever the Discord channel is
+The legacy engine is gone: rolling back means redeploying a previous version (`Self-Update.ps1` with an older
+`-TargetVersion`, or the last-known-good build), which still has `VoiceEngine: legacy` and the LiveKit turn-detector
+model in `%LOCALAPPDATA%\Cortex\models\turn-detector`.
+
+The Bridge starts `cortex-dialog` at startup whenever the Discord channel is
 configured (voice channels are linked per tenant at runtime): `DialogSidecarRegistration`
 wires the hosted start, `DialogSidecarLifecycle` runs `docker compose --profile voice up -d dialog`
-and polls `/health` (on the `DialogUrl` host and port). There is no per-session fallback to the legacy engine.
-The settings Silence Timeout, Smart Turn Detection and Barge-In (and `UseStreamingStt`) apply to `legacy` only.
+and polls `/health` (on the `DialogUrl` host and port). `DiscordVoiceHandler` runs no RMS VAD or receive loop of its own;
+there is no per-session fallback engine (only the handler's own TTS pipeline speaks local notices when the sidecar cannot).
 
 ## How a turn flows
 
@@ -166,7 +166,7 @@ A voice turn always ends:
 
 - The agent ends a directed voice turn with a completion even when it has nothing to say (empty last
   round, LLM error). An aborted generation's completion is marked `IsAborted`: it ends only the turn
-  with its correlation id; the legacy engine only drops the reply's unspoken text and leaves its tool turn.
+  with its correlation id.
 - A message the Bridge could not send to the agent is completed by the Bridge with an empty reply.
 - A dispatched turn with no completion after 120 s is finished by the engine (logged); a later answer
   is spoken as `speak`.
@@ -285,61 +285,29 @@ once more against a sidecar with `DIALOG_PREEMPTION=false` for the reference. P3
 correct, but too few candidates for a latency gain):
 [2026-12-21-voice-p3-offline-gate.md](superpowers/results/2026-12-21-voice-p3-offline-gate.md).
 
-## P4b: legacy removal (follow-up, added 2026-12-22)
+## P4b: legacy removal (done 2026-12-22)
 
-P4 so far made `pipecat` the default. **After two stable weeks on `pipecat`** (not before 2027-01-05, and
-only if no rollback to `legacy` was needed), delete the following. The list was taken from the code on
-2026-12-22; check references again before deleting.
+The legacy in-process engine was removed (the two-stable-weeks wait was waived by the owner). What went:
 
-**Engine switch**
-- `VoiceEngineKind.cs` (`VoiceEngineKind`, `VoiceEngineOption`), `VoiceEngine` in `DiscordChannelOptions` /
-  `VoiceHandlerConfig` / `WithEngine`, its reading and unknown-name warning in `DiscordChannelOptionsReader`.
-- `VoiceEngineFactory`'s null branch (keep the test seam); the nullable `engine` and every `engine is null`
-  path in `DiscordVoiceHandler`; the condition in `DialogSidecarLifecycle.IsWanted` (wanted whenever Discord
-  is configured), its "not pipecat" stop path and log, and the warm-up condition on `DialogRecovery`.
+- The engine switch (`VoiceEngineKind`, `DiscordChannelOptions.VoiceEngine`, the nullable engine in
+  `DiscordVoiceHandler`); `DialogSidecarLifecycle` wants the sidecar whenever Discord is configured.
+- `DiscordVoiceHandler`'s RMS VAD receive loop, turn detector, barge-in arbiter and reply stream, with the
+  `streamingStt`, `turnDetector` and `daveStats` constructor parameters (it now takes `VoiceAgentCallbacks`).
+- The Discord classes only it used: end of turn and hold-back, `VoiceTurnArbiter` and its decision types, the
+  interrupt classifiers and `BackchannelLexicon`, `VoiceReplyStream`, `SentenceAccumulator`, with their tests and
+  the turn-detection replay harness.
+- `VoiceOutPipeline` shrank to local notices and the fallback: no barge-in stop/replay, epoch or progress
+  accounting, end-of-response or segment-end markers; `Drained` (the engine waits on it) and the trouble notice stay
+  (the notice now resets at each drain point).
+- Speech: the LiveKit turn detector (`ITurnDetector`, `LiveKitTurnDetector`, prompt builder, tokenizer),
+  `IStreamingSpeechToText`, `WhisperStreamingSpeechToText`, `StreamingSttCoordinator`, `SttFinalPassMode`,
+  `ISpeechToText.TranscribeDetailedAsync` and the detailed transcription types.
+- Bridge: the turn-detector and streaming STT registrations, the turn-detector model downloads in
+  `SpeechModels.targets`, `speech.stt.finalPass`, and the Discord settings `SilenceTimeoutMs`, `UseStreamingStt`,
+  `UseTurnDetector`, `EnableBargeIn`, `BargeInOnsetGuardMs`, `BargeInClassifierMode` (the local `voice` channel's own
+  `SilenceTimeoutMs` stays). Existing config files with these keys still load; see Configuration.
 
-**`DiscordVoiceHandler`**
-- `ReceiveUserAudioAsync`, `ProcessUserAudioAsync`, `RefreshTurnDetectorAsync`, `UserAudioState`,
-  `userAudioStates`, `ListeningState`, `NewUtteranceId`, the RMS VAD / hold-back / turn-detector constants,
-  `turnArbiter` + `BuildArbiterCallbacks`, `replyStream`, `sttCoordinator`, the `streamingStt`, `turnDetector`
-  and `daveStats` constructor parameters, the barge-in classifier note, and their log methods.
-- Keep `TryDispatchUtteranceAsync`, `UtteranceDispatchOutcome` and `VoiceConversationId` (used by
-  `DialogUserTurns`; consider moving them there).
-
-**Classes used only by the legacy engine** (`Channels.Discord`, with their tests)
-- Turn end: `EndOfTurnDecision` (+ `CommitReason`, `CommitConfidence`), `HoldBackDecision`, `UtteranceDiscard`,
-  `UtteranceSettle`, `UtteranceRoute`, `WizardLockDecision`.
-- Barge-in: `VoiceTurnArbiter` (+ callbacks), `TurnDecision`, `TurnEvent`, `TurnAction`, `ConversationPhase`,
-  `IInterruptClassifier`, `HeuristicInterruptClassifier`, `InterruptClass`, `BackchannelLexicon`,
-  `BargeInClassifierMode`.
-- Reply text: `VoiceReplyStream`, `SentenceAccumulator`, `VoiceReplyAbort` (+ `AbortReply`).
-- Tests: `BargeInIntegrationTests`, `BargeInConfigTests`, `VoiceTurnArbiterTests`, `TurnDecisionTests`,
-  `TurnDetection/*` and `Fixtures/turn-detection`, and the tests named after the classes above.
-
-**`VoiceOutPipeline`: shrink, don't delete.** It still speaks local notices and is the fallback when the
-engine cannot speak. Unused without legacy: `StopForBargeInAsync`, `ReenqueueSentence`, the barge-in epoch and
-progress accounting, `MarkSegmentEnd` / `SegmentPlaybackReached` / `EnqueueSequence`, `MarkEndOfResponse` /
-`onResponsePlaybackComplete` and the end-of-response / segment-end markers in `VoiceOutMessages.cs` (the drain
-point `Drained` stays: the engine waits on it) (`SpeakProactiveAsync` still calls
-`MarkEndOfResponse`, only for the arbiter); `VoiceOutPipelineBargeInTests` accordingly.
-
-**Speech** (only the legacy engine uses them)
-- Turn detector: `ITurnDetector` (+ `TurnDetectorMessage`), `LiveKitTurnDetector`, `LiveKitPromptBuilder`,
-  `Qwen25Tokenizer`, `NullTurnDetector`, their tests and `TurnDetectorModelLocator`.
-- Streaming STT: `IStreamingSpeechToText`, `WhisperStreamingSpeechToText`, `StreamingSttCoordinator`,
-  `SttFinalPassMode`, and the detailed transcription only they call (`ISpeechToText.TranscribeDetailedAsync`,
-  its `RemoteSpeechToText` implementation, `DetailedTranscription`, `TranscribedToken`), with their tests.
-
-**Bridge**
-- `Program.cs` turn-detector registration and `AddStreamingStt`; `StreamingSttRegistration` (+ tests);
-  `LegacyVoiceServices`; the turn-detector downloads in `SpeechModels.targets`.
-- `speech.stt.finalPass`: `SttConfig.FinalPass`, `SpeechSttYaml`, `cortex.example.yml`.
-- `DiscordChannel`'s `streamingStt` / `turnDetector` parameters.
-- Settings `SilenceTimeoutMs`, `UseStreamingStt`, `UseTurnDetector`, `EnableBargeIn`, `BargeInOnsetGuardMs`,
-  `BargeInClassifierMode`: options, reader, `VoiceHandlerConfig`, `TenantEndpoints`, `global-settings.js`
-  (the local `voice` channel's own `SilenceTimeoutMs` stays).
-
-**Stays:** `DiscordVoiceGate`, `RecorderTap`, `PlaybackProgress`, `PlaybackTruncation`, `VoiceAgentActions`,
-`VoiceReplyCompletion`, `SentenceChunker`, `VoiceWarmup`, the enrollment wizard, `DaveEventStats`,
-`AudioConverter`. Afterwards lower the allowances in `quality/baseline.json` and update this document,
-`docs/discord-voice-calls.md` and `CLAUDE.md`.
+Kept: `DiscordVoiceGate`, `RecorderTap`, `PlaybackProgress`, `PlaybackTruncation`, `VoiceAgentActions`,
+`VoiceReplyCompletion`, `SentenceChunker`, `VoiceWarmup`, the enrollment wizard, `DaveEventStats`, `AudioConverter`;
+`TryDispatchUtteranceAsync`, `UtteranceDispatchOutcome` and `VoiceConversationId` stay on `DiscordVoiceHandler`
+(used by `DialogUserTurns`). `scripts/voice-turn-report.py` still parses the legacy log lines for historical baselines.

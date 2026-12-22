@@ -144,7 +144,6 @@ llmProxy:
 #     engine: whisper                    # STT engine (currently only "whisper")
 #     whisperModelPath: ${LOCALAPPDATA}/Cortex/models/ggml-base.bin
 #     language: en                       # Whisper language code ("en", "auto", etc.)
-#     # finalPass: detailed              # default. "plain" = plain final transcription (partial passes keep word timing); opt-in only after an en/ru corpus comparison shows no regression
 #   tts:
 #     engine: kokoro                     # "kokoro" (default, cross-platform), "windows-sapi", or "silero"
 #     kokoroVoice: af_heart              # Kokoro voice name
@@ -180,4 +179,4 @@ channels:
     #     BotToken: ${DISCORD_BOT_TOKEN}
     #     # EnableVoiceMessages: "true"      # Transcribe voice messages in DMs via STT
   #     # VoiceResponseMode: text          # "text" (default) = reply as text, "voice" = reply as audio
-  #     # VoiceEngine: pipecat             # voice channel turn-taking: "pipecat" (default) or "legacy" (rollback), see docs/voice-dialog-engine.md
+  #     # DialogUrl: ws://127.0.0.1:5400/v1/session   # cortex-dialog (voice turn-taking sidecar), the default; see docs/voice-dialog-engine.md
