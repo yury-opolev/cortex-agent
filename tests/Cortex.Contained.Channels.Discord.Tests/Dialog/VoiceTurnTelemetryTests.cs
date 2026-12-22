@@ -31,7 +31,7 @@ public sealed class VoiceTurnTelemetryTests
         telemetry.Complete(interrupted: false);
 
         Assert.Equal(
-            "[voice-turn] turn=t1 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=420 agentFirstTextMs=1600 firstAudioMs=1900 toolRound=true cue=false interrupted=false falseInterrupt=0 outcome=dispatched",
+            "[voice-turn] turn=t1 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=420 agentFirstTextMs=1600 firstAudioMs=1900 toolRound=true cue=false interrupted=false falseInterrupt=0 outcome=dispatched preemptive=none confirmMs=-1",
             Assert.Single(this.logger.Lines));
     }
 
@@ -47,7 +47,7 @@ public sealed class VoiceTurnTelemetryTests
         Assert.Equal(2, this.logger.Lines.Count);
         Assert.Contains("turn=t1", this.logger.Lines[0], StringComparison.Ordinal);
         Assert.Contains("dispatchMs=-1", this.logger.Lines[0], StringComparison.Ordinal);
-        Assert.EndsWith("turn=t2 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=false interrupted=true falseInterrupt=0 outcome=dispatched", this.logger.Lines[1], StringComparison.Ordinal);
+        Assert.EndsWith("turn=t2 engine=pipecat eosToTurnMs=400 vadStopMs=210 smartTurnMs=35 pTurn=0.97 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=false interrupted=true falseInterrupt=0 outcome=dispatched preemptive=none confirmMs=-1", this.logger.Lines[1], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -59,9 +59,43 @@ public sealed class VoiceTurnTelemetryTests
         telemetry.Complete(interrupted: false, cue: true, falseInterrupts: 2);
 
         Assert.EndsWith(
-            "smartTurnMs=-1 pTurn=-1 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=true interrupted=false falseInterrupt=2 outcome=rejected",
+            "smartTurnMs=-1 pTurn=-1 sttMs=250 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=true interrupted=false falseInterrupt=2 outcome=rejected preemptive=none confirmMs=-1",
             Assert.Single(this.logger.Lines),
             StringComparison.Ordinal);
+    }
+}
+
+public sealed class VoiceTurnTelemetryPreemptionTests
+{
+    private readonly FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
+    private readonly ListLogger logger = new();
+
+    [Fact]
+    public void TheConfirmationTime_IsTheSidecars_WhenItSaysSo()
+    {
+        var telemetry = new VoiceTurnTelemetry(this.logger, this.time);
+        telemetry.Begin(new UserTurnMessage { TurnId = "c1", Text = "Log a set.", Preemptive = true, EosToTurnMs = 350 });
+        telemetry.Confirmed(870);
+
+        telemetry.Complete(interrupted: false);
+
+        Assert.EndsWith("preemptive=none confirmMs=870", Assert.Single(this.logger.Lines), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APreemptiveTurn_LogsWhatPreemptionDidAndWhenItWasConfirmed()
+    {
+        var telemetry = new VoiceTurnTelemetry(this.logger, this.time);
+        telemetry.Begin(new UserTurnMessage { TurnId = "c1", Text = "Log a set.", Preemptive = true, EosToTurnMs = 350 });
+        telemetry.Preemption("held");
+        this.time.Advance(TimeSpan.FromMilliseconds(550));
+        telemetry.Confirmed(-1);
+        telemetry.Preemption("released");
+        telemetry.Confirmed(2000);
+
+        telemetry.Complete(interrupted: false);
+
+        Assert.EndsWith("eosToTurnMs=350 vadStopMs=-1 smartTurnMs=-1 pTurn=-1 sttMs=0 dispatchMs=-1 agentFirstTextMs=-1 firstAudioMs=-1 toolRound=false cue=false interrupted=false falseInterrupt=0 outcome=dispatched preemptive=released confirmMs=900", Assert.Single(this.logger.Lines), StringComparison.Ordinal);
     }
 }
 
