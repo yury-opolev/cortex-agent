@@ -9,6 +9,12 @@ between a user and the AI agent in Discord, plus voice interface design principl
 > engines are now **Kokoro**, **Silero**, and **Windows SAPI**. Streaming STT is
 > tracked separately in [research-voice-improvements.md](./research-voice-improvements.md).
 
+> **Historical note (2026-12):** the in-process turn-taking this document designed
+> (RMS VAD receive loop, streaming STT, LiveKit turn detector, the barge-in arbiter)
+> was removed. Pipecat (`cortex-dialog`) is the only Discord voice engine, see
+> [voice-dialog-engine.md](./voice-dialog-engine.md); the sections below that describe
+> the in-process design are kept as research background.
+
 ## Table of Contents
 
 - [Current State](#current-state)
@@ -30,14 +36,15 @@ between a user and the AI agent in Discord, plus voice interface design principl
 
 ## Current State
 
-We already have a working Discord voice implementation in `DiscordVoiceHandler.cs` that:
+`DiscordVoiceHandler.cs` (Discord side) plus `PipecatVoiceEngine` (turn-taking) provide a
+working Discord voice implementation that:
 
 - Auto-joins/leaves a configured guild voice channel when users join/leave
-- Receives per-user audio via `IAudioClient.StreamCreated` (48kHz mono PCM)
-- Performs VAD with RMS energy threshold (0.01) and silence timeout (1500ms)
-- Resamples 48kHz to 16kHz and transcribes via Whisper
-- Sends TTS audio back through Discord's audio stream
-- Tracks per-user audio state
+- Receives per-user audio via `IAudioClient.StreamCreated` and hands the owner's stream to the
+  engine, which feeds the `cortex-dialog` sidecar (Silero VAD, Smart Turn v3, barge-in; STT through `cortex-stt`)
+- Sends TTS audio back through Discord's audio stream (the sidecar's reply audio; the handler's own
+  voice-out pipeline speaks local notices and is the fallback when the sidecar cannot)
+- Runs the voice-id enrollment wizard, the speaker gate and `/voice-record`
 
 This document focuses on what needs to change to make the experience good, and
 what additional capabilities are needed (greeting, proactive calls, turn-taking,
@@ -124,20 +131,17 @@ audio, so the bot only receives packets during active speech.
 Discord Voice Channel
     |
     v (Opus packets)
-DiscordVoiceHandler (48kHz mono PCM via IAudioClient.StreamCreated)
-    |-- Per-user VAD (RMS threshold 0.01, silence timeout 1500ms)
-    |-- Resample 48kHz -> 16kHz
-    |-- ISpeechToText (Whisper) -> transcript
-    |-- Fires _onTranscription callback
+DiscordVoiceHandler (Discord join/leave, DAVE, watchdog; the owner's 48kHz stereo stream)
+    |-- IVoiceEngine (PipecatVoiceEngine): 16kHz mono frames -> cortex-dialog (VAD, Smart Turn, STT)
+    |-- user_turn -> speaker gate, recorder tap -> _onTranscription callback
     |
     v
 DiscordChannel.MessageReceived -> ChannelManager -> HubMessageDispatcher -> Agent
     |
     v (response text)
-DiscordVoiceHandler.SendVoiceAsync
-    |-- ITextToSpeech -> PCM
-    |-- Resample to 48kHz
-    |-- Write to Discord audio stream (960-sample Opus frames)
+IVoiceEngine.OnAgentText -> cortex-dialog (clause-first TTS, playback gate)
+    |-- reply PCM (48kHz) written to the Discord audio stream (960-sample Opus frames)
+    |-- local notices / fallback: DiscordVoiceHandler -> VoiceOutPipeline -> ITextToSpeech
 ```
 
 ### Speech Engines (Cortex.Contained.Speech)

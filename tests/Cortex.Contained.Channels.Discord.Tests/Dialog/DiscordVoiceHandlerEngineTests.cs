@@ -67,19 +67,6 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LegacyHandler_WithoutEngine_RoutesNothingToAnEngine()
-    {
-        await using var legacyClient = new DiscordSocketClient();
-        await using var legacy = CreateHandler(legacyClient, engine: null);
-
-        legacy.AcceptTextChunk("Hello");
-        VoiceReplyCompletion.Complete(legacy, isThinking: true);
-        VoiceReplyCompletion.Complete(legacy, isThinking: false);
-
-        Assert.Empty(this.engine.Calls);
-    }
-
-    [Fact]
     public async Task EngineHooks_CarryTheTtsVoicesAndEndEveryLocalUtterance()
     {
         VoiceEngineContext? built = null;
@@ -95,11 +82,11 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
             new Dictionary<string, string> { ["en"] = "kokoro:am_adam" };
     }
 
-    private static DiscordVoiceHandler CreateHandler(DiscordSocketClient client, IVoiceEngine? engine)
-        => CreateHandler(client, engine is null ? null : _ => engine, new StubTextToSpeech());
+    private static DiscordVoiceHandler CreateHandler(DiscordSocketClient client, IVoiceEngine engine)
+        => CreateHandler(client, _ => engine, new StubTextToSpeech());
 
     private static DiscordVoiceHandler CreateHandler(
-        DiscordSocketClient client, Func<VoiceEngineContext, IVoiceEngine>? factory, ITextToSpeech tts)
+        DiscordSocketClient client, Func<VoiceEngineContext, IVoiceEngine> factory, ITextToSpeech tts)
     {
         var config = new VoiceHandlerConfig
         {
@@ -107,11 +94,11 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
             GuildId = 1,
             VoiceChannelId = 2,
             LinkedUserId = 42,
-            VoiceEngine = VoiceEngineKind.Legacy,
             EngineFactory = factory,
         };
         return new DiscordVoiceHandler(
-            NullLogger.Instance, config, Substitute.For<ISpeechToText>(), tts, client, _ => Task.CompletedTask);
+            NullLogger.Instance, config, Substitute.For<ISpeechToText>(), tts, client,
+            new VoiceAgentCallbacks(_ => Task.CompletedTask, _ => Task.CompletedTask, _ => Task.CompletedTask));
     }
 
     private sealed class RecordingEngine : IVoiceEngine

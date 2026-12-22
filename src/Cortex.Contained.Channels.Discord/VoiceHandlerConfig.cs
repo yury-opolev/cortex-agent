@@ -32,30 +32,6 @@ public sealed record VoiceHandlerConfig
     /// <summary>Discord user ID linked to this tenant (for voice state matching).</summary>
     public required ulong LinkedUserId { get; init; }
 
-    /// <summary>Soft commit point on silence (ms). Safety ceiling above the turn-detector early-commit path; the detector can extend up to MaxSilenceTimeoutMs when the user isn't done.</summary>
-    public int SilenceTimeoutMs { get; init; } = 1500;
-
-    /// <summary>Whether barge-in detection is enabled.</summary>
-    public bool EnableBargeIn { get; init; } = true;
-
-    /// <summary>
-    /// When true AND a streaming STT engine is registered, the handler feeds
-    /// audio frames incrementally to the streaming recognizer and asks for its
-    /// final transcription on silence. When false, the handler uses the legacy
-    /// batch path: buffer raw 48kHz audio, resample once at end of utterance,
-    /// call <see cref="ISpeechToText.TranscribeAsync"/>. Defaults to true.
-    /// </summary>
-    public bool UseStreamingStt { get; init; } = true;
-
-    /// <summary>
-    /// When true AND an <c>ITurnDetector</c> is registered AND streaming STT is
-    /// enabled, the handler asks the detector for P(end-of-turn) on the current
-    /// partial transcript during silence and commits early when the model is
-    /// confident (cuts voice-to-voice latency by ~1 s on average). The fixed
-    /// <see cref="SilenceTimeoutMs"/> remains an upper bound. Defaults to true.
-    /// </summary>
-    public bool UseTurnDetector { get; init; } = true;
-
     /// <summary>
     /// Linear gain multiplier applied to all outgoing TTS audio on this handler's
     /// Discord voice path, on top of any per-provider gain already applied inside
@@ -77,16 +53,6 @@ public sealed record VoiceHandlerConfig
     /// when verification is enabled.
     /// </summary>
     public VerificationMetrics? VerificationMetrics { get; init; }
-
-    /// <summary>
-    /// Sustained user-speech duration (ms) required before a barge-in stops the
-    /// agent. Filters single-frame coughs/claps. Default 150ms.
-    /// </summary>
-    public int BargeInOnsetGuardMs { get; init; } = 150;
-
-    /// <summary>How the interrupt classifier resolves ambiguous cases.</summary>
-    public BargeInClassifierMode BargeInClassifierMode { get; init; }
-        = BargeInClassifierMode.HeuristicPlusLlm;
 
     /// <summary>
     /// Optional runtime recorder. When a session is active for this channel
@@ -138,9 +104,6 @@ public sealed record VoiceHandlerConfig
     /// </summary>
     public LanguageSwitchThresholds LanguageSwitchThresholds { get; init; } = LanguageSwitchThresholds.Default;
 
-    /// <summary>Which engine runs this handler's turn-taking (copied from <see cref="DiscordChannelOptions.VoiceEngine"/>).</summary>
-    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Pipecat;
-
     /// <summary>cortex-dialog session endpoint (copied from <see cref="DiscordChannelOptions.DialogUri"/>).</summary>
     public Uri DialogUri { get; init; } = DiscordChannelOptions.DefaultDialogUri;
 
@@ -153,10 +116,9 @@ public sealed record VoiceHandlerConfig
     /// <summary>Takes the sidecar's STT/TTS outcomes (copied from <see cref="DiscordChannelOptions.SpeechFaults"/>).</summary>
     public Cortex.Contained.Speech.ISpeechSidecarFaultListener? SpeechFaults { get; init; }
 
-    /// <summary>This config with the global voice engine settings of <paramref name="options"/>: the engine, the dialog endpoint, its key and the sidecar recovery.</summary>
+    /// <summary>This config with the global voice engine settings of <paramref name="options"/>: the dialog endpoint, its key and the sidecar recovery.</summary>
     public VoiceHandlerConfig WithEngine(DiscordChannelOptions options) => this with
     {
-        VoiceEngine = options.VoiceEngine,
         DialogUri = options.DialogUri,
         DialogKey = options.DialogKey,
         DialogRecovery = options.DialogRecovery,
@@ -164,5 +126,5 @@ public sealed record VoiceHandlerConfig
     };
 
     /// <summary>Test seam: replaces the engine <see cref="VoiceEngineFactory"/> would build.</summary>
-    internal Func<VoiceEngineContext, IVoiceEngine?>? EngineFactory { get; init; }
+    internal Func<VoiceEngineContext, IVoiceEngine>? EngineFactory { get; init; }
 }

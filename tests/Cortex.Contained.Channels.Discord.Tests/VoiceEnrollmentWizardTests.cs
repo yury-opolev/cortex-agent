@@ -64,7 +64,6 @@ public sealed class VoiceEnrollmentWizardTests
         var options = new DiscordChannelOptions
         {
             BotToken = "t",
-            VoiceEngine = VoiceEngineKind.Pipecat,
             DialogUri = new Uri("ws://127.0.0.1:6400/v1/session"),
             DialogRecovery = recovery,
             DialogKey = () => "k",
@@ -72,7 +71,7 @@ public sealed class VoiceEnrollmentWizardTests
 
         var config = new VoiceHandlerConfig { TenantId = "default", GuildId = 1, VoiceChannelId = 2, LinkedUserId = 42 }.WithEngine(options);
 
-        Assert.Equal((VoiceEngineKind.Pipecat, options.DialogUri, recovery), (config.VoiceEngine, config.DialogUri, config.DialogRecovery));
+        Assert.Equal((options.DialogUri, recovery), (config.DialogUri, config.DialogRecovery));
         Assert.Same(options.DialogKey, config.DialogKey);
     }
 

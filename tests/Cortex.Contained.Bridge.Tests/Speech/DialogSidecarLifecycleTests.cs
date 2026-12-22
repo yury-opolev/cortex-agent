@@ -17,11 +17,9 @@ public sealed class DialogSidecarLifecycleTests
     };
 
     [Fact]
-    public void IsWanted_OnlyForThePipecatEngine()
+    public void IsWanted_WheneverDiscordIsConfigured()
     {
-        Assert.True(DialogSidecarLifecycle.IsWanted(new DiscordChannelOptions { BotToken = "t", VoiceEngine = VoiceEngineKind.Pipecat }));
         Assert.True(DialogSidecarLifecycle.IsWanted(new DiscordChannelOptions { BotToken = "t" }));
-        Assert.False(DialogSidecarLifecycle.IsWanted(new DiscordChannelOptions { BotToken = "t", VoiceEngine = VoiceEngineKind.Legacy }));
         Assert.False(DialogSidecarLifecycle.IsWanted(null));
     }
 

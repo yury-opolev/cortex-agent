@@ -38,21 +38,6 @@
                   DestinationFileName="kokoro-v1.0.onnx"
                   Condition="!Exists('$(SpeechModelsDir)kokoro-v1.0.onnx')" />
 
-    <!-- LiveKit turn detector (multilingual, v0.4.1-intl): INT8 ONNX model + Qwen2.5 tokenizer + per-language thresholds. -->
-    <MakeDir Directories="$(SpeechModelsDir)turn-detector" />
-    <DownloadFile SourceUrl="https://huggingface.co/livekit/turn-detector/resolve/v0.4.1-intl/onnx/model_q8.onnx"
-                  DestinationFolder="$(SpeechModelsDir)turn-detector"
-                  DestinationFileName="model_q8.onnx"
-                  Condition="!Exists('$(SpeechModelsDir)turn-detector\model_q8.onnx')" />
-    <DownloadFile SourceUrl="https://huggingface.co/livekit/turn-detector/resolve/v0.4.1-intl/tokenizer.json"
-                  DestinationFolder="$(SpeechModelsDir)turn-detector"
-                  DestinationFileName="tokenizer.json"
-                  Condition="!Exists('$(SpeechModelsDir)turn-detector\tokenizer.json')" />
-    <DownloadFile SourceUrl="https://huggingface.co/livekit/turn-detector/resolve/v0.4.1-intl/languages.json"
-                  DestinationFolder="$(SpeechModelsDir)turn-detector"
-                  DestinationFileName="languages.json"
-                  Condition="!Exists('$(SpeechModelsDir)turn-detector\languages.json')" />
-
     <!-- 3D-Speaker ERes2NetV2 — speaker identification (~70 MB).
          Opt-in: set EnableSpeakerIdModelDownload=true and provide
          SpeakerIdModelUrl pointing to your ERes2NetV2 ONNX export

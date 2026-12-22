@@ -152,15 +152,11 @@ public class DiscordChannelOptionsTests
             BotToken = "my-token",
             DmVoiceTranscription = true,
             DmVoiceReplyMode = "voice",
-            SilenceTimeoutMs = 2000,
-            EnableBargeIn = false,
         };
 
         Assert.Equal("my-token", options.BotToken);
         Assert.True(options.DmVoiceTranscription);
         Assert.Equal("voice", options.DmVoiceReplyMode);
-        Assert.Equal(2000, options.SilenceTimeoutMs);
-        Assert.False(options.EnableBargeIn);
     }
 
     [Fact]
@@ -189,9 +185,6 @@ public class DiscordChannelOptionsSlimTests
         Assert.Equal("token", options.BotToken);
         Assert.False(options.DmVoiceTranscription);
         Assert.Equal("text", options.DmVoiceReplyMode);
-        Assert.Equal(1500, options.SilenceTimeoutMs);
-        Assert.True(options.EnableBargeIn);
-        Assert.True(options.UseTurnDetector);
     }
 
     [Fact]

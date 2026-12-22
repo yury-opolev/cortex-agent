@@ -39,7 +39,7 @@ public sealed class RemoteSpeechToTextFaultTests
         var listener = new TypedFaultRecorder();
         var sut = Make((_, _) => throw new HttpRequestException("refused"), listener);
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => sut.TranscribeDetailedAsync([1, 2], null));
+        await Assert.ThrowsAsync<HttpRequestException>(() => sut.TranscribeAsync([1, 2]));
 
         Assert.Equal(SpeechSidecarFaultKind.Transport, Assert.Single(listener.Faults).Kind);
     }
@@ -80,10 +80,8 @@ public sealed class RemoteSpeechToTextFaultTests
         Assert.InRange(Assert.Single(listener.StatusCodes), 500, 599);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PcmOverTheSidecarLimit_IsRejectedBeforeSendingAndIsNotASidecarFault(bool detailed)
+    [Fact]
+    public async Task PcmOverTheSidecarLimit_IsRejectedBeforeSendingAndIsNotASidecarFault()
     {
         var listener = new TypedFaultRecorder();
         var sends = 0;
@@ -94,9 +92,7 @@ public sealed class RemoteSpeechToTextFaultTests
         }, listener);
         var tooBig = new byte[RemoteSpeechToText.MaxPcmBytes + 1];
 
-        await Assert.ThrowsAsync<ArgumentException>(() => detailed
-            ? sut.TranscribeDetailedAsync(tooBig, null)
-            : sut.TranscribeAsync(tooBig));
+        await Assert.ThrowsAsync<ArgumentException>(() => sut.TranscribeAsync(tooBig));
 
         Assert.Equal(0, sends);
         Assert.Empty(listener.Faults);

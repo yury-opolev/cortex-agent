@@ -64,21 +64,6 @@ public sealed class RemoteSpeechToTextTests
     }
 
     [Fact]
-    public async Task TranscribeDetailedAsync_ParsesTokens()
-    {
-        var handler = new StubHandler(_ =>
-            Json("""{"text":"hi","tokens":[{"text":"hi","startMs":10,"endMs":40}]}"""));
-        var sut = Make(handler);
-
-        var detailed = await sut.TranscribeDetailedAsync([1, 0], prompt: null);
-
-        Assert.NotNull(detailed);
-        Assert.Equal("hi", detailed!.Text);
-        Assert.Equal(new TranscribedToken("hi", 10, 40), detailed.Tokens[0]);
-        Assert.Equal("/v1/transcribe/detailed", handler.LastRequest!.RequestUri!.AbsolutePath);
-    }
-
-    [Fact]
     public async Task TranscribeAsync_SendsLanguageQuery()
     {
         var handler = new StubHandler(_ => Json("""{"text":"x"}"""));
@@ -88,17 +73,6 @@ public sealed class RemoteSpeechToTextTests
         await sut.TranscribeAsync([1, 0]);
 
         Assert.Contains("language=ru", handler.LastRequest!.RequestUri!.Query, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task TranscribeDetailedAsync_SendsPromptQuery()
-    {
-        var handler = new StubHandler(_ => Json("""{"text":"x","tokens":[]}"""));
-        var sut = Make(handler);
-
-        await sut.TranscribeDetailedAsync([1, 0], prompt: "prior text");
-
-        Assert.Contains("prompt=prior%20text", handler.LastRequest!.RequestUri!.Query, StringComparison.Ordinal);
     }
 
     [Fact]
