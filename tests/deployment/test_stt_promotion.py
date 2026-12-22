@@ -18,11 +18,17 @@ DOCKER_STUB = (
 )
 
 
+def _pre_promotion_compose():
+    """The repository compose with the Transformers local-build default that promotion flips."""
+    text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    return text.replace("WHISPER_STT_BACKEND:-ctranslate2", "WHISPER_STT_BACKEND:-transformers")
+
+
 class SttPromotionTests(unittest.TestCase):
     def _promote(self, folder, report=None, image_id=IMAGE_ID, shell="pwsh"):
         folder = Path(folder)
         compose = folder / "docker-compose.yml"
-        shutil.copyfile(ROOT / "docker-compose.yml", compose)
+        compose.write_text(_pre_promotion_compose(), encoding="utf-8")
         evaluation = folder / "eval"
         evaluation.mkdir()
         passed = {"promotionEvidence": True, "gate": {"passed": True, "reasons": []},
@@ -64,7 +70,7 @@ class SttPromotionTests(unittest.TestCase):
         self.assertRegex(compose, r'(?m)^        WHISPER_BACKEND: "\$\{WHISPER_STT_BACKEND:-(transformers|ctranslate2)\}"$')
 
     def test_promotion_pins_the_evaluated_ct2_digest_and_backend_only(self):
-        original = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        original = _pre_promotion_compose()
         with TemporaryDirectory() as folder:
             completed, compose = self._promote(folder)
         self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
@@ -76,7 +82,7 @@ class SttPromotionTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("powershell"), "Windows PowerShell 5.1 is not available")
     def test_promotion_keeps_non_ascii_compose_text_under_windows_powershell(self):
-        original = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        original = _pre_promotion_compose()
         self.assertNotEqual(original, original.encode("ascii", "ignore").decode("ascii"))
         with TemporaryDirectory() as folder:
             completed, compose = self._promote(folder, shell="powershell")
