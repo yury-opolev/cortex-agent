@@ -1,7 +1,7 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking runs in a sidecar by default: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.9`, runs as non-root uid 10001,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.10`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
 P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is).
 
@@ -98,12 +98,13 @@ out). Definitions: `cortex_dialog/protocol.py` and `Dialog/DialogMessages.cs`.
 
 | Direction | Message | P0 |
 |---|---|---|
-| Bridge → dialog | `session_start {sessionId, language?}` / `session_end` | start sent on connect; the socket close ends the session |
+| Bridge → dialog | `session_start {sessionId, language?, voices?}` / `session_end` | start sent on connect with the channel's language and the configured voices; the socket close ends the session |
 | dialog → Bridge | `user_started_speaking` / `user_stopped_speaking` | sent, not used yet |
 | dialog → Bridge | `user_turn {turnId, text, language, preemptive, audioMs, eosToTurnMs, sttMs, vadStopMs, smartTurnMs, pTurn, speechStartMs, speechEndMs}` | wizard / recorder / speaker gate, then dispatched; `preemptive: true`: speaker gate, then held in the agent |
 | Bridge → dialog | `agent_text {turnId, delta}` / `agent_done {turnId}` / `agent_tool_started {turnId}` | used |
 | dialog → Bridge | `bot_started_speaking {turnId}` / `bot_stopped_speaking {turnId, playedText, interrupted}` | telemetry |
-| dialog → Bridge | `turn_finished {turnId, cue, falseInterrupts}` | the reply was fully played (or had nothing to play): the Bridge ends the turn, whichever of `agent_done` and the end of playback came first |
+| dialog → Bridge | `turn_finished {turnId, cue, falseInterrupts, speechLost, playedText}` | the reply was fully played (or had nothing to play): the Bridge ends the turn, whichever of `agent_done` and the end of playback came first; `speechLost`: part of it could not be synthesized, `playedText` is what was heard |
+| dialog → Bridge | `speech_fault {sidecar: stt\|tts, kind: timeout\|http_error\|connection\|rejected, turnId?, lost}` / `speech_ok {sidecar}` | content-free STT/TTS outcomes (see Speech faults) |
 | dialog → Bridge | `interrupted {turnId, playedText, cue, falseInterrupts}` | abort (or discard) + history truncation |
 | Bridge → dialog | `speak {id, text, language}` / `cancel {turnId}` | proactive speech / a turn not dispatched (rejected speaker, wizard capture) |
 | dialog → Bridge | `turn_confirmed {turnId, text, eosToConfirmMs}` / `turn_resumed {turnId}` | gated preemption: release (same words) or discard + ordinary turn (other words); discard; a dispatched turn the user went on with ends like an interruption with nothing heard |
@@ -117,6 +118,32 @@ once more on the fourth attempt; then it gives up until the owner joins again. A
 socket is aborted. A generation interrupted during a tool round is discarded until its completion
 (the agent always completes a directed voice turn); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation, ends the discard and dispatches the turn; agent output is ignored until the turn reaches the agent, so an in-flight chunk of the old generation is not taken for it. A held turn the user speaks over (the sidecar reports it interrupted) keeps its words: they are put in front of the next turn's, or dispatched alone when the discard ends and no turn followed. The turn's audio is cut from the microphone buffer on arrival, before any hold. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
 joins, the warm-up also starts cortex-dialog if it is not running.
+
+## Voices
+
+`session_start.voices` maps each language to `"engine:voice"` exactly as the Bridge's own TTS resolves it
+(`CompositeTtsEngine`: `speech.tts.languages`, the default tenant's `VoiceGender`; `IVoiceCatalog`). The sidecar uses
+it for replies (language by script), `speak` (its `language`, unless the script contradicts it) and cues (cached per
+voice). A language without an entry uses the sidecar's `DIALOG_TTS_VOICE_*` defaults. A changed voice setting applies
+from the next connection (rejoin).
+
+## Speech faults
+
+The Bridge's watchdog (`SpeechSidecarFaultRecovery`, restarts a `cortex-stt` / `cortex-uni-voices` that is up but
+failing) only sees the Bridge's own requests, so the sidecar reports its own: `speech_fault` per failed request and
+`speech_ok` (the first success after a fault, else at most every 30 s). `DialogSpeechHealth` feeds them into the
+watchdog (`timeout`, `http_error` → server fault, `connection` → transport; `rejected` — 4xx/429, STT 504 — never
+counts); only for the compose-managed (default `DialogUrl`) sidecar.
+
+- STT failed, and nothing else to answer: the sidecar plays a cached "Sorry, I missed that." / "Прости, повтори,
+  пожалуйста." once the owner's turn is over.
+- TTS failed for something to be heard (`lost: true`): the Bridge says "Sorry, having trouble speaking right now."
+  ("Извини, сейчас не получается говорить.") through its own TTS (the baked clip when that fails too), once per turn
+  (turnless: at most every 30 s). The failed text is never counted as played: at `turn_finished {speechLost}` the
+  Bridge sends `OnTurnInterrupted` with what was heard, or "[nothing was heard: speech synthesis failed]", so history
+  does not claim the owner heard the reply. The generation is not aborted.
+- A transcript arriving after its turn already ended with no words (STT slower than the turn stop timeout during a
+  barge-in hold) is dropped, not put in front of the next turn.
 
 ## Which output belongs to which turn
 
@@ -230,7 +257,7 @@ docker run --rm -e CORTEX_DIALOG_KEY --network cortex-contained_cortex-internal 
 Remove-Item Env:CORTEX_DIALOG_KEY
 ```
 
-Each clip streams at real-time pace, framed like the Bridge's audio by 1 s of silence before and 6 s
+Each clip streams at real-time pace (end of speech = where an offline Silero VAD pass says the clip's voice stops), framed like the Bridge's audio by 1 s of silence before and 6 s
 after (longer than the silence cap); a fake agent answers every
 `user_turn` with "Okay, got it." The report gives end of speech → `user_turn` and → first audio
 (median/p90). **Gate (exit 0):** median end of speech → `user_turn` ≤ 60 % of the legacy
