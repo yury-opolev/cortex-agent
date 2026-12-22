@@ -9,8 +9,7 @@ namespace Cortex.Contained.Channels.Discord;
 /// A voice engine that owns the owner's turn-taking for one <see cref="DiscordVoiceHandler"/>:
 /// it hears the owner's audio, decides turns, dispatches them, speaks the agent's streamed reply
 /// and handles interruptions. The handler keeps everything Discord-specific (joining, DAVE, the
-/// watchdog, proactive rings). The legacy engine is still the handler's own code, used when the
-/// handler has no <see cref="IVoiceEngine"/> (removed with it in P4).
+/// watchdog, proactive rings).
 /// </summary>
 internal interface IVoiceEngine
 {
@@ -83,13 +82,11 @@ internal sealed record VoiceEngineContext(
     public VoiceEngineHooks Handler => this.Hooks ?? VoiceEngineHooks.None;
 }
 
-/// <summary>Builds the configured engine; null means the handler's legacy turn logic.</summary>
+/// <summary>Builds the engine: the cortex-dialog (Pipecat) engine, or the test seam's.</summary>
 internal static class VoiceEngineFactory
 {
-    public static IVoiceEngine? Create(VoiceEngineContext context)
+    public static IVoiceEngine Create(VoiceEngineContext context)
         => context.Config.EngineFactory is { } custom
             ? custom(context)
-            : context.Config.VoiceEngine == VoiceEngineKind.Pipecat
-            ? new PipecatVoiceEngine(context, () => new ClientDialogSocket())
-            : null;
+            : new PipecatVoiceEngine(context, () => new ClientDialogSocket());
 }

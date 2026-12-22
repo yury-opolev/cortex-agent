@@ -236,59 +236,6 @@ if (speechNeeded)
             sp.GetRequiredService<ILoggerFactory>(),
             sp.GetRequiredService<Cortex.Contained.Bridge.Speech.SpeechSidecarFaultRecovery>()));
 
-    // Streaming STT wrapper. Wraps the batch ISpeechToText (now remote) — the
-    // same instance the VAD-driven consumers (Discord voice handler, local voice
-    // channel) use, so there is one logical STT engine behind the sidecar.
-    //
-    // autoTranscribeThresholdBytes = 8000 → trigger a background pass every 0.25s
-    // of new 16kHz mono 16-bit PCM (8000 bytes = 0.25s × 32kB/s). Required by the
-    // LiveKit turn detector: it polls GetPartialResult() during silence, which only
-    // returns text if background transcription has been running. Tighter cadence =
-    // fresher partials when the user stops speaking = earlier commit. Each pass only
-    // re-transcribes audio AFTER the LA-2-committed prefix (trim-by-committed-token,
-    // see WhisperStreamingSpeechToText) so cost stays roughly constant regardless of
-    // utterance length. The trigger self-throttles via backgroundTranscription.IsCompleted.
-    Cortex.Contained.Bridge.Speech.StreamingSttRegistration.AddStreamingStt(builder.Services, speechConfig.Stt);
-
-    // Turn detector. Registered as ITurnDetector. Uses the LiveKit ONNX model
-    // when it's been downloaded (via SpeechModels.targets); otherwise falls
-    // back to NullTurnDetector so consumers can treat the service as always
-    // available without null checks. Loading is eager — the ~400 MB model map
-    // happens once at startup so the first voice turn doesn't pay the cost.
-    var turnDetectorDir = Path.Combine(defaultModelsDir, "turn-detector");
-    var turnDetectorModelOk = Directory.Exists(turnDetectorDir)
-        && File.Exists(Path.Combine(turnDetectorDir, "model_q8.onnx"))
-        && File.Exists(Path.Combine(turnDetectorDir, "tokenizer.json"))
-        && File.Exists(Path.Combine(turnDetectorDir, "languages.json"));
-
-    if (!turnDetectorModelOk)
-    {
-        Console.WriteLine(
-            $"[WARNING] Turn detector model files not found in {turnDetectorDir}. " +
-            "Using NullTurnDetector fallback (voice handlers will use fixed silence timeouts). " +
-            "Build Bridge once to trigger SpeechModels.targets and download them.");
-    }
-
-    builder.Services.AddSingleton<ITurnDetector>(sp =>
-    {
-        if (!turnDetectorModelOk)
-        {
-            return new NullTurnDetector();
-        }
-
-        try
-        {
-            return LiveKitTurnDetector.Load(turnDetectorDir, sp.GetRequiredService<ILoggerFactory>());
-        }
-#pragma warning disable CA1031 // Broad catch: a detector-load failure must not crash Bridge startup.
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[ERROR] Failed to load LiveKitTurnDetector from {turnDetectorDir}: {ex.Message}. Using NullTurnDetector fallback.");
-            return new NullTurnDetector();
-        }
-#pragma warning restore CA1031
-    });
-
     // STT is the always-available whisper-stt sidecar (RemoteSpeechToText), so it
     // never blocks voice registration; the SttSidecarLifecycle ensures the
     // container is up.
@@ -634,8 +581,6 @@ if (discordConfig is { Enabled: true })
 
             // Inject speech services when DM voice transcription is enabled or any tenant has voice
             ISpeechToText? stt = sp.GetService<ISpeechToText>();
-            // Only the selected voice engine is built: with pipecat the legacy streaming STT and turn detector never are.
-            var (streamingStt, turnDetector) = Cortex.Contained.Bridge.Channels.DiscordChannelOptionsReader.LegacyVoiceServices(discordOptions.VoiceEngine, sp);
             ITextToSpeech? tts = sp.GetService<ITextToSpeech>();
 
             // HttpClient is needed to download voice message attachments from Discord CDN
@@ -643,7 +588,7 @@ if (discordConfig is { Enabled: true })
                 ? sp.GetRequiredService<IHttpClientFactory>().CreateClient("discord-cdn")
                 : null;
 
-            return new DiscordChannel(logger, discordOptions, stt, tts, httpClient, streamingStt, turnDetector);
+            return new DiscordChannel(logger, discordOptions, stt, tts, httpClient);
         });
 
         // Enrollment progress notifier: posts mid-wizard status messages to the Discord

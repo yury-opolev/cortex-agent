@@ -48,7 +48,6 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             GuildId = 1,
             VoiceChannelId = 2,
             LinkedUserId = 42,
-            VoiceEngine = VoiceEngineKind.Pipecat,
             DialogUri = DialogUri,
             DialogRecovery = this.recovery,
             DialogKey = () => FakeDialogSocket.TestKey,
@@ -951,14 +950,12 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Factory_BuildsTheEngineOnlyForPipecat()
+    public void Factory_BuildsThePipecatEngine()
     {
         var config = new VoiceHandlerConfig { TenantId = "default", GuildId = 1, VoiceChannelId = 2, LinkedUserId = 42 };
         var callbacks = new VoiceAgentCallbacks(_ => Task.CompletedTask, _ => Task.CompletedTask, _ => Task.CompletedTask);
 
         Assert.IsType<PipecatVoiceEngine>(VoiceEngineFactory.Create(new VoiceEngineContext(config, this.logger, this.time, callbacks, _ => "x")));
-        Assert.Null(VoiceEngineFactory.Create(new VoiceEngineContext(
-            config with { VoiceEngine = VoiceEngineKind.Legacy }, this.logger, this.time, callbacks, _ => "x")));
     }
 
     private sealed class FakeRecovery : IDialogRecovery

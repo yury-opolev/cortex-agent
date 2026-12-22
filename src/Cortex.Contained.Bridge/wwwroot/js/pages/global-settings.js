@@ -39,11 +39,6 @@ const channelSettingsSchema = {
         { key: "BotToken", label: "Bot Token", hint: "Discord bot token from the Developer Portal. See the setup guide below.", type: "password" },
         { key: "DmVoiceTranscription", label: "DM Voice Transcription", hint: "Transcribe voice message attachments in DMs via STT. Requires a Whisper model and Bridge restart.", type: "select", options: ["false", "true"], default: "false" },
         { key: "DmVoiceReplyMode", label: "DM Voice Reply Mode", hint: "How to reply to DM voice messages: text (default) or voice (audio attachment).", type: "select", options: ["text", "voice"], default: "text" },
-        { key: "SilenceTimeoutMs", label: "Silence Timeout (ms)", hint: "Legacy voice engine only. Soft silence commit point. With Turn Detector enabled, completed sentences commit much faster (~400ms minimum); this is the soft point where the bot commits unless the detector says the user isn't done. A hard 4000ms ceiling above this prevents stranded waits.", default: "1500" },
-        { key: "UseTurnDetector", label: "Smart Turn Detection", hint: "Legacy voice engine only. When enabled, a small ONNX model predicts when the user has finished a thought and commits early — typically cuts voice latency by ~1 second on completed sentences. Silence Timeout above remains the safety ceiling.", type: "select", options: ["true", "false"], default: "true" },
-        { key: "EnableBargeIn", label: "Barge-In Detection", hint: "Legacy voice engine only. When enabled, user speech during bot playback pauses audio and classifies the interruption.", type: "select", options: ["true", "false"], default: "true" },
-        { key: "BargeInOnsetGuardMs", label: "Barge-In Onset Guard (ms)", hint: "Legacy voice engine only. Sustained user speech required before a barge-in stops the agent. Filters single-frame coughs/claps. Lower = snappier interrupts, higher = fewer false triggers.", default: "150", showWhen: { key: "EnableBargeIn", value: "true" } },
-        { key: "BargeInClassifierMode", label: "Barge-In Classifier", hint: "Legacy voice engine only. How an interruption is classified as a real take-the-floor vs. a backchannel (\"mhm\"). Heuristic Only uses lexicon + word-count rules. Heuristic + LLM additionally consults the model on ambiguous cases (only effective on voice paths co-located with the LLM; the Discord path is heuristic-only by architecture).", type: "select", options: ["HeuristicPlusLlm", "HeuristicOnly"], default: "HeuristicPlusLlm", showWhen: { key: "EnableBargeIn", value: "true" } },
     ],
 };
 
@@ -461,7 +456,7 @@ function globalSettingsPage() {
             if (!field.showWhen) return true;
             // Resolve the dependency the same way getFieldValue does
             // (formSettings → saved settings → schema default) so a field
-            // gated on a defaulted-but-unsaved setting (e.g. EnableBargeIn,
+            // gated on a defaulted-but-unsaved setting (e.g. a select with
             // default "true") is visible on a fresh install.
             const depKey = field.showWhen.key;
             const depDefault = (channelSettingsSchema[ch.type] || [])

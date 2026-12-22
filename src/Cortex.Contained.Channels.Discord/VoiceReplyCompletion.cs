@@ -10,38 +10,22 @@ internal static class VoiceReplyCompletion
 {
     public static Task Chunk(DiscordVoiceHandler? handler, string text, string? correlationId)
     {
-        if (handler?.engine is { } engine)
-        {
-            engine.OnAgentText(text, correlationId);
-        }
-        else
-        {
-            handler?.AcceptTextChunk(text);
-        }
-
+        handler?.engine.OnAgentText(text, correlationId);
         return Task.CompletedTask;
     }
 
     public static Task ToolStarted(DiscordVoiceHandler? handler, string? correlationId)
     {
-        handler?.engine?.OnAgentToolStarted(correlationId);
+        handler?.engine.OnAgentToolStarted(correlationId);
         return Task.CompletedTask;
     }
 
-    /// <summary>Completes a segment or reply; an aborted one only closes what the legacy turn logic still holds open.</summary>
+    /// <summary>Completes a segment or reply (an aborted reply ends like a final one, flagged as aborted).</summary>
     public static void Complete(DiscordVoiceHandler? handler, OutboundMessage final)
     {
-        if (handler?.engine is { } engine)
+        if (handler is not null)
         {
-            Complete(new EngineReply(engine, final.CorrelationId, final.IsAborted), final.IsThinking);
-        }
-        else if (final.IsAborted)
-        {
-            handler?.AbortReply();
-        }
-        else
-        {
-            Complete(handler, final.IsThinking);
+            Complete(new EngineReply(handler.engine, final.CorrelationId, final.IsAborted), final.IsThinking);
         }
     }
 

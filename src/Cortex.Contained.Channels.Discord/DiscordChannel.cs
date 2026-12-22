@@ -45,8 +45,6 @@ public sealed partial class DiscordChannel : IChannelWithCorrelatedReplies, IDis
     private readonly DiscordChannelOptions options;
     private readonly DiscordSocketClient client;
     private readonly ISpeechToText? stt;
-    private readonly IStreamingSpeechToText? streamingStt;
-    private readonly ITurnDetector? turnDetector;
     private readonly ITextToSpeech? tts;
     private readonly HttpClient? httpClient;
     private IEnrollmentProgressNotifier? progressNotifier;
@@ -126,7 +124,7 @@ public sealed partial class DiscordChannel : IChannelWithCorrelatedReplies, IDis
     internal DiscordSocketClient SocketClient => this.client;
 
     public DiscordChannel(ILogger<DiscordChannel> logger, DiscordChannelOptions options)
-        : this(logger, options, null, null, null, null, null)
+        : this(logger, options, null, null, null)
     {
     }
 
@@ -135,15 +133,11 @@ public sealed partial class DiscordChannel : IChannelWithCorrelatedReplies, IDis
         DiscordChannelOptions options,
         ISpeechToText? stt,
         ITextToSpeech? tts,
-        HttpClient? httpClient,
-        IStreamingSpeechToText? streamingStt = null,
-        ITurnDetector? turnDetector = null)
+        HttpClient? httpClient)
     {
         this.logger = logger;
         this.options = options;
         this.stt = stt;
-        this.streamingStt = streamingStt;
-        this.turnDetector = turnDetector;
         this.tts = tts;
         this.httpClient = httpClient;
 
@@ -407,33 +401,31 @@ public sealed partial class DiscordChannel : IChannelWithCorrelatedReplies, IDis
                     this.stt,
                     this.tts,
                     this.client,
-                    onTranscription: msg =>
-                    {
-                        if (MessageReceived is { } callback)
+                    new VoiceAgentCallbacks(
+                        msg =>
                         {
-                            return callback(msg);
-                        }
-                        return Task.CompletedTask;
-                    },
-                    streamingStt: this.streamingStt,
-                    turnDetector: this.turnDetector,
-                    daveStats: this.daveStats,
-                    onTurnInterrupted: notification =>
-                    {
-                        if (TurnInterruptedHandler is { } handlerCb)
+                            if (MessageReceived is { } callback)
+                            {
+                                return callback(msg);
+                            }
+                            return Task.CompletedTask;
+                        },
+                        conversationId =>
                         {
-                            return handlerCb(handlerTenantId, notification);
-                        }
-                        return Task.CompletedTask;
-                    },
-                    onAbortGeneration: conversationId =>
-                    {
-                        if (AbortGenerationHandler is { } abortCb)
+                            if (AbortGenerationHandler is { } abortCb)
+                            {
+                                return abortCb(handlerTenantId, conversationId);
+                            }
+                            return Task.CompletedTask;
+                        },
+                        notification =>
                         {
-                            return abortCb(handlerTenantId, conversationId);
-                        }
-                        return Task.CompletedTask;
-                    });
+                            if (TurnInterruptedHandler is { } handlerCb)
+                            {
+                                return handlerCb(handlerTenantId, notification);
+                            }
+                            return Task.CompletedTask;
+                        }));
 
                 this.voiceHandlers[tenantId] = handler;
                 this.LogVoiceHandlerCreated(tenantId, config.GuildId, config.VoiceChannelId);

@@ -5,8 +5,8 @@ using Microsoft.Extensions.Logging;
 namespace Cortex.Contained.Bridge.Speech;
 
 /// <summary>
-/// Converges the dialog sidecar (cortex-dialog) with the Discord voice engine: it runs only when
-/// <c>Discord:Voice:Engine=pipecat</c>. Starting always runs <c>compose up -d dialog</c>, which is a
+/// Converges the dialog sidecar (cortex-dialog) with the Discord voice engine: it runs whenever
+/// Discord is configured. Starting always runs <c>compose up -d dialog</c>, which is a
 /// no-op for an up-to-date container and recreates it when the pinned image changed (a deploy pulls
 /// the new image, the Bridge restart picks it up). Starting and restarting wait (bounded) until
 /// <c>/health</c> answers and are serialized. As <see cref="IDialogRecovery"/> the Pipecat engine
@@ -39,8 +39,8 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
     /// <summary>Readiness polls before giving up (the image's own healthcheck keeps watching).</summary>
     internal int ReadyPollAttempts { get; init; } = 30;
 
-    /// <summary>Whether the configured Discord voice engine needs cortex-dialog.</summary>
-    public static bool IsWanted(DiscordChannelOptions? options) => options?.VoiceEngine == VoiceEngineKind.Pipecat;
+    /// <summary>Whether cortex-dialog is needed: whenever Discord is configured.</summary>
+    public static bool IsWanted(DiscordChannelOptions? options) => options is not null;
 
     /// <summary>Bridge start: up (and recreated if its image changed) when wanted, stopped otherwise.</summary>
     public async Task ReconcileAsync(bool enabled, CancellationToken cancellationToken)
@@ -158,13 +158,13 @@ public sealed partial class DialogSidecarLifecycle : IDialogRecovery, IDisposabl
         return false;
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "cortex-dialog: compose up (Discord voice engine: pipecat; recreated if its image changed)")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "cortex-dialog: compose up (recreated if its image changed)")]
     private partial void LogStarting();
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "cortex-dialog: restarting it for a voice session that lost it")]
     private partial void LogRestarting();
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Discord voice engine is not pipecat — stopping cortex-dialog")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Discord is not configured — stopping cortex-dialog")]
     private partial void LogStopping();
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "cortex-dialog failed to start (docker compose --profile voice up/restart dialog)")]
