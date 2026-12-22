@@ -249,6 +249,8 @@ incomplete verdict waits for the 2.5 s silence cap.
 
 ## Measuring live conversations
 
+Step-by-step guide with a readable report (`.\scripts\Show-VoiceReport.ps1 -Days 7`): [voice-performance.md](voice-performance.md). Details of the underlying script:
+
 Every live Discord voice turn writes one content-free `[voice-turn]` line (timings and flags only, no
 words) to the Bridge log, so real conversations can be measured after the fact:
 
