@@ -358,7 +358,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
         await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new CancelMessage("t1")), "turn cancelled");
         Assert.Empty(this.dispatched);
-        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.EndsWith("outcome=rejected", StringComparison.Ordinal));
+        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.Contains(" outcome=rejected ", StringComparison.Ordinal));
         this.engine.OnAgentText("Stray.");
         await Task.Delay(50);
         Assert.DoesNotContain(this.Socket.SentMessages, m => m is AgentTextMessage);
@@ -402,6 +402,109 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
         await Eventually.TrueAsync(() => this.dispatched.Count == 1, "dispatch");
         Assert.Equal(1000 * 16, this.verifier.LastSamples);
+    }
+
+    private static UserTurnMessage Candidate(string text = "Log a set.")
+        => new() { TurnId = "c1", Text = text, Preemptive = true, EosToTurnMs = 300, SttMs = 200 };
+
+    private static string? Held(InboundMessage message)
+        => HeldTurnRequest.FromProperties(message.Properties) is { } held ? $"{held.TurnId}:{held.Action}" : null;
+
+    private async Task StartAsync()
+    {
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+    }
+
+    [Fact]
+    public async Task ACandidate_IsOfferedHeld_AndReleasedWhenConfirmedWithTheSameWords()
+    {
+        await this.StartAsync();
+
+        this.Socket.Receive(Candidate());
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "held");
+        Assert.Equal("c1:Hold", Held(this.dispatched[0]));
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "log a set", 900));
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "released");
+
+        Assert.Equal("c1:Release", Held(this.dispatched[1]));
+        Assert.Equal("log a set", this.dispatched[1].Content.Text);
+        this.engine.OnAgentText("Logged.");
+        this.engine.OnAgentDone();
+        this.Socket.Receive(new TurnFinishedMessage("c1"));
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.StartsWith("[voice-turn] turn=c1", StringComparison.Ordinal)), "turn logged");
+        Assert.Contains(new AgentTextMessage("c1", "Logged."), this.Socket.SentMessages);
+        Assert.EndsWith("outcome=dispatched preemptive=released confirmMs=900", this.logger.Lines.Single(l => l.StartsWith("[voice-turn]", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACandidateConfirmedWithOtherWords_IsDiscarded_AndTheFinalTextIsAnOrdinaryTurn()
+    {
+        await this.StartAsync();
+        this.Socket.Receive(Candidate());
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "held");
+
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Log two sets.", 900));
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 3, "discarded, then dispatched");
+        Assert.Equal("c1:Discard", Held(this.dispatched[1]));
+        Assert.Null(Held(this.dispatched[2]));
+        Assert.Equal("Log two sets.", this.dispatched[2].Content.Text);
+    }
+
+    [Fact]
+    public async Task ACandidateTheUserWentOnFrom_IsDiscarded_AndLoggedAsResumed()
+    {
+        await this.StartAsync();
+        this.Socket.Receive(Candidate());
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "held");
+
+        this.Socket.Receive(new TurnResumedMessage("c1"));
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "discarded");
+        Assert.Equal("c1:Discard", Held(this.dispatched[1]));
+        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=c1", StringComparison.Ordinal) && l.EndsWith("outcome=resumed preemptive=cancelled confirmMs=-1", StringComparison.Ordinal));
+        Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task ACandidateNotConfirmedInTime_IsDiscarded_AndALateConfirmationDispatchesItNormally()
+    {
+        await this.StartAsync();
+        this.Socket.Receive(Candidate());
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "held");
+
+        await this.AdvanceUntilAsync(() => this.dispatched.Count == 2, "discarded at the limit");
+        Assert.Equal("c1:Discard", Held(this.dispatched[1]));
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Log a set.", 6000));
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 3, "dispatched");
+        Assert.Null(Held(this.dispatched[2]));
+    }
+
+    [Fact]
+    public async Task ACandidateFromAnotherSpeaker_IsNotHeld_AndItsConfirmationIsRejected()
+    {
+        this.verification = new VerificationResult.Reject(0.1f);
+        await this.StartAsync();
+
+        this.Socket.Receive(Candidate());
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Log a set.", 900));
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new CancelMessage("c1")), "turn cancelled");
+        Assert.Empty(this.dispatched);
+        Assert.Contains(this.logger.Lines, l => l.EndsWith("outcome=rejected preemptive=deferred confirmMs=900", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ResumedAfterTheTurnWasDispatched_EndsItLikeAnInterruptionWithNothingHeard()
+    {
+        await this.StartWithTurnAsync();
+
+        this.Socket.Receive(new TurnResumedMessage("t1"));
+
+        await Eventually.TrueAsync(() => this.aborted.Count == 1, "generation aborted");
+        Assert.Empty(this.interrupted);
     }
 
     [Fact]

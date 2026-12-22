@@ -10,8 +10,11 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 /// agent's streamed reply as <c>agent_text</c>, sends proactive speech as <c>speak</c> and plays the
 /// audio it gets back. On <c>interrupted</c> it aborts the generation (unless a tool is executing,
 /// whose generation runs on and is discarded, <see cref="DialogTurnState"/>) and records what the
-/// user heard; <c>turn_finished</c> ends the turn. When the sidecar is unreachable it says so through
-/// the handler's own TTS, restarts the sidecar and retries with backoff (<see cref="DialogOutage"/>).
+/// user heard; <c>turn_finished</c> ends the turn. A preemptive <c>user_turn</c> is offered to the agent held
+/// and released, replaced or discarded by <c>turn_confirmed</c> / <c>turn_resumed</c> (<see cref="DialogPreemption"/>);
+/// <c>turn_resumed</c> for a dispatched turn (the user went on before hearing anything) ends it like an
+/// interruption. When the sidecar is unreachable it says so through the handler's own TTS, restarts the
+/// sidecar and retries with backoff (<see cref="DialogOutage"/>).
 /// </summary>
 internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 {
@@ -25,6 +28,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private readonly DialogTurnState turns;
     private readonly TurnAudioBuffer audio = new();
     private readonly DialogUserTurns userTurns;
+    private readonly DialogPreemption preemption;
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
@@ -39,6 +43,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         this.telemetry = new VoiceTurnTelemetry(context.Logger, context.Time);
         this.turns = new DialogTurnState();
         this.userTurns = new DialogUserTurns(context, this.audio);
+        this.preemption = new DialogPreemption(context, this.userTurns, this.telemetry);
         this.conversationId = DiscordVoiceHandler.VoiceConversationId(context.Config.TenantId);
     }
 
@@ -66,6 +71,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
 
         cts.Dispose();
+        await this.preemption.DropAsync().ConfigureAwait(false);
         this.telemetry.Complete(interrupted: false);
         this.turns.Clear();
     }
@@ -127,7 +133,10 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public Task OnMessageAsync(DialogMessage message) => message switch
     {
+        UserTurnMessage { Preemptive: true } candidate => this.preemption.OfferAsync(candidate, this.turns.WaitDiscardEndAsync().IsCompleted),
         UserTurnMessage turn => this.OnUserTurnAsync(turn),
+        TurnConfirmedMessage confirmed => this.OnConfirmedAsync(confirmed),
+        TurnResumedMessage resumed => this.OnResumedAsync(resumed),
         InterruptedMessage interrupted => this.OnInterruptedAsync(interrupted),
         TurnFinishedMessage finished => this.OnTurnFinished(finished),
         _ => Task.CompletedTask,
@@ -240,28 +249,53 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
             await this.EndTurnAsync(lost, playedText: string.Empty).ConfigureAwait(false);
         }
 
+        await this.preemption.DropAsync().ConfigureAwait(false);
+
         return connectedAt is { } at && this.context.Time.GetUtcNow() - at >= DialogOutage.StableAfter;
     }
 
-    private async Task OnUserTurnAsync(UserTurnMessage turn)
+    private Task OnUserTurnAsync(UserTurnMessage turn)
     {
         this.telemetry.Begin(turn);
+        return this.StartTurnAsync(new DecidedTurn(turn, this.userTurns.Cut(turn)));
+    }
+
+    private async Task OnConfirmedAsync(TurnConfirmedMessage confirmed)
+    {
+        if (await this.preemption.ConfirmAsync(confirmed).ConfigureAwait(false) is { } decided)
+        {
+            await this.StartTurnAsync(decided).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The user went on: a waiting candidate is withdrawn; a dispatched turn (nothing of it heard yet) ends like an interruption.</summary>
+    private async Task OnResumedAsync(TurnResumedMessage resumed)
+    {
+        if (!await this.preemption.ResumeAsync(resumed.TurnId).ConfigureAwait(false))
+        {
+            await this.EndTurnAsync(resumed.TurnId, playedText: string.Empty).ConfigureAwait(false);
+        }
+    }
+
+    private async Task StartTurnAsync(DecidedTurn decided)
+    {
+        var turn = decided.Turn;
         this.turns.Begin(turn.TurnId);
-        var pcm = this.userTurns.Cut(turn);
         var discarded = this.turns.WaitDiscardEndAsync();
         if (!discarded.IsCompleted && this.sessionCts is { } cts)
         {
             // Off the receive loop: it must keep handling the sidecar's messages and audio meanwhile.
-            _ = this.HandleAfterDiscardAsync(turn, pcm, discarded, cts.Token);
+            _ = this.HandleAfterDiscardAsync(decided, discarded, cts.Token);
             return;
         }
 
-        await this.HandleUserTurnAsync(turn, pcm).ConfigureAwait(false);
+        await this.HandleUserTurnAsync(decided).ConfigureAwait(false);
     }
 
     /// <summary>Holds a turn back until the generation the user interrupted during a tool round is over, so the agent runs it as its own turn.</summary>
-    private async Task HandleAfterDiscardAsync(UserTurnMessage turn, byte[] pcm, Task discarded, CancellationToken ct)
+    private async Task HandleAfterDiscardAsync(DecidedTurn decided, Task discarded, CancellationToken ct)
     {
+        var turn = decided.Turn;
         try
         {
             try
@@ -278,7 +312,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
             if (this.turns.CurrentTurnId == turn.TurnId)
             {
-                await this.HandleUserTurnAsync(turn, pcm).ConfigureAwait(false);
+                await this.HandleUserTurnAsync(decided).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -287,9 +321,12 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
-    private async Task HandleUserTurnAsync(UserTurnMessage turn, byte[] pcm)
+    private async Task HandleUserTurnAsync(DecidedTurn decided)
     {
-        var outcome = await this.userTurns.HandleAsync(turn, pcm, this.turns.ResumeOutput).ConfigureAwait(false);
+        var turn = decided.Turn;
+        var outcome = await this.userTurns.HandleAsync(
+            turn, decided.Pcm, new TurnDispatch(this.turns.ResumeOutput, decided.Held, decided.Gate)).ConfigureAwait(false);
+        await this.preemption.SettleAsync(decided, outcome).ConfigureAwait(false);
         if (outcome == UserTurnOutcome.Dispatched)
         {
             this.telemetry.Dispatched();
