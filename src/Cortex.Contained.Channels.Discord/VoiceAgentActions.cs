@@ -47,6 +47,17 @@ internal static partial class VoiceAgentActions
         ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted)
         => SendInterruptedAsync(logger, conversationId, onTurnInterrupted, string.Empty);
 
+    /// <summary>A finished reply that speech synthesis did not (fully) deliver: history keeps only what was heard.</summary>
+    public static Task CommitSpeechLostAsync(
+        ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted, string playedText)
+        => SendInterruptedAsync(
+            logger,
+            conversationId,
+            onTurnInterrupted,
+            string.IsNullOrWhiteSpace(playedText)
+                ? "[nothing was heard: speech synthesis failed]"
+                : PlaybackTruncation.BuildPlayedText(new PlaybackProgress([playedText], null, 0.0)));
+
     private static async Task SendInterruptedAsync(
         ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted, string playedText)
     {

@@ -11,7 +11,7 @@ namespace Cortex.Contained.Speech.Tts;
 /// + voice selected by the configured <see cref="VoiceGender"/>.
 /// Output is always normalized to 48kHz mono 16-bit PCM.
 /// </summary>
-public sealed partial class CompositeTtsEngine : ITextToSpeech
+public sealed partial class CompositeTtsEngine : ITextToSpeech, IVoiceCatalog
 {
     /// <summary>Maps ISO 639-1 codes to Lingua Language enum values.</summary>
     private static readonly FrozenDictionary<string, Language> linguaLanguageMap =
@@ -110,6 +110,10 @@ public sealed partial class CompositeTtsEngine : ITextToSpeech
     /// <inheritdoc />
     /// <remarks>Always 48kHz mono 16-bit. Underlying engines are resampled if needed.</remarks>
     public AudioFormat OutputFormat => AudioFormat.Silero; // 48kHz
+
+    /// <inheritdoc />
+    public IReadOnlyDictionary<string, string> VoiceReferences =>
+        this.languageVoiceMap.ToDictionary(kv => kv.Key, kv => $"{kv.Value.Provider.Name}:{kv.Value.VoiceName}", StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc />
     public string CurrentVoice =>

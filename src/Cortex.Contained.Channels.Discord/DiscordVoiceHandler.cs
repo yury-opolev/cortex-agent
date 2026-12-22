@@ -1395,9 +1395,9 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     /// <summary>What the voice engine borrows from this handler: the wizard, local speech (notices), the channel language.</summary>
     private VoiceEngineHooks EngineHooks() => new(
         this.enrollment.TryCaptureAsync,
-        (text, language) => this.voiceOut?.TryEnqueue(text, language) == true,
+        (text, language) => this.voiceOut.TrySpeakNotice(text, language),
         () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-        this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive, OwnerHeard = () => this.decryptBurstTracker.Reset(this.config.LinkedUserId, this.timeProvider.GetUtcNow().UtcTicks) };
+        this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive, OwnerHeard = () => this.decryptBurstTracker.Reset(this.config.LinkedUserId, this.timeProvider.GetUtcNow().UtcTicks), Voices = () => (this.tts as IVoiceCatalog)?.VoiceReferences };
 
     /// <summary>Updates the channel's sticky language from what the owner said.</summary>
     private void ObserveUserLanguage(string? transcription)

@@ -27,6 +27,9 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private bool autoAuth = true;
     private volatile bool enrolling;
     private int ownerHeard;
+    private string? language;
+    private Dictionary<string, string>? voices;
+    private readonly RecordingFaults faults = new();
     private readonly FixedVerifier verifier;
     private VerificationResult verification = new VerificationResult.Accept(0.9f);
     private PipecatVoiceEngine engine = null!;
@@ -49,6 +52,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             DialogRecovery = this.recovery,
             DialogKey = () => FakeDialogSocket.TestKey,
             SpeakerVerifier = this.verifier,
+            SpeechFaults = this.faults,
         };
         var agent = new VoiceAgentCallbacks(
             message => { lock (this.dispatched) { this.dispatched.Add(message); } return Task.CompletedTask; },
@@ -60,6 +64,8 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             CaptureEnrollment = _ => Task.FromResult(this.enrolling),
             IsEnrolling = () => this.enrolling,
             OwnerHeard = () => Interlocked.Increment(ref this.ownerHeard),
+            Language = () => this.language,
+            Voices = () => this.voices,
         };
         var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner", hooks);
         this.engine = new PipecatVoiceEngine(context, this.NextSocket);
@@ -108,6 +114,91 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
         Assert.Equal(DialogUri, this.Socket.ConnectedTo);
         Assert.Equal(new SessionStartMessage("discord-voice-default", null), this.Socket.SentMessages[0]);
+    }
+
+    [Fact]
+    public async Task StartSession_SendsTheConfiguredVoicesAndTheChannelLanguage()
+    {
+        this.language = "ru";
+        this.voices = new() { ["en"] = "kokoro:am_adam", ["ru"] = "silero-v5-russian:aidar" };
+
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+
+        var start = Assert.IsType<SessionStartMessage>(this.Socket.SentMessages[0]);
+        Assert.Equal("ru", start.Language);
+        Assert.Equal(this.voices, start.Voices);
+    }
+
+    [Fact]
+    public async Task SidecarSpeechOutcomes_FeedTheWatchdog()
+    {
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+
+        this.Socket.Receive(new SpeechFaultMessage("stt", "timeout"));
+        this.Socket.Receive(new SpeechFaultMessage("tts", "http_error"));
+        this.Socket.Receive(new SpeechFaultMessage("tts", "rejected"));
+        this.Socket.Receive(new SpeechFaultMessage("stt", "connection"));
+        this.Socket.Receive(new SpeechOkMessage("tts"));
+        await Eventually.TrueAsync(() => this.faults.Events.Count == 4, "outcomes");
+
+        Assert.Equal(["Stt fault Timeout", "Tts fault Server", "Stt fault Transport", "Tts ok"], this.faults.Events);
+        Assert.Empty(this.spokenLocally);
+    }
+
+    [Fact]
+    public async Task AReplyThatWasNotSynthesized_PlaysTheLocalNoticeOnce_AndIsRecordedAsNotHeard()
+    {
+        await this.StartWithTurnAsync();
+
+        this.Socket.Receive(new SpeechFaultMessage("tts", "connection", "t1", Lost: true));
+        this.Socket.Receive(new SpeechFaultMessage("tts", "connection", "t1", Lost: true));
+        this.Socket.Receive(new TurnFinishedMessage("t1", SpeechLost: true));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "not heard");
+
+        Assert.Equal((PipecatVoiceEngine.SpeakingNoticeEnglish, "en"), Assert.Single(this.spokenLocally));
+        Assert.Equal("[nothing was heard: speech synthesis failed]", this.interrupted[0].PlayedText);
+        Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task APartlySynthesizedReply_KeepsOnlyWhatWasPlayed()
+    {
+        await this.StartWithTurnAsync();
+
+        this.Socket.Receive(new TurnFinishedMessage("t1", SpeechLost: true, PlayedText: "Logged."));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "played part");
+
+        Assert.StartsWith("Logged.", this.interrupted[0].PlayedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InterruptingAReplyThatWasLost_RecordsItAsNotHeard()
+    {
+        await this.StartWithTurnAsync();
+        this.Socket.Receive(new BotStartedSpeakingMessage("t1"));
+        this.Socket.Receive(new SpeechFaultMessage("tts", "timeout", "t1", Lost: true));
+
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "not heard");
+
+        Assert.Equal(string.Empty, this.interrupted[0].PlayedText);
+    }
+
+    private sealed class RecordingFaults : Cortex.Contained.Speech.ISpeechSidecarFaultListener
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> events = new();
+
+        public IReadOnlyList<string> Events => [.. this.events];
+
+        public void OnSidecarFault(Cortex.Contained.Speech.SpeechSidecar sidecar, string detail, int statusCode)
+            => this.events.Enqueue($"{sidecar} status {statusCode}");
+
+        public void OnSidecarFault(Cortex.Contained.Speech.SpeechSidecar sidecar, string detail, Cortex.Contained.Speech.SpeechSidecarFaultKind kind)
+            => this.events.Enqueue($"{sidecar} fault {kind}");
+
+        public void OnSidecarSuccess(Cortex.Contained.Speech.SpeechSidecar sidecar) => this.events.Enqueue($"{sidecar} ok");
     }
 
     [Fact]

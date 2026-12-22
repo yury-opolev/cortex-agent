@@ -102,4 +102,7 @@ public sealed record DiscordChannelOptions
 
     /// <summary>Starts/restarts cortex-dialog (the Bridge's sidecar lifecycle); set by the Bridge, not by configuration.</summary>
     public Dialog.IDialogRecovery? DialogRecovery { get; init; }
+
+    /// <summary>Where the sidecar's STT/TTS failures go (the Bridge's speech-sidecar watchdog); set by the Bridge.</summary>
+    public Speech.ISpeechSidecarFaultListener? SpeechFaults { get; init; }
 }

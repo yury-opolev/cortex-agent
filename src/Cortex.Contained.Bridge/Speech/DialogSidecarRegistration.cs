@@ -18,8 +18,15 @@ public static class DialogSidecarRegistration
     }
 
     /// <summary>The Discord options with what only the Bridge can provide: the shared key and, for the compose-managed sidecar, its recovery.</summary>
-    public static DiscordChannelOptions Connect(DiscordChannelOptions options, DialogSidecarLifecycle lifecycle, Func<string> key)
-        => options with { DialogRecovery = IsComposeManaged(options) ? lifecycle : null, DialogKey = key };
+    public static DiscordChannelOptions Connect(
+        DiscordChannelOptions options, DialogSidecarLifecycle lifecycle, Func<string> key, Cortex.Contained.Speech.ISpeechSidecarFaultListener faults)
+        => options with
+        {
+            DialogRecovery = IsComposeManaged(options) ? lifecycle : null,
+            DialogKey = key,
+            // A restart only helps the speech sidecars compose runs; someone else's dialog has its own.
+            SpeechFaults = IsComposeManaged(options) ? faults : null,
+        };
 
     /// <summary>Compose runs the sidecar only behind the default local <c>DialogUri</c>; any other endpoint is someone else's to run.</summary>
     private static bool IsComposeManaged(DiscordChannelOptions? options)

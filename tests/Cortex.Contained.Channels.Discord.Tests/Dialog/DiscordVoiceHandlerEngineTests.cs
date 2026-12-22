@@ -79,7 +79,27 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
         Assert.Empty(this.engine.Calls);
     }
 
+    [Fact]
+    public async Task EngineHooks_CarryTheTtsVoicesAndEndEveryLocalUtterance()
+    {
+        VoiceEngineContext? built = null;
+        await using var hookClient = new DiscordSocketClient();
+        await using var hooked = CreateHandler(hookClient, context => { built = context; return this.engine; }, new CatalogTts());
+
+        Assert.Equal("kokoro:am_adam", built!.Handler.Voices()!["en"]);
+    }
+
+    private sealed class CatalogTts : StubTextToSpeech, IVoiceCatalog
+    {
+        public IReadOnlyDictionary<string, string> VoiceReferences { get; } =
+            new Dictionary<string, string> { ["en"] = "kokoro:am_adam" };
+    }
+
     private static DiscordVoiceHandler CreateHandler(DiscordSocketClient client, IVoiceEngine? engine)
+        => CreateHandler(client, engine is null ? null : _ => engine, new StubTextToSpeech());
+
+    private static DiscordVoiceHandler CreateHandler(
+        DiscordSocketClient client, Func<VoiceEngineContext, IVoiceEngine>? factory, ITextToSpeech tts)
     {
         var config = new VoiceHandlerConfig
         {
@@ -88,10 +108,10 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
             VoiceChannelId = 2,
             LinkedUserId = 42,
             VoiceEngine = VoiceEngineKind.Legacy,
-            EngineFactory = engine is null ? null : _ => engine,
+            EngineFactory = factory,
         };
         return new DiscordVoiceHandler(
-            NullLogger.Instance, config, Substitute.For<ISpeechToText>(), new StubTextToSpeech(), client, _ => Task.CompletedTask);
+            NullLogger.Instance, config, Substitute.For<ISpeechToText>(), tts, client, _ => Task.CompletedTask);
     }
 
     private sealed class RecordingEngine : IVoiceEngine

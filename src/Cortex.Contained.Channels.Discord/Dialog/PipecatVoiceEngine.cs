@@ -20,6 +20,8 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 {
     internal const string NoticeEnglish = "I can't hear you right now, give me a moment.";
     internal const string NoticeRussian = "Я тебя сейчас не слышу, дай мне минутку.";
+    internal const string SpeakingNoticeEnglish = "Sorry, having trouble speaking right now.";
+    internal const string SpeakingNoticeRussian = "Извини, сейчас не получается говорить.";
 
     private readonly VoiceEngineContext context;
     private readonly ILogger logger;
@@ -31,6 +33,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private readonly DialogPreemption preemption;
     private readonly ForeignReplies foreign = new();
     private readonly CarriedWords carried = new();
+    private readonly DialogSpeechHealth speech;
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
@@ -46,6 +49,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         this.turns = new DialogTurnState();
         this.userTurns = new DialogUserTurns(context, this.audio);
         this.preemption = new DialogPreemption(context, this.userTurns, this.telemetry);
+        this.speech = new DialogSpeechHealth(context);
         this.conversationId = DiscordVoiceHandler.VoiceConversationId(context.Config.TenantId);
     }
 
@@ -195,8 +199,16 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         InterruptedMessage interrupted => this.OnInterruptedAsync(interrupted),
         BotStartedSpeakingMessage started => this.OnBotStarted(started),
         TurnFinishedMessage finished => this.OnTurnFinished(finished),
+        SpeechFaultMessage fault => OnSpeech(() => this.speech.OnFault(fault)),
+        SpeechOkMessage ok => OnSpeech(() => this.speech.OnOk(ok)),
         _ => Task.CompletedTask,
     };
+
+    private static Task OnSpeech(Action handle)
+    {
+        handle();
+        return Task.CompletedTask;
+    }
 
     public async Task OnAudioAsync(ReadOnlyMemory<byte> pcm)
     {
@@ -282,7 +294,10 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
                     connectedAt = this.context.Time.GetUtcNow();
                     var connected = new DialogClient(socket);
                     this.audio.Reset();
-                    connected.Post(new SessionStartMessage(this.conversationId, null));
+                    connected.Post(new SessionStartMessage(this.conversationId, this.context.Handler.Language())
+                    {
+                        Voices = this.context.Handler.Voices(),
+                    });
                     this.client = connected;
                     this.LogConnected(this.context.Config.DialogUri);
                     await connected.RunAsync(this, ct).ConfigureAwait(false);
@@ -473,7 +488,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
             await VoiceAgentActions.CommitInterruptAsync(
                 this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted, progress).ConfigureAwait(false);
         }
-        else if (playedText is not null && unheardReply)
+        else if (playedText is not null && (unheardReply || this.speech.Lost(turnId)))
         {
             await VoiceAgentActions.CommitUnheardAsync(
                 this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted).ConfigureAwait(false);
@@ -488,12 +503,18 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     private Task OnTurnFinished(TurnFinishedMessage finished)
     {
-        if (this.turns.Finish(finished.TurnId))
+        if (!this.turns.Finish(finished.TurnId))
         {
-            this.telemetry.Complete(interrupted: false, finished.Cue, finished.FalseInterrupts);
+            return Task.CompletedTask;
         }
 
-        return Task.CompletedTask;
+        this.telemetry.Complete(interrupted: false, finished.Cue, finished.FalseInterrupts);
+
+        // The reply is in the agent's history as if all of it had been heard.
+        return finished.SpeechLost
+            ? VoiceAgentActions.CommitSpeechLostAsync(
+                this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted, finished.PlayedText)
+            : Task.CompletedTask;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: connected to {DialogUri}")]

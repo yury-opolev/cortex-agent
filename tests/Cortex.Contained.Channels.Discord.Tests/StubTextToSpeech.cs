@@ -6,7 +6,7 @@ namespace Cortex.Contained.Channels.Discord.Tests;
 /// Minimal <see cref="ITextToSpeech"/> for pipeline tests. Returns a fixed
 /// PCM payload per call after a configurable synthesis delay.
 /// </summary>
-internal sealed class StubTextToSpeech : ITextToSpeech
+internal class StubTextToSpeech : ITextToSpeech
 {
     private int callCount;
 

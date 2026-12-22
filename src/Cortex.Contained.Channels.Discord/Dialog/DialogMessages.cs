@@ -26,6 +26,8 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 [JsonDerivedType(typeof(InterruptedMessage), "interrupted")]
 [JsonDerivedType(typeof(SpeakMessage), "speak")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
+[JsonDerivedType(typeof(SpeechFaultMessage), "speech_fault")]
+[JsonDerivedType(typeof(SpeechOkMessage), "speech_ok")]
 internal abstract record DialogMessage;
 
 /// <summary>Bridge → dialog: the first frame of a connection; starts the mutual authentication (<see cref="DialogHandshake"/>).</summary>
@@ -44,8 +46,22 @@ internal sealed record AuthProofMessage : DialogMessage
     public string? MacB { get; init; }
 }
 
-/// <summary>Bridge → dialog: a voice session begins.</summary>
-internal sealed record SessionStartMessage(string SessionId, string? Language) : DialogMessage;
+/// <summary>Bridge → dialog: a voice session begins. <see cref="Voices"/>: language → "engine:voice", as the Bridge's own TTS resolves them.</summary>
+internal sealed record SessionStartMessage(string SessionId, string? Language) : DialogMessage
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string>? Voices { get; init; }
+}
+
+/// <summary>
+/// dialog → Bridge: an STT/TTS request failed in the sidecar (content-free). <see cref="Sidecar"/>: "stt" or "tts";
+/// <see cref="Kind"/>: "timeout", "http_error", "connection" or "rejected"; <see cref="TurnId"/>: the reply it belonged
+/// to; <see cref="Lost"/>: something the owner should have heard was not synthesized.
+/// </summary>
+internal sealed record SpeechFaultMessage(string Sidecar, string Kind, string? TurnId = null, bool Lost = false) : DialogMessage;
+
+/// <summary>dialog → Bridge: the sidecar served a request (sent after a fault and now and then).</summary>
+internal sealed record SpeechOkMessage(string Sidecar) : DialogMessage;
 
 /// <summary>Bridge → dialog: the voice session ends.</summary>
 internal sealed record SessionEndMessage : DialogMessage;
@@ -110,8 +126,9 @@ internal sealed record BotStartedSpeakingMessage(string? TurnId) : DialogMessage
 /// <summary>dialog → Bridge: reply audio stopped.</summary>
 internal sealed record BotStoppedSpeakingMessage(string? TurnId, string PlayedText, bool Interrupted) : DialogMessage;
 
-/// <summary>dialog → Bridge: the reply was fully played (or had nothing to play); the turn is over. <see cref="Cue"/>: a tool-round cue was played; <see cref="FalseInterrupts"/>: backchannels the reply resumed after.</summary>
-internal sealed record TurnFinishedMessage(string TurnId, bool Cue = false, int FalseInterrupts = 0) : DialogMessage;
+/// <summary>dialog → Bridge: the reply was fully played (or had nothing to play); the turn is over. <see cref="Cue"/>: a tool-round cue was played; <see cref="FalseInterrupts"/>: backchannels the reply resumed after; <see cref="SpeechLost"/>: part of the reply could not be synthesized and <see cref="PlayedText"/> is all that was heard.</summary>
+internal sealed record TurnFinishedMessage(
+    string TurnId, bool Cue = false, int FalseInterrupts = 0, bool SpeechLost = false, string PlayedText = "") : DialogMessage;
 
 /// <summary>dialog → Bridge: the user took the floor during the turn; <see cref="PlayedText"/> is what they heard.</summary>
 internal sealed record InterruptedMessage(string TurnId, string PlayedText, bool Cue = false, int FalseInterrupts = 0) : DialogMessage;

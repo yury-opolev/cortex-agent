@@ -98,8 +98,11 @@ public sealed class DialogSidecarKeyTests : IDisposable
 
         Assert.Equal(managed, runner.ReceivedCalls().Any());
         using var lifecycle = provider.GetRequiredService<DialogSidecarLifecycle>();
-        var connected = DialogSidecarRegistration.Connect(provider.GetRequiredService<DiscordChannelOptions>(), lifecycle, () => "k1");
+        var connected = DialogSidecarRegistration.Connect(
+            provider.GetRequiredService<DiscordChannelOptions>(), lifecycle, () => "k1",
+            Substitute.For<Cortex.Contained.Speech.ISpeechSidecarFaultListener>());
         Assert.Equal(managed, connected.DialogRecovery is not null);
+        Assert.Equal(managed, connected.SpeechFaults is not null);
     }
 
     [Fact]
@@ -107,10 +110,12 @@ public sealed class DialogSidecarKeyTests : IDisposable
     {
         using var lifecycle = new DialogSidecarLifecycle(
             Substitute.For<IDialogComposeRunner>(), Substitute.For<IDialogReadinessProbe>(), NullLogger<DialogSidecarLifecycle>.Instance);
+        var faults = Substitute.For<Cortex.Contained.Speech.ISpeechSidecarFaultListener>();
 
-        var options = DialogSidecarRegistration.Connect(new DiscordChannelOptions { BotToken = "t" }, lifecycle, () => "k1");
+        var options = DialogSidecarRegistration.Connect(new DiscordChannelOptions { BotToken = "t" }, lifecycle, () => "k1", faults);
 
         Assert.Equal("k1", options.DialogKey?.Invoke());
         Assert.Same(lifecycle, options.DialogRecovery);
+        Assert.Same(faults, options.SpeechFaults);
     }
 }

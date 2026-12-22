@@ -63,6 +63,9 @@ internal sealed record VoiceEngineHooks(
 
     /// <summary>The engine got a turn from the owner: inbound audio is getting through.</summary>
     public Action OwnerHeard { get; init; } = static () => { };
+
+    /// <summary>The configured language → "engine:voice" of the Bridge's TTS; null when it has none to give.</summary>
+    public Func<IReadOnlyDictionary<string, string>?> Voices { get; init; } = static () => null;
 }
 
 /// <summary>What a voice engine needs from its handler.</summary>
