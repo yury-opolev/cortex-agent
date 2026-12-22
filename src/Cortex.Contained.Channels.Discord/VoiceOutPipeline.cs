@@ -60,25 +60,20 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
     private int disposed; // 0 = no, 1 = yes
 
-    // Last-resort safety tier: when ALL synthesis for a sentence fails (empty
-    // pcm even after CompositeTtsEngine's retry), the producer plays a pre-baked
-    // "trouble speaking" notice ONCE per response instead of dropping silently.
-    // Reset on each end-of-response marker by the producer loop, and also from
-    // StopForBargeInAsync (a barge-in drains the EndOfResponse marker before the
-    // producer can reset it, so the reset is done there too). This is otherwise
-    // a single-writer (producer loop) field; the barge-in path's write is a
-    // benign cross-thread bool write the producer only reads — no torn read for
-    // a bool — so plain (non-volatile) is sufficient.
-    private bool noticePlayedThisResponse;
+    private readonly VoiceOutTroubleNotice troubleNotice;
 
     // Newest end-of-response / segment-end marker the last barge-in drained (guarded by progressLock).
     private SentenceMsg? drainedMarker;
 
     // Count of accepted TryEnqueue calls: a segment-end marker's token, so any later enqueue (reply or proactive) is visible.
     private long enqueueSequence;
+    private readonly Lock enqueueLock = new();
 
     /// <summary>Accepted <see cref="TryEnqueue"/> calls so far.</summary>
     public long EnqueueSequence => Volatile.Read(ref this.enqueueSequence);
+
+    /// <summary>Test seam: splits a message into the queued sentences.</summary>
+    internal Func<string, int, IReadOnlyList<string>> Chunk { get; init; } = SentenceChunker.Split;
 
     private readonly VoiceOutDrain drain = new();
 
@@ -117,10 +112,6 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// </summary>
     private readonly Func<string?>? defaultLanguageHintProvider;
 
-    // Voice gender used to pick the male/female variant of the last-resort
-    // "trouble speaking" notice so it matches the agent's configured voice.
-    private readonly VoiceGender noticeGender;
-
     public VoiceOutPipeline(
         ITextToSpeech tts,
         IAudioOutSink sink,
@@ -132,7 +123,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     {
         this.onResponsePlaybackComplete = onResponsePlaybackComplete;
         this.defaultLanguageHintProvider = defaultLanguageHintProvider;
-        this.noticeGender = noticeGender;
+        this.troubleNotice = new VoiceOutTroubleNotice(noticeGender);
         this.tts = tts;
         this.sink = sink;
         this.options = options;
@@ -166,21 +157,29 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             return true;
         }
 
-        Interlocked.Increment(ref this.enqueueSequence);
-        var sentences = SentenceChunker.Split(text, this.options.MaxChunkChars);
+        var sentences = this.Chunk(text, this.options.MaxChunkChars);
         var queuedCount = 0;
-        foreach (var sentence in sentences)
+
+        // The sequence counts a message only once its sentences are queued: a marker written while it is being
+        // enqueued must not carry it.
+        lock (this.enqueueLock)
         {
-            if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentence, false, languageHint)))
+            while (queuedCount < sentences.Count
+                && this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentences[queuedCount], false, languageHint)))
             {
-                this.LogEnqueueInterrupted(queuedCount, sentences.Count);
-                return queuedCount > 0;
+                queuedCount++;
             }
 
-            queuedCount++;
+            Interlocked.Increment(ref this.enqueueSequence);
+            this.drain.Mark(this.sentenceQueue.Writer);
         }
 
-        this.drain.Mark(this.sentenceQueue.Writer);
+        if (queuedCount < sentences.Count)
+        {
+            this.LogEnqueueInterrupted(queuedCount, sentences.Count);
+            return queuedCount > 0;
+        }
+
         this.LogEnqueued(text.Length, sentences.Count);
         return true;
     }
@@ -219,9 +218,17 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             return;
         }
 
-        if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: this.EnqueueSequence)))
+        this.WriteSegmentEnd();
+    }
+
+    private void WriteSegmentEnd()
+    {
+        lock (this.enqueueLock)
         {
-            this.LogEndOfResponseMarkerDropped();
+            if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: this.EnqueueSequence)))
+            {
+                this.LogEndOfResponseMarkerDropped();
+            }
         }
     }
 
@@ -271,7 +278,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             // marker will never reach the producer loop to reset this, so reset it
             // here — otherwise the last-resort notice could be suppressed on the
             // next fully-failing response.
-            this.noticePlayedThisResponse = false;
+            this.troubleNotice.Reset();
 
             this.LogBargeInStopped(played.Length, interrupted is not null);
             return Task.FromResult(new PlaybackProgress(played, interrupted, ratio));
@@ -281,15 +288,17 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// <summary>Re-play a sentence from its start (backchannel resume).</summary>
     public void ReenqueueSentence(string sentence)
     {
+        SentenceMsg? drained;
         lock (this.progressLock)
         {
             this.fullyPlayedSentences.Clear();
             this.currentSentence = null;
+            (drained, this.drainedMarker) = (this.drainedMarker, null);
         }
 
         // Produced under the current epoch; plays normally (backchannel resume), then the marker it was queued before.
         this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentence, false));
-        if (this.TakeDrainedMarker() is { } marker)
+        if (drained is { } marker)
         {
             this.sentenceQueue.Writer.TryWrite(marker);
         }
@@ -297,8 +306,6 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
     private async Task ProducerLoopAsync(CancellationToken ct)
     {
-        var needsResample = this.options.SourceSampleRate != 48000;
-
         try
         {
             await foreach (var msg in this.sentenceQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -309,83 +316,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                 }
 
                 var epoch = Volatile.Read(ref this.bargeInEpoch);
-
-                // End-of-response / segment-end markers: forwarded in-band (no synthesis) so
-                // playback can react strictly after the last sentence before them.
-                if (msg.IsMarker)
-                {
-                    // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
-                    this.noticePlayedThisResponse &= !msg.EndOfResponse;
-                    var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken) { Drain = msg.Drain };
-                    if (!await VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, marker, ct).ConfigureAwait(false))
-                    {
-                        break;
-                    }
-
-                    continue;
-                }
-
-                var sentence = msg.Sentence!;
-                var hint = msg.LanguageHint ?? this.defaultLanguageHintProvider?.Invoke();
-
-                try
-                {
-                    var synthStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var pcm = await this.tts.SynthesizeAsync(sentence, languageHint: hint, cancellationToken: ct).ConfigureAwait(false);
-                    var synthMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(synthStart).TotalMilliseconds;
-                    if (TtsAudio.IsNoSpeech(pcm))
-                    {
-                        // Validated unpronounceable text (sidecar 204): not a failure,
-                        // so no notice and nothing to play.
-                        continue;
-                    }
-
-                    if (pcm.Length == 0)
-                    {
-                        // Total synthesis failure (CompositeTtsEngine already retried the
-                        // default-language voice): last-resort notice, never dead air.
-                        if (!await this.PlayTroubleNoticeAsync(sentence, epoch, ct).ConfigureAwait(false))
-                        {
-                            break;
-                        }
-
-                        continue;
-                    }
-
-                    // A barge-in landed while we were synthesizing — this audio
-                    // is stale; drop it and keep serving newer sentences.
-                    if (Volatile.Read(ref this.bargeInEpoch) != epoch)
-                    {
-                        continue;
-                    }
-
-                    var pcm48kStereo = VoiceOutPcm.ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
-
-                    var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
-                    try
-                    {
-                        await this.audioQueue.Writer.WriteAsync(
-                            new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
-                    }
-                    catch (ChannelClosedException)
-                    {
-                        break;
-                    }
-
-                    // audioMs is the playable duration (20 ms per Opus frame). When
-                    // synthMs approaches or exceeds audioMs the producer cannot stay
-                    // ahead of playback → audible inter-sentence gaps. Logged at
-                    // Information so the synth-vs-playback margin is visible without
-                    // enabling Debug.
-                    this.LogSentenceSynthesized(sentence.Length, pcm48kStereo.Length, synthMs, totalFrames * 20);
-                }
-                catch (OperationCanceledException)
+                var goOn = msg.IsMarker
+                    ? await this.ForwardMarkerAsync(msg, epoch, ct).ConfigureAwait(false)
+                    : await this.SynthesizeSentenceAsync(msg, epoch, ct).ConfigureAwait(false);
+                if (!goOn)
                 {
                     break;
-                }
-                catch (Exception ex)
-                {
-                    this.LogProducerError(ex.Message);
                 }
             }
         }
@@ -400,41 +336,92 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         }
     }
 
-    // Plays the pre-baked notice once per response. It is ALWAYS 48 kHz mono regardless of
-    // options.SourceSampleRate, so it must NOT be resampled. False only when the queue closed.
+    // End-of-response / segment-end markers: forwarded in-band (no synthesis) so playback can react
+    // strictly after the last sentence before them. False when the queue closed.
+    private Task<bool> ForwardMarkerAsync(SentenceMsg msg, int epoch, CancellationToken ct)
+    {
+        // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
+        if (msg.EndOfResponse)
+        {
+            this.troubleNotice.Reset();
+        }
+
+        var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken) { Drain = msg.Drain };
+        return VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, marker, ct);
+    }
+
+    /// <summary>Synthesizes one sentence onto the audio queue; false when the producer should exit.</summary>
+    private async Task<bool> SynthesizeSentenceAsync(SentenceMsg msg, int epoch, CancellationToken ct)
+    {
+        var sentence = msg.Sentence!;
+        var hint = msg.LanguageHint ?? this.defaultLanguageHintProvider?.Invoke();
+
+        try
+        {
+            var synthStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            var pcm = await this.tts.SynthesizeAsync(sentence, languageHint: hint, cancellationToken: ct).ConfigureAwait(false);
+            var synthMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(synthStart).TotalMilliseconds;
+
+            // Nothing to play: validated unpronounceable text (sidecar 204: not a failure, so no notice),
+            // or a barge-in landed while we were synthesizing (this audio is stale).
+            if (TtsAudio.IsNoSpeech(pcm) || Volatile.Read(ref this.bargeInEpoch) != epoch)
+            {
+                return true;
+            }
+
+            if (pcm.Length == 0)
+            {
+                return await this.PlayTroubleNoticeAsync(sentence, epoch, ct).ConfigureAwait(false);
+            }
+
+            var needsResample = this.options.SourceSampleRate != 48000;
+            var pcm48kStereo = VoiceOutPcm.ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
+            var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
+            try
+            {
+                await this.audioQueue.Writer.WriteAsync(
+                    new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                return false;
+            }
+
+            // audioMs is the playable duration (20 ms per Opus frame). When
+            // synthMs approaches or exceeds audioMs the producer cannot stay
+            // ahead of playback → audible inter-sentence gaps. Logged at
+            // Information so the synth-vs-playback margin is visible without
+            // enabling Debug.
+            this.LogSentenceSynthesized(sentence.Length, pcm48kStereo.Length, synthMs, totalFrames * 20);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            this.LogProducerError(ex.Message);
+        }
+
+        return true;
+    }
+
+    // Total synthesis failure (CompositeTtsEngine already retried the default-language voice):
+    // last-resort notice, never dead air.
     private async Task<bool> PlayTroubleNoticeAsync(string sentence, int epoch, CancellationToken ct)
     {
-        var notice = VoiceNoticeAudio.TroubleSpeaking(this.noticeGender);
-        if (this.noticePlayedThisResponse || notice.Length == 0 || Volatile.Read(ref this.bargeInEpoch) != epoch)
+        if (this.troubleNotice.Take(sentence, epoch, this.options.OutputGain) is not { } notice)
         {
             return true;
         }
 
-        // The notice is 48 kHz already: no resampling.
-        var pcm = VoiceOutPcm.ToStereo48k(notice, needsResample: false, this.options.SourceSampleRate, this.options.OutputGain);
-        try
-        {
-            await this.audioQueue.Writer.WriteAsync(
-                new AudioItem(sentence, pcm, (pcm.Length + OpusFrameBytes - 1) / OpusFrameBytes, epoch), ct).ConfigureAwait(false);
-        }
-        catch (ChannelClosedException)
+        if (!await VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, notice, ct).ConfigureAwait(false))
         {
             return false;
         }
 
-        this.noticePlayedThisResponse = true;
         this.LogNoticePlayed();
         return true;
-    }
-
-    private SentenceMsg? TakeDrainedMarker()
-    {
-        lock (this.progressLock)
-        {
-            var marker = this.drainedMarker;
-            this.drainedMarker = null;
-            return marker;
-        }
     }
 
     private void OnMarkerPlayed(AudioItem marker)

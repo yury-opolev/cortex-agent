@@ -83,6 +83,29 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task SegmentEnd_MarkedWhileAnEnqueueIsInProgress_DoesNotCountThatEnqueue()
+    {
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var reached = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        VoiceOutPipeline? pipeline = null;
+        await using var p = new VoiceOutPipeline(tts, new RecordingAudioSink(), opts, NullLogger.Instance)
+        {
+            SegmentPlaybackReached = reached.SetResult,
+            Chunk = (text, max) =>
+            {
+                pipeline!.MarkSegmentEnd(); // the racing marker goes in ahead of this message's audio
+                return SentenceChunker.Split(text, max);
+            },
+        };
+        pipeline = p;
+
+        p.TryEnqueue("A proactive message.");
+
+        Assert.NotEqual(p.EnqueueSequence, await reached.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task ReenqueueSentence_PlaysItAgain()
     {
         var sink = new RecordingAudioSink();
