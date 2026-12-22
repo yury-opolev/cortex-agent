@@ -19,7 +19,8 @@ whisper-stt promotion gate (`lib/whisper-stt/README.md`, "Comparison harness").
 - **Open** (`lib\whisper-stt\scripts\build_open_corpus.py`) needs `ffmpeg` with libopus on
   `PATH` and, for the first build, internet access (about 750 MB, no token; cached in
   `%LOCALAPPDATA%\Cortex\stt-open-corpus\cache`). Downloads are pinned to fixed revisions and
-  the sample is seeded. Each clip is round-tripped through Opus as Discord sends it (48 kHz
+  the sample is seeded. Speech is leveled to about -23 dBFS RMS (many FLEURS recordings are
+  quieter than the silence gate). Each clip is round-tripped through Opus as Discord sends it (48 kHz
   stereo, 64 kbps VBR, 20 ms frames) and back to 16 kHz mono; `-NoOpus` skips that. It is read
   speech through a simulated codec, not captured Discord audio. FLEURS references contain
   digits, so absolute WER includes number formatting; only the backend comparison is meaningful.
@@ -31,7 +32,7 @@ whisper-stt promotion gate (`lib/whisper-stt/README.md`, "Comparison harness").
 - [ESC-50](https://github.com/karolpiczak/ESC-50) (K. J. Piczak, 2015), environmental sounds
   without human or animal voices: CC BY-NC 3.0, so **private, non-commercial evaluation only**;
   per-recording credits are in the cached `LICENSE`.
-- Changes made: resampled to 16 kHz mono, Opus round trip. `ATTRIBUTION.txt` beside the
+- Changes made: resampled to 16 kHz mono, speech level normalized, Opus round trip. `ATTRIBUTION.txt` beside the
   manifest and each clip's `source`/`license` fields record this. Do not commit or
   redistribute the audio.
 
@@ -76,6 +77,28 @@ digest at startup (the script already pulled it, so the 60 s start window is eno
   Remove the variable after the revert is deployed.
 
 ## Results
+
+- 2026-12-22, candidate `0.1.10-ct2` (digest `sha256:7a02dcad48bf0a4b23ad77132787f1be6a0df97e59c62afb21d31819e7cfafbd`)
+  vs the production pin (`sha256:ba40fe36…7585`), **open corpus** with Opus round trip (300 en + 300 ru FLEURS,
+  60 ESC-50 + 12 generated non-speech; fingerprint `c2a0cf92…8610`), `--language auto`, Docker Desktop
+  (memory unmeasured). **FAILED** — `accuracy_regression:en`, `accuracy_regression:ru`,
+  `non_speech_hallucination_regression`. Not promoted.
+
+  | detailed path | Transformers | CT2 |
+  |---|---|---|
+  | en WER (errors / 6512 words) | 5.18 % (337) | 5.34 % (348) |
+  | ru WER (errors / 5785 words) | 4.15 % (240) | 4.51 % (261) |
+  | en latency p50 / p95, ms | 3231 / 4394 | 1904 / 3188 |
+  | ru latency p50 / p95, ms | 4041 / 6650 | 1467 / 2495 |
+  | speech hallucinations (en, ru) | 0, 0 | 0, 0 |
+  | non-speech hallucinations | 56/72 | 63/72 |
+
+  The latency criterion is met. The plain path also regresses WER in both languages (en 334 → 348,
+  ru 237 → 261 errors). Other containers were running on the host, so absolute latencies are indicative.
+  Report: `%LOCALAPPDATA%\Cortex\stt-eval\20261222-083733`.
+- 2026-12-22, first open-corpus run (`20261222-075100`): **invalid, do not quote.** 227 of 300 English
+  and 38 Russian clips were quieter than the sidecar's silence gate (RMS < 0.005) and never reached
+  either model. The builder now levels speech to about -23 dBFS; the gate and images were unchanged.
 
 - 2026-12-21, candidate `0.1.10-ct2` (digest `sha256:7a02dcad48bf0a4b23ad77132787f1be6a0df97e59c62afb21d31819e7cfafbd`), synthetic TTS corpus (24 en, 24 ru, 12 non-speech), Docker Desktop (memory unmeasured):
   FAILED — accuracy_regression:ru, non_speech_hallucination_regression. Next candidate per spec §4.5: Parakeet TDT v3.
