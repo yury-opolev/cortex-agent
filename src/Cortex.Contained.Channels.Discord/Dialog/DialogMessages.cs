@@ -71,10 +71,10 @@ internal sealed record UserTurnMessage : DialogMessage
     public int SpeechEndMs { get; init; }
 }
 
-/// <summary>dialog → Bridge: a preemptive turn was confirmed (P3).</summary>
-internal sealed record TurnConfirmedMessage(string TurnId, string Text) : DialogMessage;
+/// <summary>dialog → Bridge: the preemptive <c>user_turn</c> of the same id is a turn; <see cref="Text"/> is its final text, <see cref="EosToConfirmMs"/> when it was decided (from the end of speech).</summary>
+internal sealed record TurnConfirmedMessage(string TurnId, string Text, int EosToConfirmMs = -1) : DialogMessage;
 
-/// <summary>dialog → Bridge: the user kept talking after a preemptive turn (P3).</summary>
+/// <summary>dialog → Bridge: the user went on: the preemptive turn (or a turn decided moments ago that played nothing) is withdrawn; the next turn carries its words.</summary>
 internal sealed record TurnResumedMessage(string TurnId) : DialogMessage;
 
 /// <summary>Bridge → dialog: a chunk of the agent's streamed reply.</summary>

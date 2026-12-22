@@ -1,4 +1,5 @@
 using Cortex.Contained.Channels.Discord.Dialog;
+using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Messages;
 using Cortex.Contained.Contracts.Recording;
 using Cortex.Contained.Speech.SpeakerId;
@@ -54,6 +55,52 @@ public sealed class DialogUserTurnsTests
     }
 
     [Fact]
+    public async Task ACandidate_IsVerifiedAndSentHeld_WithoutTheWizardRecorderOrLanguage()
+    {
+        var turns = this.Create();
+
+        var offer = await turns.OfferAsync(Turn, turns.Cut(Turn));
+
+        Assert.True(offer.Gate.PassesTranscript);
+        var held = Assert.Single(this.dispatched);
+        Assert.Same(held, offer.Held);
+        Assert.Equal(new HeldTurnRequest { TurnId = "t1", Action = HeldTurnAction.Hold }, HeldTurnRequest.FromProperties(held.Properties));
+        Assert.Equal("true", held.Properties!["voice"]);
+        Assert.Empty(this.captured);
+        Assert.Null(this.recorder.Committed);
+        Assert.Empty(this.observed);
+    }
+
+    [Fact]
+    public async Task ACandidateFromAnotherSpeaker_IsNotSent()
+    {
+        this.verifier.Result = new VerificationResult.Reject(0.1f);
+        var turns = this.Create();
+
+        var offer = await turns.OfferAsync(Turn, turns.Cut(Turn));
+
+        Assert.False(offer.Gate.PassesTranscript);
+        Assert.Null(offer.Held);
+        Assert.Empty(this.dispatched);
+    }
+
+    [Fact]
+    public async Task AReleasedTurn_ReusesItsSpeakerCheck_AndCarriesTheRelease()
+    {
+        var turns = this.Create();
+        var offer = await turns.OfferAsync(Turn, turns.Cut(Turn));
+        this.dispatched.Clear();
+        var checks = this.verifier.Calls;
+
+        var outcome = await turns.HandleAsync(Turn, turns.Cut(Turn), new TurnDispatch(() => { }, HeldTurnAction.Release, offer.Gate));
+
+        Assert.Equal(UserTurnOutcome.Dispatched, outcome);
+        Assert.Equal(checks, this.verifier.Calls);
+        Assert.Equal(HeldTurnAction.Release, HeldTurnRequest.FromProperties(Assert.Single(this.dispatched).Properties)!.Action);
+        Assert.Equal(["Log a set."], this.observed);
+    }
+
+    [Fact]
     public async Task ARejectedSpeaker_IsNotDispatched()
     {
         this.verifier.Result = new VerificationResult.Reject(0.1f);
@@ -86,8 +133,11 @@ public sealed class DialogUserTurnsTests
 
         public int Samples { get; private set; }
 
+        public int Calls { get; private set; }
+
         public ValueTask<VerificationResult> VerifyAsync(ReadOnlyMemory<short> pcm16Mono16k, string tenantId, CancellationToken cancellationToken)
         {
+            this.Calls++;
             this.Samples = pcm16Mono16k.Length;
             return ValueTask.FromResult(this.Result);
         }
