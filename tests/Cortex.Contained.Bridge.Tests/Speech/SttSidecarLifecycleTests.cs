@@ -21,14 +21,17 @@ public sealed class SttSidecarLifecycleTests
     }
 
     [Fact]
-    public async Task Enabled_AlreadyRunning_NoOp()
+    public async Task Enabled_AlreadyRunning_ConvergesToTheComposePin()
     {
+        // `up -d` is a no-op for an unchanged container and recreates it when the pinned
+        // image or config changed (e.g. a promoted STT backend), so it must always run.
         var runner = Substitute.For<ISttComposeRunner>();
         runner.IsSttRunningAsync(Arg.Any<CancellationToken>()).Returns(true);
 
         await Sut(runner).ReconcileAsync(enabled: true, CancellationToken.None);
 
-        await runner.DidNotReceive().StartSttAsync(Arg.Any<CancellationToken>());
+        await runner.Received(1).StartSttAsync(Arg.Any<CancellationToken>());
+        await runner.DidNotReceive().StopSttAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
