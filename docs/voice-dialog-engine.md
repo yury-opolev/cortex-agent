@@ -1,7 +1,7 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking runs in a sidecar by default: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.8`, runs as non-root uid 10001,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.9`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
 P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is).
 
@@ -70,6 +70,27 @@ VAD and Smart Turn see the silence in real time, and both sides number the audio
 
 ## Protocol
 
+### Handshake (before any audio or message)
+
+Each WebSocket connection is mutually authenticated (`Dialog/DialogHandshake.cs`, `cortex_dialog/auth.py`)
+with a per-install secret of 32 bytes: the Bridge generates it, keeps it DPAPI-encrypted and passes it to
+the container as `CORTEX_DIALOG_KEY` (64 hex characters) through the `docker compose` process environment.
+
+```
+Bridge → dialog   auth_hello {nonceB}
+dialog → Bridge   auth_proof {nonceS, macS = HMAC-SHA256(key, "sidecar|nonceB|nonceS")}
+Bridge → dialog   auth_proof {macB = HMAC-SHA256(key, "bridge|nonceS|nonceB")}
+```
+
+Nonces (32 random bytes, fresh per connection) and MACs are hex; the MAC input uses the nonce strings as
+sent; both sides compare in constant time. Only after both proofs does the Bridge send `session_start` and
+audio and the sidecar build its pipeline. A wrong or missing proof, any other frame, or 3 s without an
+answer closes the connection (policy violation, 1008). The Bridge logs a warning naming only the reason
+(`no-key`, `timeout`, `closed`, `bad-proof`) and treats it like an unreachable sidecar (notice, restart,
+backoff). Without a key the sidecar refuses every session and `/health` answers `status: unconfigured`
+(not ready, so a restart recreates the container with the key).
+
+### Messages
 JSON text frames, `"type"` first, camelCase; binary frames are PCM (16 kHz mono in, 48 kHz mono
 out). Definitions: `cortex_dialog/protocol.py` and `Dialog/DialogMessages.cs`.
 
@@ -89,7 +110,7 @@ Messages for any turn but the active one are dropped on both sides. The sidecar 
 the agent is done and no response is still being synthesized or played. When cortex-dialog is
 unreachable (at join or mid-session) the Bridge says "I can't hear you right now, give me a moment"
 (Russian when the channel's language is Russian) through its own TTS, restarts the sidecar
-(`docker compose restart dialog`), and reconnects after 1, 2, 4, 8, 16, 30, 30, 30 s, restarting it
+(`docker compose up -d --force-recreate dialog`), and reconnects after 1, 2, 4, 8, 16, 30, 30, 30 s, restarting it
 once more on the fourth attempt; then it gives up until the owner joins again. A turn lost with the
 socket is aborted. A generation interrupted during a tool round is discarded until its completion
 (the agent always completes a directed voice turn); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation, ends the discard and dispatches the turn; agent output is ignored until the turn reaches the agent, so an in-flight chunk of the old generation is not taken for it. A held turn the user speaks over (the sidecar reports it interrupted) keeps its words: they are put in front of the next turn's, or dispatched alone when the discard ends and no turn followed. The turn's audio is cut from the microphone buffer on arrival, before any hold. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
@@ -193,15 +214,18 @@ incomplete verdict waits for the 2.5 s silence cap.
 ## Offline harness and gates
 
 1. Legacy baseline from the logs (UTF-8 file): `New-Item -ItemType Directory -Force artifacts\voice; python scripts/voice-turn-report.py --from 2026-12-08 --to 2026-12-20 --json | Out-File -Encoding utf8 artifacts\voice\legacy.json`.
-2. Start the voice sidecars: `docker compose -f "$env:LOCALAPPDATA\Cortex\docker-compose.yml" --profile voice --profile tts up -d stt uni-voices dialog`.
-3. Run the harness from the image (it is included) on the compose network, so it reaches the sidecar by service name:
+2. Start the voice sidecars: `docker compose -f "$env:LOCALAPPDATA\Cortex\docker-compose.yml" --profile voice --profile tts up -d stt uni-voices`. Leave `dialog` to the Bridge (it starts it with the key; a manual `up` without `CORTEX_DIALOG_KEY` recreates it unconfigured).
+3. Run the harness from the image (it is included) on the compose network, so it reaches the sidecar by service name. It authenticates like the Bridge, with the running container's key:
 
 ```powershell
 $image = (docker inspect cortex-dialog --format '{{.Config.Image}}')
-docker run --rm --network cortex-contained_cortex-internal -v "$env:LOCALAPPDATA\Cortex:/data:ro" -v "${PWD}\artifacts\voice:/out" $image `
+$env:CORTEX_DIALOG_KEY = (docker inspect cortex-dialog --format '{{range .Config.Env}}{{println .}}{{end}}' |
+  Select-String '^CORTEX_DIALOG_KEY=(.+)$').Matches.Groups[1].Value
+docker run --rm -e CORTEX_DIALOG_KEY --network cortex-contained_cortex-internal -v "$env:LOCALAPPDATA\Cortex:/data:ro" -v "${PWD}\artifacts\voice:/out" $image `
   python -m harness --url ws://dialog:8000/v1/session `
   --manifest /data/stt-eval-corpus/manifest.json --voice-samples /data/voice-samples `
   --legacy-report /out/legacy.json --barge-in --tts-url http://uni-voices:8000 --think-ms 1500 --out /out/dialog-harness.json
+Remove-Item Env:CORTEX_DIALOG_KEY
 ```
 
 Each clip streams at real-time pace, framed like the Bridge's audio by 1 s of silence before and 6 s

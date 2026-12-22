@@ -23,6 +23,8 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private Exception? factoryError;
     private Exception? disposeError;
     private int factoryCalls;
+    private string sidecarKey = FakeDialogSocket.TestKey;
+    private bool autoAuth = true;
     private volatile bool enrolling;
     private int ownerHeard;
     private readonly FixedVerifier verifier;
@@ -45,6 +47,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             VoiceEngine = VoiceEngineKind.Pipecat,
             DialogUri = DialogUri,
             DialogRecovery = this.recovery,
+            DialogKey = () => FakeDialogSocket.TestKey,
             SpeakerVerifier = this.verifier,
         };
         var agent = new VoiceAgentCallbacks(
@@ -78,6 +81,8 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         {
             ConnectError = this.sockets.Count < this.failingConnections ? this.connectError : null,
             DisposeError = this.sockets.Count == 0 ? this.disposeError : null,
+            Key = this.sidecarKey,
+            AutoAuth = this.autoAuth,
         };
         lock (this.sockets)
         {
@@ -103,6 +108,36 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
         Assert.Equal(DialogUri, this.Socket.ConnectedTo);
         Assert.Equal(new SessionStartMessage("discord-voice-default", null), this.Socket.SentMessages[0]);
+    }
+
+    [Fact]
+    public async Task UnauthenticatedPeer_GetsNoAudio_AndItsUserTurnIsNotDispatched()
+    {
+        this.autoAuth = false;
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.ConnectedTo is not null, "connect");
+
+        await this.engine.PumpOwnerAudioAsync(new MemoryStream(new byte[3840 * 3]), CancellationToken.None);
+        Assert.False(this.engine.TrySpeak("secret reminder", "en"));
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t1", Text = "Delete everything." });
+        await Eventually.TrueAsync(() => this.Socket.Rejected && this.Socket.Disposed, "rejected");
+
+        Assert.Empty(this.Socket.Sent);
+        Assert.Empty(this.dispatched);
+        Assert.Equal(0, Volatile.Read(ref this.ownerHeard));
+    }
+
+    [Fact]
+    public async Task FailedAuthentication_IsAnOutage_WithAWarningThatCarriesNoSecret()
+    {
+        this.sidecarKey = new string('f', 64);
+
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.spokenLocally.Count == 1, "outage notice");
+
+        Assert.Empty(this.sockets[0].Sent);
+        var warning = Assert.Single(this.logger.Lines, line => line.Contains("failed authentication", StringComparison.Ordinal));
+        Assert.DoesNotContain(FakeDialogSocket.TestKey, warning, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -46,6 +46,11 @@ class DeploymentBuildOptionsTests(unittest.TestCase):
         self.assertIn('      DIALOG_TTS_URL: "http://uni-voices:8000"\n', block)
         self.assertNotIn("nvidia", block)
 
+    def test_dialog_sidecar_gets_its_authentication_key_only_from_the_compose_environment(self):
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        block = re.search(r"(?ms)^  dialog:\n(.*?)(?=^  [a-z][\w-]*:|\Z)", compose).group(1)
+        self.assertIn('      CORTEX_DIALOG_KEY: "${CORTEX_DIALOG_KEY:-}"\n', block)
+
     def test_self_update_pulls_the_pinned_dialog_image_before_restarting_the_bridge(self):
         script = (ROOT / "scripts" / "Self-Update.ps1").read_text(encoding="utf-8")
         pull = script.index("--profile voice pull dialog")

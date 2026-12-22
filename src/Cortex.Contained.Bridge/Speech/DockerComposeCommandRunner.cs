@@ -22,6 +22,9 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
     /// <summary>Environment variable compose interpolates into the reranker's <c>LLAMA_API_KEY</c>.</summary>
     internal const string RerankerKeyVariable = "CORTEX_RERANKER_API_KEY";
 
+    /// <summary>Environment variable compose interpolates into the dialog sidecar's authentication secret.</summary>
+    internal const string DialogKeyVariable = "CORTEX_DIALOG_KEY";
+
     /// <summary>Image pull/start can be slow on first run, so allow a generous window.</summary>
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
 
@@ -48,10 +51,12 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
 
     private readonly ILogger<DockerComposeCommandRunner> logger;
     private readonly string composeFilePath;
+    private readonly DialogKeyProvider? dialogKey;
 
-    public DockerComposeCommandRunner(ILogger<DockerComposeCommandRunner> logger)
+    public DockerComposeCommandRunner(ILogger<DockerComposeCommandRunner> logger, DialogKeyProvider? dialogKey = null)
     {
         this.logger = logger;
+        this.dialogKey = dialogKey;
         this.composeFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Cortex",
@@ -119,9 +124,17 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
     /// <inheritdoc />
     public Task<bool> StartDialogAsync(CancellationToken cancellationToken)
         => this.RunCommandAsync(
-            $"compose -f \"{this.composeFilePath}\" --profile voice up -d dialog",
+            DialogUpArguments(this.composeFilePath, recreate: false),
             StartTimeout,
-            cancellationToken);
+            cancellationToken,
+            this.DialogEnvironment());
+
+    internal static string DialogUpArguments(string composeFilePath, bool recreate) =>
+        $"compose -f \"{composeFilePath}\" --profile voice up -d{(recreate ? " --force-recreate" : string.Empty)} dialog";
+
+    /// <summary>The key compose interpolates into the dialog service; null when no provider is registered.</summary>
+    internal Dictionary<string, string>? DialogEnvironment()
+        => this.dialogKey is null ? null : new Dictionary<string, string> { [DialogKeyVariable] = this.dialogKey.GetKey() };
 
     /// <inheritdoc />
     public Task<bool> StopDialogAsync(CancellationToken cancellationToken)
@@ -133,9 +146,10 @@ public sealed partial class DockerComposeCommandRunner : IComposeCommandRunner, 
     /// <inheritdoc />
     public Task<bool> RestartDialogAsync(CancellationToken cancellationToken)
         => this.RunCommandAsync(
-            $"compose -f \"{this.composeFilePath}\" --profile voice restart dialog",
+            DialogUpArguments(this.composeFilePath, recreate: true),
             StartTimeout,
-            cancellationToken);
+            cancellationToken,
+            this.DialogEnvironment());
 
     /// <inheritdoc />
     public Task<bool> IsDialogRunningAsync(CancellationToken cancellationToken)

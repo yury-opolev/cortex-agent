@@ -94,6 +94,12 @@ public sealed record DiscordChannelOptions
     /// <summary>cortex-dialog session endpoint (<c>Discord:Voice:DialogUrl</c>), used with the Pipecat engine.</summary>
     public Uri DialogUri { get; init; } = DefaultDialogUri;
 
+    /// <summary>
+    /// The secret (64 hex characters) shared with cortex-dialog for mutual authentication; set by the Bridge, not by
+    /// configuration. Null: the Pipecat engine refuses to talk to any sidecar.
+    /// </summary>
+    public Func<string>? DialogKey { get; init; }
+
     /// <summary>Starts/restarts cortex-dialog (the Bridge's sidecar lifecycle); set by the Bridge, not by configuration.</summary>
     public Dialog.IDialogRecovery? DialogRecovery { get; init; }
 }

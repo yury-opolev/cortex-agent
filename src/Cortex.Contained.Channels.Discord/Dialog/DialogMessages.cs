@@ -8,6 +8,8 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 /// lib/cortex-dialog; every message of the design is defined even where P0 does not act on it.
 /// </summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(AuthHelloMessage), "auth_hello")]
+[JsonDerivedType(typeof(AuthProofMessage), "auth_proof")]
 [JsonDerivedType(typeof(SessionStartMessage), "session_start")]
 [JsonDerivedType(typeof(SessionEndMessage), "session_end")]
 [JsonDerivedType(typeof(UserStartedSpeakingMessage), "user_started_speaking")]
@@ -25,6 +27,22 @@ namespace Cortex.Contained.Channels.Discord.Dialog;
 [JsonDerivedType(typeof(SpeakMessage), "speak")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
 internal abstract record DialogMessage;
+
+/// <summary>Bridge → dialog: the first frame of a connection; starts the mutual authentication (<see cref="DialogHandshake"/>).</summary>
+internal sealed record AuthHelloMessage(string NonceB) : DialogMessage;
+
+/// <summary>The proof of the shared key: the sidecar sends <see cref="NonceS"/> and <see cref="MacS"/>, the Bridge answers with <see cref="MacB"/>.</summary>
+internal sealed record AuthProofMessage : DialogMessage
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NonceS { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MacS { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MacB { get; init; }
+}
 
 /// <summary>Bridge → dialog: a voice session begins.</summary>
 internal sealed record SessionStartMessage(string SessionId, string? Language) : DialogMessage;

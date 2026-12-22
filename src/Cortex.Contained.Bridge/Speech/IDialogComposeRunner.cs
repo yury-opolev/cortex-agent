@@ -12,7 +12,7 @@ public interface IDialogComposeRunner
     /// <summary>`docker compose --profile voice stop dialog`. Returns true on exit 0.</summary>
     Task<bool> StopDialogAsync(CancellationToken cancellationToken);
 
-    /// <summary>`docker compose --profile voice restart dialog`. Returns true on exit 0.</summary>
+    /// <summary>`up -d --force-recreate dialog`: a restart that also repairs a container started without the current key. Returns true on exit 0.</summary>
     Task<bool> RestartDialogAsync(CancellationToken cancellationToken);
 
     /// <summary>True if the `cortex-dialog` container is currently running.</summary>

@@ -20,6 +20,9 @@ internal interface IDialogSocket : IAsyncDisposable
 
     /// <summary>The next whole message, or null once the peer closed the connection.</summary>
     Task<DialogFrame?> ReceiveAsync(CancellationToken ct);
+
+    /// <summary>Closes the connection to a peer that failed authentication (policy violation). Never throws.</summary>
+    Task RejectAsync(CancellationToken ct);
 }
 
 /// <summary>Production <see cref="IDialogSocket"/> over <see cref="ClientWebSocket"/>.</summary>
@@ -53,6 +56,18 @@ internal sealed class ClientDialogSocket : IDialogSocket
             {
                 return new DialogFrame(result.MessageType == WebSocketMessageType.Text, message.ToArray());
             }
+        }
+    }
+
+    public async Task RejectAsync(CancellationToken ct)
+    {
+        try
+        {
+            await this.socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "authentication failed", ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or OperationCanceledException)
+        {
+            // Already closed or aborted (a handshake timeout aborts the socket).
         }
     }
 

@@ -14,7 +14,6 @@
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Connectors.ConnectorSession": 819,
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Hub.HubClient": 1258,
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Mcp.Actions.SqliteMcpActionStore": 1131,
-  "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Security.SecretManager": 505,
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.SetupHelpers": 576,
   "class-lines:src/Cortex.Contained.Bridge|Cortex.Contained.Bridge.Tenants.TenantEndpoints": 1178,
   "class-lines:src/Cortex.Contained.Channels.Discord|Cortex.Contained.Channels.Discord.DiscordChannel": 855,

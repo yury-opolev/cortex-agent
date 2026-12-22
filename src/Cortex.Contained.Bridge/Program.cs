@@ -627,7 +627,7 @@ if (discordConfig is { Enabled: true })
         var discordOptions = Cortex.Contained.Bridge.Channels.DiscordChannelOptionsReader.Read(
             discordConfig.Settings, builder.Configuration, botToken);
 
-        builder.Services.AddSingleton(sp => discordOptions with { DialogRecovery = sp.GetRequiredService<Cortex.Contained.Bridge.Speech.DialogSidecarLifecycle>() });
+        builder.Services.AddSingleton(sp => Cortex.Contained.Bridge.Speech.DialogSidecarRegistration.Connect(discordOptions, sp.GetRequiredService<Cortex.Contained.Bridge.Speech.DialogSidecarLifecycle>(), secretManager.GetOrCreateDialogKey));
         builder.Services.AddSingleton<DiscordChannel>(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger<DiscordChannel>();
@@ -1022,7 +1022,7 @@ builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.IRerankerComposeRun
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.DanishTtsLifecycle>();
 // Restarts uni-voices / whisper-stt when they report healthy but fail every request
 // (poisoned CUDA context) — otherwise voice stays dead until someone notices by ear.
-Cortex.Contained.Bridge.Speech.DialogSidecarRegistration.AddDialogSidecar(Cortex.Contained.Bridge.Speech.SpeechSidecarRecoveryRegistration.AddSpeechSidecarRecovery(builder.Services));
+Cortex.Contained.Bridge.Speech.DialogSidecarRegistration.AddDialogSidecar(Cortex.Contained.Bridge.Speech.SpeechSidecarRecoveryRegistration.AddSpeechSidecarRecovery(builder.Services), secretManager.GetOrCreateDialogKey);
 builder.Services.AddSingleton<Cortex.Contained.Bridge.Speech.SttSidecarLifecycle>();
 builder.Services.AddSingleton(sp => new Cortex.Contained.Bridge.Speech.EmbeddingsSidecarLifecycle(
     sp.GetRequiredService<Cortex.Contained.Bridge.Speech.IEmbeddingsComposeRunner>(),

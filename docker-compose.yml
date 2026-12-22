@@ -127,7 +127,7 @@ services:
   # starts it with the default Discord:Voice:Engine=pipecat (not with legacy); profiles:[voice] keeps it out of the default
   # up. For local builds, set CORTEX_DIALOG_IMAGE=cortex-dialog:dev before `docker compose build dialog`.
   dialog:
-    image: "${CORTEX_DIALOG_IMAGE:-ghcr.io/yury-opolev/cortex-dialog@sha256:9cf5bd8b2c7df1866bceec199358eca03069a7d951255f5f4b705c07236866f3}"
+    image: "${CORTEX_DIALOG_IMAGE:-ghcr.io/yury-opolev/cortex-dialog@sha256:994d4721a9811fb2a68a15f19bf2dfead8812082730757bd9391439c696cb237}"
     build:
       context: ./lib/cortex-dialog
     container_name: cortex-dialog
@@ -135,6 +135,9 @@ services:
     environment:
       DIALOG_STT_URL: "http://stt:8000"
       DIALOG_TTS_URL: "http://uni-voices:8000"
+      # Secret the Bridge and the sidecar authenticate each other with; the Bridge sets it in the
+      # compose process environment (DPAPI-held). Empty: the sidecar refuses every session.
+      CORTEX_DIALOG_KEY: "${CORTEX_DIALOG_KEY:-}"
     ports:
       - "127.0.0.1:5400:8000"
     networks:

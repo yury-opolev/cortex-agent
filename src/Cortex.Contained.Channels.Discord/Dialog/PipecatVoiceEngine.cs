@@ -277,14 +277,17 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
             await using (socket.ConfigureAwait(false))
             {
                 await socket.ConnectAsync(this.context.Config.DialogUri, ct).ConfigureAwait(false);
-                connectedAt = this.context.Time.GetUtcNow();
-                var connected = new DialogClient(socket);
-                this.audio.Reset();
-                connected.Post(new SessionStartMessage(this.conversationId, null));
-                this.client = connected;
-                this.LogConnected(this.context.Config.DialogUri);
-                await connected.RunAsync(this, ct).ConfigureAwait(false);
-                this.LogDisconnected();
+                if (await this.AuthenticateAsync(socket, ct).ConfigureAwait(false))
+                {
+                    connectedAt = this.context.Time.GetUtcNow();
+                    var connected = new DialogClient(socket);
+                    this.audio.Reset();
+                    connected.Post(new SessionStartMessage(this.conversationId, null));
+                    this.client = connected;
+                    this.LogConnected(this.context.Config.DialogUri);
+                    await connected.RunAsync(this, ct).ConfigureAwait(false);
+                    this.LogDisconnected();
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -308,6 +311,20 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         await this.preemption.DropAsync().ConfigureAwait(false);
 
         return connectedAt is { } at && this.context.Time.GetUtcNow() - at >= DialogOutage.StableAfter;
+    }
+
+    /// <summary>Nothing is sent and nothing from the peer is acted on until it proved the shared key (<see cref="DialogHandshake"/>).</summary>
+    private async Task<bool> AuthenticateAsync(IDialogSocket socket, CancellationToken ct)
+    {
+        var config = this.context.Config;
+        var failure = await DialogHandshake.AuthenticateAsync(socket, config.DialogKey?.Invoke(), this.context.Time, ct).ConfigureAwait(false);
+        if (failure is null)
+        {
+            return true;
+        }
+
+        this.LogAuthenticationFailed(config.DialogUri, failure);
+        return false;
     }
 
     private Task OnUserTurnAsync(UserTurnMessage turn)
@@ -481,6 +498,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: connected to {DialogUri}")]
     private partial void LogConnected(Uri dialogUri);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: cortex-dialog at {DialogUri} failed authentication ({Reason}); nothing was sent to it")]
+    private partial void LogAuthenticationFailed(Uri dialogUri, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: connection closed by cortex-dialog; reconnecting")]
     private partial void LogDisconnected();

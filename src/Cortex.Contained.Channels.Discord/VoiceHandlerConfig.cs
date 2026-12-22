@@ -147,11 +147,15 @@ public sealed record VoiceHandlerConfig
     /// <summary>Starts/restarts cortex-dialog (copied from <see cref="DiscordChannelOptions.DialogRecovery"/>); null: the engine only reconnects.</summary>
     public Dialog.IDialogRecovery? DialogRecovery { get; init; }
 
-    /// <summary>This config with the global voice engine settings of <paramref name="options"/>: the engine, the dialog endpoint and the sidecar recovery.</summary>
+    /// <summary>The secret shared with cortex-dialog (copied from <see cref="DiscordChannelOptions.DialogKey"/>).</summary>
+    public Func<string>? DialogKey { get; init; }
+
+    /// <summary>This config with the global voice engine settings of <paramref name="options"/>: the engine, the dialog endpoint, its key and the sidecar recovery.</summary>
     public VoiceHandlerConfig WithEngine(DiscordChannelOptions options) => this with
     {
         VoiceEngine = options.VoiceEngine,
         DialogUri = options.DialogUri,
+        DialogKey = options.DialogKey,
         DialogRecovery = options.DialogRecovery,
     };
 
