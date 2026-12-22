@@ -8,12 +8,34 @@ internal static class VoiceOutMarker
     /// <summary>"Not a segment-end marker" value of <c>SegmentEndToken</c>.</summary>
     public const long None = -1;
 
-    /// <summary>Writes <paramref name="marker"/> to the playback queue; false when the queue is closed.</summary>
-    public static async Task<bool> ForwardAsync(System.Threading.Channels.ChannelWriter<AudioItem> writer, AudioItem marker, CancellationToken ct)
+    /// <summary>Empties both queues and returns the newest end-of-response / segment-end marker in them.</summary>
+    public static SentenceMsg? DrainUnheard(
+        System.Threading.Channels.ChannelReader<AudioItem> audioQueue, System.Threading.Channels.ChannelReader<SentenceMsg> sentenceQueue)
+    {
+        SentenceMsg? newest = null;
+        while (audioQueue.TryRead(out var audio))
+        {
+            audio.Drain?.TrySetResult();
+            newest = audio.IsMarker
+                ? new SentenceMsg(null, audio.EndOfResponse, SegmentEndToken: audio.SegmentEndToken)
+                : newest;
+        }
+
+        while (sentenceQueue.TryRead(out var queued))
+        {
+            queued.Drain?.TrySetResult();
+            newest = queued is { IsMarker: true, Drain: null } ? queued : newest;
+        }
+
+        return newest;
+    }
+
+    /// <summary>Awaits a write to the playback queue; false when the queue is closed.</summary>
+    public static async Task<bool> QueuedAsync(ValueTask write)
     {
         try
         {
-            await writer.WriteAsync(marker, ct).ConfigureAwait(false);
+            await write.ConfigureAwait(false);
             return true;
         }
         catch (System.Threading.Channels.ChannelClosedException)

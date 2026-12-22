@@ -75,6 +75,9 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// <summary>Test seam: splits a message into the queued sentences.</summary>
     internal Func<string, int, IReadOnlyList<string>> Chunk { get; init; } = SentenceChunker.Split;
 
+    /// <summary>Test seam: the producer took a marker and is about to queue its audio item.</summary>
+    internal Action? MarkerTaken { get; init; }
+
     private readonly VoiceOutDrain drain = new();
 
     /// <summary>Completes when everything enqueued so far has been played (or dropped by a barge-in).</summary>
@@ -238,11 +241,11 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// </summary>
     public Task<PlaybackProgress> StopForBargeInAsync()
     {
-        // New epoch: in-flight + queued audio is now stale and will be dropped
-        // by the loops, but the loops stay alive for the agent's reply.
-        Interlocked.Increment(ref this.bargeInEpoch);
         lock (this.progressLock)
         {
+            // New epoch: in-flight + queued audio is now stale and will be dropped
+            // by the loops, but the loops stay alive for the agent's reply.
+            Interlocked.Increment(ref this.bargeInEpoch);
             string? interrupted = this.currentSentence;
             double ratio = (interrupted is not null && this.currentSentenceTotalFrames > 0)
                 ? (double)this.currentSentenceFramesWritten / this.currentSentenceTotalFrames
@@ -259,20 +262,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
             // Drain anything still queued — definitely not heard. The newest marker is
             // kept: a backchannel replay must still deliver it (a real interrupt never replays).
-            this.drainedMarker = null;
-            while (this.audioQueue.Reader.TryRead(out var audio))
-            {
-                audio.Drain?.TrySetResult();
-                this.drainedMarker = audio.IsMarker
-                    ? new SentenceMsg(null, audio.EndOfResponse, SegmentEndToken: audio.SegmentEndToken)
-                    : this.drainedMarker;
-            }
-
-            while (this.sentenceQueue.Reader.TryRead(out var queued))
-            {
-                queued.Drain?.TrySetResult();
-                this.drainedMarker = queued is { IsMarker: true, Drain: null } ? queued : this.drainedMarker;
-            }
+            this.drainedMarker = VoiceOutMarker.DrainUnheard(this.audioQueue.Reader, this.sentenceQueue.Reader);
 
             // A new response always follows a barge-in; the drained EndOfResponse
             // marker will never reach the producer loop to reset this, so reset it
@@ -338,7 +328,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
     // End-of-response / segment-end markers: forwarded in-band (no synthesis) so playback can react
     // strictly after the last sentence before them. False when the queue closed.
-    private Task<bool> ForwardMarkerAsync(SentenceMsg msg, int epoch, CancellationToken ct)
+    private async Task<bool> ForwardMarkerAsync(SentenceMsg msg, int epoch, CancellationToken ct)
     {
         // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
         if (msg.EndOfResponse)
@@ -347,7 +337,23 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         }
 
         var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken) { Drain = msg.Drain };
-        return VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, marker, ct);
+        this.MarkerTaken?.Invoke();
+
+        // Atomic with a barge-in: a write started before it is drained and kept by it, even when blocked on a full
+        // queue. A marker the barge-in missed is queued again, behind whatever replays the cut sentence.
+        ValueTask write;
+        lock (this.progressLock)
+        {
+            if (this.bargeInEpoch != epoch)
+            {
+                this.sentenceQueue.Writer.TryWrite(msg);
+                return true;
+            }
+
+            write = this.audioQueue.Writer.WriteAsync(marker, ct);
+        }
+
+        return await VoiceOutMarker.QueuedAsync(write).ConfigureAwait(false);
     }
 
     /// <summary>Synthesizes one sentence onto the audio queue; false when the producer should exit.</summary>
@@ -415,7 +421,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             return true;
         }
 
-        if (!await VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, notice, ct).ConfigureAwait(false))
+        if (!await VoiceOutMarker.QueuedAsync(this.audioQueue.Writer.WriteAsync(notice, ct)).ConfigureAwait(false))
         {
             return false;
         }

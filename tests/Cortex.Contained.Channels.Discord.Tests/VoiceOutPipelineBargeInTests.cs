@@ -106,6 +106,68 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task StopForBargeIn_MarkerHeldByABlockedProducer_SurvivesABackchannelReplay()
+    {
+        const int audioQueueCapacity = 64;
+        var tts = new StubTextToSpeech { BytesPerCall = 3840 };
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var p = new VoiceOutPipeline(
+            tts, sink, opts, NullLogger.Instance, onResponsePlaybackComplete: () => completed.TrySetResult());
+
+        // One sentence playing, a full audio queue, and the producer blocked with the end-of-response marker.
+        for (var i = 0; i <= audioQueueCapacity; i++)
+        {
+            p.ReenqueueSentence($"Sentence {i}.");
+        }
+
+        p.MarkEndOfResponse();
+        await sink.WaitForGateAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (tts.CallCount <= audioQueueCapacity && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        await Task.Delay(100);
+
+        await p.StopForBargeInAsync();
+        p.ReenqueueSentence("Sentence 0.");
+        sink.Release();
+
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task StopForBargeIn_BetweenTakingAMarkerAndQueueingIt_DoesNotLoseIt()
+    {
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        VoiceOutPipeline? pipeline = null;
+        var interrupted = 0;
+        await using var p = new VoiceOutPipeline(
+            tts, new RecordingAudioSink(), opts, NullLogger.Instance, onResponsePlaybackComplete: () => completed.TrySetResult())
+        {
+            MarkerTaken = () =>
+            {
+                if (Interlocked.Exchange(ref interrupted, 1) == 0)
+                {
+                    _ = pipeline!.StopForBargeInAsync();
+                    pipeline.ReenqueueSentence("Replayed.");
+                }
+            },
+        };
+        pipeline = p;
+
+        p.MarkEndOfResponse();
+
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, tts.CallCount); // and only after the replayed sentence
+    }
+
+    [Fact]
     public async Task ReenqueueSentence_PlaysItAgain()
     {
         var sink = new RecordingAudioSink();
