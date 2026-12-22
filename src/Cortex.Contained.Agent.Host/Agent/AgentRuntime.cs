@@ -93,6 +93,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly CompactionOrchestrator compaction;
     private readonly SlashCommandHandler slashCommandHandler;
     private readonly IntentComposer intentComposer;
+    private HeldTurnPrefetcher? heldTurns;
 
     /// <summary>Stateless; conversation keys are not always channel ids (voice adds a tenant).</summary>
     private static readonly Tools.ChannelConversationResolver ConversationResolver = new();
@@ -129,6 +130,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
     /// <inheritdoc />
     public void SetMessageArrivedCallback(Action callback) => this.messageArrived = callback;
+
+    /// <summary>Gated preemption of voice turns: held messages start their first LLM call early, released ones reuse it.</summary>
+    private HeldTurnPrefetcher HeldTurns => LazyInitializer.EnsureInitialized(ref this.heldTurns, () => new HeldTurnPrefetcher(
+        this.llmClient, this.sessions, new HeldTurnHooks(this.BuildTurnRequestAsync, this.messageQueue.EnqueueAsync, this.sessionConfig.MaxHistory), TimeProvider.System, this.logger));
 
     private string defaultModel => modelProvider.DefaultModel;
     private int maxTokens = 8192;
@@ -375,7 +380,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             IsVoice = message.IsVoice,
         };
 
-        await this.messageQueue.EnqueueAsync(agentMessage, cancellationToken).ConfigureAwait(false);
+        await this.HeldTurns.EnqueueAsync(message.Held, agentMessage, cancellationToken).ConfigureAwait(false);
 
         this.LogMessageEnqueued(message.ConversationId, correlationId);
 
@@ -1075,23 +1080,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         for (var round = 0; round < MaxToolRounds; round++)
         {
-            // Build the LLM request with tool definitions
-            var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
-            var requestId = Guid.NewGuid().ToString("N");
-
+            var request = await this.BuildTurnRequestAsync(session, channelId, isVoice, toolDefinitions, cancellationToken).ConfigureAwait(false);
             reply.CountRound();
-
-            var request = new LlmCompletionRequest
-            {
-                Model = this.defaultModel,
-                Messages = messages,
-                Temperature = this.temperature,
-                MaxTokens = TokenLimits.ResolveMaxOutput(this.modelProvider),
-                RequestId = requestId,
-                ConversationId = session.ConversationId,
-                Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
-                ReasoningEffort = this.reasoningEffort,
-            };
 
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
             if (streamed.Outcome == StreamOutcome.RetryAfterCompaction)
@@ -1249,6 +1239,27 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         return new TurnOutcome(finalText, deliveredToConversation, [.. turnContext.ProactiveMessages.Collected.Select(p => p.ChannelId)]);
     }
 
+    /// <summary>The LLM request of a turn's round: the assembled prompt with the conversation's tools.</summary>
+    private Task<LlmCompletionRequest> BuildTurnRequestAsync(AgentSession session, string channelId, bool isVoice, CancellationToken cancellationToken)
+        => this.BuildTurnRequestAsync(session, channelId, isVoice, this.toolRegistry.GetDefinitionsForConversation(session.ConversationId), cancellationToken);
+
+    private async Task<LlmCompletionRequest> BuildTurnRequestAsync(
+        AgentSession session, string channelId, bool isVoice, IReadOnlyList<LlmToolDefinition> toolDefinitions, CancellationToken cancellationToken)
+    {
+        var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
+        return new LlmCompletionRequest
+        {
+            Model = this.defaultModel,
+            Messages = messages,
+            Temperature = this.temperature,
+            MaxTokens = TokenLimits.ResolveMaxOutput(this.modelProvider),
+            RequestId = Guid.NewGuid().ToString("N"),
+            ConversationId = session.ConversationId,
+            Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
+            ReasoningEffort = this.reasoningEffort,
+        };
+    }
+
     /// <summary>Closes a still-open voice reply, then records the outcome of a directed turn (an empty final text sends nothing).</summary>
     private async Task SettleReplyAsync(
         ReplyObligation reply,
@@ -1318,7 +1329,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         latency.MarkLlmRequestStart();
 
-        await foreach (var chunk in this.llmClient.StreamCompleteAsync(request, cancellationToken).ConfigureAwait(false))
+        await foreach (var chunk in this.HeldTurns.StreamAsync(request, session, cancellationToken).ConfigureAwait(false))
         {
             if (chunk.ErrorMessage is not null)
             {
@@ -2392,7 +2403,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         if (result.IsValid)
         {
-            var changedFields = DescribeChangedFields(oldConfig, config);
+            var changedFields = SystemPromptConfigDiff.ChangedFields(oldConfig, config);
             var newFingerprint = this.systemPromptStore?.Fingerprint() ?? "default";
             this.LogSystemPromptUpdated(changedFields, oldFingerprint, newFingerprint, result.Warnings.Count);
         }
@@ -2417,47 +2428,6 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice)
             .ConfigureAwait(false);
         return messages.FirstOrDefault(m => m.Role == "system")?.Content ?? string.Empty;
-    }
-
-    /// <summary>
-    /// Compares the old and new system-prompt configs field-by-field for the audit log.
-    /// Returns a comma-separated list of changed field names, or "none" if identical.
-    /// </summary>
-    private static string DescribeChangedFields(
-        Contracts.SystemPrompt.SystemPromptConfig oldConfig, Contracts.SystemPrompt.SystemPromptConfig newConfig)
-    {
-        var changed = new List<string>();
-        if (!string.Equals(oldConfig.MainTemplate, newConfig.MainTemplate, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.MainTemplate));
-        }
-
-        if (!string.Equals(oldConfig.SubagentTemplate, newConfig.SubagentTemplate, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.SubagentTemplate));
-        }
-
-        if (!string.Equals(oldConfig.VoiceMode, newConfig.VoiceMode, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.VoiceMode));
-        }
-
-        if (!string.Equals(oldConfig.CodingRelay, newConfig.CodingRelay, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.CodingRelay));
-        }
-
-        if (!string.Equals(oldConfig.CodingRelayAutonomous, newConfig.CodingRelayAutonomous, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.CodingRelayAutonomous));
-        }
-
-        if (!string.Equals(oldConfig.SubagentInstructions, newConfig.SubagentInstructions, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.SubagentInstructions));
-        }
-
-        return changed.Count > 0 ? string.Join(",", changed) : "none";
     }
 
     /// <summary>
