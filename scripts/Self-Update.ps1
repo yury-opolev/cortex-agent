@@ -525,6 +525,10 @@ try {
     # the Bridge's 60 s `compose up dialog` never waits on a download. Best effort: the legacy engine needs none.
     Say "pulling the pinned cortex-dialog image..."
     & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') --profile voice pull dialog 2>&1 | ForEach-Object { Say "docker: $_" 'Gray' }
+    # cortex-stt is pinned by digest too; the Bridge's `compose up -d stt` recreates it when the pin changed
+    # (e.g. a promoted STT backend). Pre-pull so that recreate never waits on a multi-GB download.
+    Say "pulling the pinned cortex-stt image..."
+    & docker compose -f (Join-Path $repoRoot 'docker-compose.yml') --profile voice pull stt 2>&1 | ForEach-Object { Say "docker: $_" 'Gray' }
     $global:LASTEXITCODE = 0
 
     # --- 7. Deploy: containers, then MSIX ------------------------------------
