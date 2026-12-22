@@ -49,7 +49,7 @@ cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collecto
               enrollment wizard running? capture only, cancel the turn
               else /voice-record tap, sticky language, speaker verification (fail-open, 1.5 s)
               → rejected: cancel {turnId}; passed: dispatch → agent (discord-voice-<tenant>)
-   agent stream: AcceptTextChunk → agent_text, pre-tool segment → agent_tool_started, final → agent_done
+   agent stream: chunks → agent_text, pre-tool segment or tool start → agent_tool_started, final → agent_done
         → TTS (uni-voices; first chunk at a clause mark ≥ 30 chars, then sentences, en/ru by script)
         → PlaybackGate (≤ 0.2 s ahead of real time) → 48 kHz PCM ─► Bridge → Opus
    a tool round silent for 1.5 s → one cached cue ("One moment." / "Секунду.")
@@ -92,8 +92,29 @@ unreachable (at join or mid-session) the Bridge says "I can't hear you right now
 (`docker compose restart dialog`), and reconnects after 1, 2, 4, 8, 16, 30, 30, 30 s, restarting it
 once more on the fourth attempt; then it gives up until the owner joins again. A turn lost with the
 socket is aborted. A generation interrupted during a tool round is discarded until its completion
-(the agent always completes such a reply); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation (the agent sends no completion for an aborted one), ends the discard and dispatches the turn; agent output is ignored until the turn reaches the agent, so an in-flight chunk of the old generation is not taken for it. The turn's audio is cut from the microphone buffer on arrival, before any hold. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
+(the agent always completes a directed voice turn); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation, ends the discard and dispatches the turn; agent output is ignored until the turn reaches the agent, so an in-flight chunk of the old generation is not taken for it. A held turn the user speaks over (the sidecar reports it interrupted) keeps its words: they are put in front of the next turn's, or dispatched alone when the discard ends and no turn followed. The turn's audio is cut from the microphone buffer on arrival, before any hold. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
 joins, the warm-up also starts cortex-dialog if it is not running.
+
+## Which output belongs to which turn
+
+Every turn is dispatched with its own correlation id (`InboundMessage` property `correlationId`,
+passed on by `HubMessageDispatcher`), and the agent's chunks, tool starts and completions carry it
+back. Only output with the current turn's id is that turn's. Output of another generation in the
+conversation (a subagent or coding-agent follow-up) is collected and sent as `speak`; output of an
+interrupted turn is dropped. A voice message merged into a running turn takes over that turn's
+correlation id. A started tool (`OnToolExecution`) is reported as `agent_tool_started` even without a
+lead-in sentence.
+
+A voice turn always ends:
+
+- The agent ends a directed voice turn with a completion even when it has nothing to say (empty last
+  round, LLM error). An aborted generation's completion is marked `IsAborted`: it ends only the turn
+  with its correlation id, and the legacy engine ignores it.
+- A message the Bridge could not send to the agent is completed by the Bridge with an empty reply.
+- A dispatched turn with no completion after 120 s is finished by the engine (logged); a later answer
+  is spoken as `speak`.
+
+A tool cue playing before any reply text does not count as the reply having been heard.
 
 ## Gated preemption (P3)
 

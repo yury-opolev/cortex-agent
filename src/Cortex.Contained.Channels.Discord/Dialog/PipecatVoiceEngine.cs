@@ -30,6 +30,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private readonly DialogUserTurns userTurns;
     private readonly DialogPreemption preemption;
     private readonly ForeignReplies foreign = new();
+    private readonly CarriedWords carried = new();
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
@@ -332,13 +333,16 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
-    private async Task StartTurnAsync(DecidedTurn decided)
+    private async Task StartTurnAsync(DecidedTurn next)
     {
+        var decided = this.carried.Merge(next);
         var turn = decided.Turn;
         this.turns.Begin(turn.TurnId, this.userTurns.CorrelationOf(turn.TurnId));
         var discarded = this.turns.WaitDiscardEndAsync();
         if (!discarded.IsCompleted && this.sessionCts is { } cts)
         {
+            this.carried.Wait(decided);
+
             // Off the receive loop: it must keep handling the sidecar's messages and audio meanwhile.
             _ = this.HandleAfterDiscardAsync(decided, discarded, cts.Token);
             return;
@@ -365,7 +369,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
                 this.turns.EndAbortedDiscard();
             }
 
-            if (this.turns.CurrentTurnId == turn.TurnId)
+            if (this.carried.TryTake(turn.TurnId) || this.turns.CurrentTurnId == turn.TurnId)
             {
                 await this.HandleUserTurnAsync(decided).ConfigureAwait(false);
             }
@@ -421,7 +425,10 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     }
 
     private Task OnInterruptedAsync(InterruptedMessage interrupted)
-        => this.EndTurnAsync(interrupted.TurnId, interrupted.PlayedText, interrupted.Cue, interrupted.FalseInterrupts);
+    {
+        this.carried.SpokenOver(interrupted.TurnId);
+        return this.EndTurnAsync(interrupted.TurnId, interrupted.PlayedText, interrupted.Cue, interrupted.FalseInterrupts);
+    }
 
     /// <summary>
     /// The user took the floor (or the sidecar went away) during the turn: abort or discard the generation, keep what
