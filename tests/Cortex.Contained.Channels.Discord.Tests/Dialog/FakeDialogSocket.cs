@@ -17,6 +17,8 @@ internal sealed class FakeDialogSocket : IDialogSocket
 
     public bool Disposed { get; private set; }
 
+    public Exception? DisposeError { get; init; }
+
     public IReadOnlyList<DialogMessage> SentMessages
         => [.. this.Sent.Where(frame => frame.IsText).Select(frame => DialogClient.Parse(frame.Data.Span)!)];
 
@@ -53,7 +55,7 @@ internal sealed class FakeDialogSocket : IDialogSocket
     public ValueTask DisposeAsync()
     {
         this.Disposed = true;
-        return ValueTask.CompletedTask;
+        return this.DisposeError is { } error ? ValueTask.FromException(error) : ValueTask.CompletedTask;
     }
 }
 

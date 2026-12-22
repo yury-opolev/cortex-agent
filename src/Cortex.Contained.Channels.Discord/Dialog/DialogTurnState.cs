@@ -80,12 +80,15 @@ internal sealed class DialogTurnState
         }
     }
 
-    /// <summary>Audio of the turn started playing.</summary>
+    /// <summary>
+    /// Audio of the turn started playing. Audio before any reply text reached the turn is the sidecar's cue, not
+    /// the reply: it does not make the reply heard.
+    /// </summary>
     public void OnAudible(string? id)
     {
         lock (this.gate)
         {
-            this.audible |= id is not null && id == this.turnId;
+            this.audible |= this.replied && id is not null && id == this.turnId;
         }
     }
 

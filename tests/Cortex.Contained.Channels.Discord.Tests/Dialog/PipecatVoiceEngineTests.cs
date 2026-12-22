@@ -20,6 +20,9 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private readonly FakeRecovery recovery = new();
     private Exception? connectError;
     private int failingConnections;
+    private Exception? factoryError;
+    private Exception? disposeError;
+    private int factoryCalls;
     private volatile bool enrolling;
     private int ownerHeard;
     private readonly FixedVerifier verifier;
@@ -66,7 +69,16 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
     private FakeDialogSocket NextSocket()
     {
-        var socket = new FakeDialogSocket { ConnectError = this.sockets.Count < this.failingConnections ? this.connectError : null };
+        if (Interlocked.Increment(ref this.factoryCalls) == 1 && this.factoryError is { } error)
+        {
+            throw error;
+        }
+
+        var socket = new FakeDialogSocket
+        {
+            ConnectError = this.sockets.Count < this.failingConnections ? this.connectError : null,
+            DisposeError = this.sockets.Count == 0 ? this.disposeError : null,
+        };
         lock (this.sockets)
         {
             this.sockets.Add(socket);
@@ -336,6 +348,43 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         Assert.Contains(this.logger.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
         Assert.DoesNotContain(this.logger.Lines, l => l.Contains("boom", StringComparison.Ordinal));
     }
+    [Fact]
+    public async Task ASocketFactoryThatThrows_IsRetried()
+    {
+        this.factoryError = new InvalidOperationException("no socket");
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+
+        await this.AdvanceUntilAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start after the retry");
+    }
+
+    [Fact]
+    public async Task ASocketThatFailsToDispose_IsReplaced()
+    {
+        this.disposeError = new InvalidOperationException("dispose");
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "first session_start");
+
+        this.sockets[0].Close();
+
+        await this.AdvanceUntilAsync(() => this.sockets.Count == 2 && this.sockets[1].SentMessages.Count == 1, "second session_start");
+    }
+
+    [Fact]
+    public async Task ACueHeardBeforeTheReply_DoesNotMakeAnUnplayedReplyHeard()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentSegmentEnd();
+        this.Socket.Receive(new BotStartedSpeakingMessage("t1"));
+        await Task.Delay(50);
+        this.engine.OnAgentText("Logged.");
+        this.engine.OnAgentDone();
+
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty, Cue: true));
+
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "unheard reply reported");
+        Assert.Equal(string.Empty, this.interrupted[0].PlayedText);
+    }
+
     [Fact]
     public async Task OwnerAudio_IsStreamedAs16kMonoFrames_UntilTheStreamEnds()
     {
