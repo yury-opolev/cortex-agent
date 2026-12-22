@@ -1,0 +1,50 @@
+{
+  "clips": {
+    "speech": 58,
+    "nonSpeech": 12
+  },
+  "endOfSpeechToUserTurnMs": {
+    "n": 58,
+    "median": 1274,
+    "p90": 1406
+  },
+  "endOfSpeechToCandidateMs": {
+    "n": 7,
+    "median": 798,
+    "p90": 850
+  },
+  "endOfSpeechToConfirmedMs": {
+    "n": 6,
+    "median": 1144,
+    "p90": 2683
+  },
+  "endOfSpeechToFirstAudioMs": {
+    "n": 58,
+    "median": 2980,
+    "p90": 3123
+  },
+  "preemption": {
+    "candidates": 7,
+    "confirmed": 6,
+    "resumed": 1,
+    "reopened": 0,
+    "confirmedShare": 0.103,
+    "unresolved": []
+  },
+  "legacyEndOfSpeechToTranscriptMs": 4456,
+  "gateTargetMs": 2674,
+  "lostTurns": [],
+  "falseTurns": [],
+  "gatePassed": false,
+  "bargeIn": {
+    "backchannels": 7,
+    "falseInterruptions": [],
+    "falseInterruptionRate": 0.0,
+    "resumes": 7,
+    "interruptions": 8,
+    "missedInterruptions": [
+      "interruption Стоп."
+    ],
+    "passed": false
+  }
+}
