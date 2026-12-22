@@ -215,6 +215,7 @@ If headroom is still under 1 GB after P1, the reranker moves to CPU. It is not o
   - ≥ 15% lower latency or peak memory.
 - Build the evaluation corpus from the opt-in voice-sample capture (`CaptureVoiceSamples`), run the gate, and switch `WHISPER_BACKEND=ctranslate2` if it passes.
 - If it fails on latency, evaluate Parakeet TDT v3 (multilingual) as a second candidate through the same gate. Russian quality must be shown, not assumed.
+- Status 2026-12-22: the CTranslate2 candidate failed the gate (Russian accuracy and non-speech hallucination regressions, `docs/stt-backend-evaluation.md`); Transformers stays, and no second candidate has been evaluated.
 
 ### 4.6 Warm-up
 
@@ -266,6 +267,11 @@ Binary frames carry PCM in both directions. Every message carries `turnId` when 
 | **P2 Production engine** | Full control protocol, voice-id, proactive `speak`, interruption history, fallback, sidecar lifecycle in the Bridge and Self-Update, docs | Full test suites, one week live: §2 targets except the preemption share |
 | **P3 Gated preemption** | Held mode in the agent and Bridge, `turn_confirmed` / `turn_resumed` | No tool ever runs on an unconfirmed turn (tests); median improves further |
 | **P4 Cleanup** | After two stable weeks: remove the legacy turn logic and the engine switch | — |
+
+Status 2026-12-22:
+- P1: the STT gate failed and is documented (§4.5).
+- P3: built; the offline gate is only partly met — no lost, false or unresolved turns, but too few candidates and no median latency gain (`docs/superpowers/results/2026-12-21-voice-p3-offline-gate.md`).
+- P4: `pipecat` is the default; removing the legacy engine (P4b, `docs/voice-dialog-engine.md`) is pending.
 
 ## 9. Testing
 

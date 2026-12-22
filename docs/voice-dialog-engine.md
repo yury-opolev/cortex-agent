@@ -54,18 +54,25 @@ cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collecto
    agent stream: chunks → agent_text, pre-tool segment or tool start → agent_tool_started, final → agent_done
         → TTS (uni-voices; first chunk at a clause mark ≥ 30 chars, then sentences, en/ru by script)
         → PlaybackGate (≤ 0.2 s ahead of real time) → 48 kHz PCM ─► Bridge → Opus
-   a tool round silent for 1.5 s → one cached cue ("One moment." / "Секунду.")
+   a tool round (the agent's `OnToolExecution` start, forwarded as agent_tool_started, or a pre-tool
+        segment) closes the response so a lead-in is spoken; nothing audible 1.5 s later → one cached cue
+        per turn ("One moment." / "Секунду.")
    speech over the reply → reply paused; a floor word (stop/wait/no/стоп/нет), ≥ 2 words or ≥ 0.7 s → interrupted {playedText}
         → Bridge aborts the generation (or, in a tool round, discards it to its completion)
         and records what was heard (OnTurnInterrupted, "…"; a reply that reached the turn but never
         started playing is reported with empty playedText, and the agent replaces it in history and in
-        the stored row with "[nothing was heard: …]"); otherwise the reply resumes and the
+        the stored row with "[nothing was heard: …]"; memory extraction gets the same text as history);
+        otherwise the reply resumes and the
         backchannel (an utterance of only uh-huh/yeah/угу/да да…, classified as a whole, not by word
         count) is not a turn; noise while the agent is still thinking (bot silent, tool round) holds
         the gate and interrupts only on a transcript, so it cannot lose the reply
    proactive speech (greeting, reminders, ring drain, error notices, wizard prompts) → speak
         → played when no user turn is open, no agent turn active and nothing plays
 ```
+
+The Bridge's own TTS still speaks what the sidecar cannot: the greeting when the sidecar is not yet
+connected at join, and the notices. While it does, the engine holds its `speak` requests and the
+sidecar's audio (`LocalSpeechTurns`), so two utterances are never mixed.
 
 Discord sends nothing while the user is silent; the Bridge keeps sending silence frames so the
 VAD and Smart Turn see the silence in real time, and both sides number the audio the same way.
@@ -159,7 +166,7 @@ A voice turn always ends:
 
 - The agent ends a directed voice turn with a completion even when it has nothing to say (empty last
   round, LLM error). An aborted generation's completion is marked `IsAborted`: it ends only the turn
-  with its correlation id, and the legacy engine ignores it.
+  with its correlation id; the legacy engine only drops the reply's unspoken text and leaves its tool turn.
 - A message the Bridge could not send to the agent is completed by the Bridge with an empty reply.
 - A dispatched turn with no completion after 120 s is finished by the engine (logged); a later answer
   is spoken as `speak`.
@@ -274,8 +281,9 @@ utterances per language over a long reply; the P2 gate additionally needs no fal
 for a preemptive turn (the agent answers a candidate only after its `turn_confirmed`). The report adds
 end of speech → candidate and → confirmation, and `preemption` (candidates, confirmed, resumed,
 reopened, unresolved). The P3 gate also requires every candidate to be confirmed or resumed. Run it
-once more against a sidecar with `DIALOG_PREEMPTION=false` for the reference. The P3 results go to
-`docs/superpowers/results/2026-12-21-voice-p3-offline-gate.md` once the gate has been run.
+once more against a sidecar with `DIALOG_PREEMPTION=false` for the reference. P3 results (not passed:
+correct, but too few candidates for a latency gain):
+[2026-12-21-voice-p3-offline-gate.md](superpowers/results/2026-12-21-voice-p3-offline-gate.md).
 
 ## P4b: legacy removal (follow-up, added 2026-12-22)
 
@@ -304,14 +312,15 @@ only if no rollback to `legacy` was needed), delete the following. The list was 
 - Barge-in: `VoiceTurnArbiter` (+ callbacks), `TurnDecision`, `TurnEvent`, `TurnAction`, `ConversationPhase`,
   `IInterruptClassifier`, `HeuristicInterruptClassifier`, `InterruptClass`, `BackchannelLexicon`,
   `BargeInClassifierMode`.
-- Reply text: `VoiceReplyStream`, `SentenceAccumulator`.
+- Reply text: `VoiceReplyStream`, `SentenceAccumulator`, `VoiceReplyAbort` (+ `AbortReply`).
 - Tests: `BargeInIntegrationTests`, `BargeInConfigTests`, `VoiceTurnArbiterTests`, `TurnDecisionTests`,
   `TurnDetection/*` and `Fixtures/turn-detection`, and the tests named after the classes above.
 
 **`VoiceOutPipeline`: shrink, don't delete.** It still speaks local notices and is the fallback when the
 engine cannot speak. Unused without legacy: `StopForBargeInAsync`, `ReenqueueSentence`, the barge-in epoch and
 progress accounting, `MarkSegmentEnd` / `SegmentPlaybackReached` / `EnqueueSequence`, `MarkEndOfResponse` /
-`onResponsePlaybackComplete` and the markers in `VoiceOutMessages.cs` (`SpeakProactiveAsync` still calls
+`onResponsePlaybackComplete` and the end-of-response / segment-end markers in `VoiceOutMessages.cs` (the drain
+point `Drained` stays: the engine waits on it) (`SpeakProactiveAsync` still calls
 `MarkEndOfResponse`, only for the arbiter); `VoiceOutPipelineBargeInTests` accordingly.
 
 **Speech** (only the legacy engine uses them)
