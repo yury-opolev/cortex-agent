@@ -53,6 +53,31 @@ Omit `-Corpus open` for the synthetic corpus. The open corpus takes roughly an h
 - Output folder: `%LOCALAPPDATA%\Cortex\stt-eval\<timestamp>\` with `base.json`, `cand.json`,
   `report.json`, `evaluation-meta.json`. Exit code 0 passed, 1 gate failed, 2 unusable input.
 
+### Tolerance policy (opt-in) and re-judging
+
+By default the gate is strict: any WER, hallucination or alignment regression fails. `-Tolerance`
+passes `--tolerance` to `compare` (needs the whisper-stt gate with that flag) and records
+`gateTolerance` in `evaluation-meta.json`:
+
+- per-language WER may regress by at most +0.005 absolute and the non-speech hallucination rate
+  by at most +0.10 absolute; these are listed in `gate.tolerated` (e.g. `accuracy_regression:en`)
+  instead of failing. Larger regressions fail as before; speech hallucination and alignment stay strict.
+- when anything was tolerated, every language's p50 must be at least 30 % faster
+  (`insufficient_improvement_for_tolerance` otherwise), no latency may regress and p95 must still
+  be at least 15 % faster. Memory cannot carry tolerance.
+- recorded in `policy.tolerance` and `gate.waivers` (`tolerance`).
+
+To re-judge an existing run with the checked-out gate code (no corpus, no runs, `cortex-stt`
+untouched, candidate image unchanged):
+
+```powershell
+.\scripts\Invoke-SttBackendEvaluation.ps1 -CompareOnly -Tolerance -OutDir "$env:LOCALAPPDATA\Cortex\stt-eval\<timestamp>"
+```
+
+This runs only `compare` inside the evaluated candidate image with `lib\whisper-stt\evaluation`
+bind-mounted read-only over `/app/evaluation`, then adds `gateTolerance`, `rejudgedUtc` and
+`gateSource` (the whisper-stt submodule commit) to `evaluation-meta.json`; image ids are kept.
+
 ## Promote (only when the gate passed)
 
 ```powershell
@@ -61,7 +86,8 @@ Omit `-Corpus open` for the synthetic corpus. The open corpus takes roughly an h
 
 It refuses unless the report passed for a ctranslate2 candidate, the candidate is a released
 `ghcr.io/yury-opolev/whisper-stt` image, the pulled image has the evaluated image id, and the
-image's `WHISPER_BACKEND` is `ctranslate2`. It then rewrites only the stt `image:` digest and the
+image's `WHISPER_BACKEND` is `ctranslate2`. If the gate passed with tolerated regressions
+(`gate.tolerated`), they are printed prominently before promoting. It then rewrites only the stt `image:` digest and the
 local-build backend default in `docker-compose.yml`. Commit, then deploy with
 `.\scripts\Self-Update.ps1 -Schedule -SkipPull`; the Bridge recreates `cortex-stt` on the new
 digest at startup (the script already pulled it, so the 60 s start window is enough).

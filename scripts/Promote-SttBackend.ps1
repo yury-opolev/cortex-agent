@@ -52,6 +52,13 @@ if ($report.promotionEvidence -ne $true -or $report.gate.passed -ne $true -or $r
     throw "refusing: the report is not ctranslate2 promotion evidence (reasons: $($report.gate.reasons -join ', '))"
 }
 
+$tolerated = @($report.gate.tolerated)
+if ($tolerated.Count -gt 0) {
+    Write-Host '*** TOLERATED REGRESSIONS (gate passed under --tolerance) ***' -ForegroundColor Yellow
+    foreach ($item in $tolerated) { Write-Host "    $item" -ForegroundColor Yellow }
+    Write-Host '*** Accepted only because every language p50 is >=30% faster; review before promoting. ***' -ForegroundColor Yellow
+}
+
 $image = [string]$meta.candidateImage
 if (-not $image.StartsWith("${releasedRepository}:") -and -not $image.StartsWith("${releasedRepository}@")) {
     throw "refusing: only a released $releasedRepository image can be pinned (evaluated: $image)"

@@ -18,6 +18,13 @@
     5. Runs `compare --memory-unmeasured-ok` inside the candidate image: Docker Desktop/WSL
        cannot read per-process GPU memory, so memory is recorded as unmeasured and only the
        latency improvement can carry promotion (the waiver is written into the report).
+    -Tolerance adds `compare --tolerance` (bounded WER / non-speech tolerance, see
+    docs/stt-backend-evaluation.md) and records gateTolerance in evaluation-meta.json.
+    -CompareOnly -OutDir <existing run> re-judges base.json/cand.json already in OutDir: no corpus,
+    no runs, cortex-stt untouched. Only compare runs, inside the candidate image with the host's
+    lib\whisper-stt\evaluation bind-mounted read-only over /app/evaluation, so the checked-out gate
+    code judges the existing runs. Image ids are kept; gateTolerance, rejudgedUtc and gateSource
+    (whisper-stt submodule commit) are added to evaluation-meta.json.
     Writes base.json, cand.json, report.json and evaluation-meta.json (image ids, corpus, waiver)
     to -OutDir. Exit code is compare's: 0 passed, 1 gate failed, 2 unusable input.
 
@@ -28,6 +35,8 @@
     .\scripts\Invoke-SttBackendEvaluation.ps1 -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.9-ct2
 .EXAMPLE
     .\scripts\Invoke-SttBackendEvaluation.ps1 -Corpus open -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.10-ct2
+.EXAMPLE
+    .\scripts\Invoke-SttBackendEvaluation.ps1 -CompareOnly -OutDir $env:LOCALAPPDATA\Cortex\stt-eval\<run> -Tolerance
 .EXAMPLE
     .\scripts\Invoke-SttBackendEvaluation.ps1 -DryRun
 #>
@@ -42,6 +51,8 @@ param(
     [string]$Language = 'auto',
     [string]$SttContainer = 'cortex-stt',
     [switch]$Rebuild,
+    [switch]$Tolerance,
+    [switch]$CompareOnly,
     [switch]$DryRun
 )
 
@@ -93,6 +104,44 @@ function Invoke-Evaluation([string]$Image, [string]$Backend, [string[]]$Command,
     Invoke-Docker $dockerArgs -AllowFailure:$AllowFailure
 }
 
+function Get-CompareArguments {
+    $compare = @('compare', '--baseline', '/out/base.json', '--candidate', '/out/cand.json', '--report', '/out/report.json', '--memory-unmeasured-ok')
+    if ($Tolerance) { $compare += '--tolerance' }
+    return $compare
+}
+
+function Write-GateVerdict {
+    $reportPath = Join-Path $OutDir 'report.json'
+    if (Test-Path $reportPath) {
+        $gate = (Get-Content -Raw $reportPath | ConvertFrom-Json).gate
+        $verdict = if ($gate.passed) { 'PASSED' } else { 'FAILED: ' + ($gate.reasons -join ', ') }
+        Write-Host "STT gate $verdict (memory: $($gate.memoryEvidence)); report: $reportPath"
+        if ($gate.tolerated -and @($gate.tolerated).Count -gt 0) { Write-Host "Tolerated regressions: $(@($gate.tolerated) -join ', ')" -ForegroundColor Yellow }
+    }
+}
+
+if ($CompareOnly) {
+    $metaPath = Join-Path $OutDir 'evaluation-meta.json'
+    foreach ($name in 'base.json', 'cand.json', 'evaluation-meta.json') {
+        if (-not $DryRun -and -not (Test-Path (Join-Path $OutDir $name))) { throw "-CompareOnly needs an existing -OutDir with $name (missing in $OutDir)" }
+    }
+    $meta = if ($DryRun -and -not (Test-Path $metaPath)) { [pscustomobject]@{ candidateImage = $CandidateImage } } else { Get-Content -Raw $metaPath | ConvertFrom-Json }
+    $judgeImage = [string]$meta.candidateImage
+    $gateSource = if ($DryRun) { 'dry-run' } else { (& git -C $source rev-parse HEAD).Trim() }
+    $dockerArgs = @('run', '--rm', '-e', 'WHISPER_BACKEND=ctranslate2', '-v', "${OutDir}:/out",
+        '-v', "$(Join-Path $source 'evaluation'):/app/evaluation:ro", '--entrypoint', 'python', $judgeImage, '-m', 'evaluation') + (Get-CompareArguments)
+    Invoke-Docker $dockerArgs -AllowFailure
+    $code = $LASTEXITCODE
+    if (-not $DryRun) {
+        $meta | Add-Member -NotePropertyName gateTolerance -NotePropertyValue ([bool]$Tolerance) -Force
+        $meta | Add-Member -NotePropertyName rejudgedUtc -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
+        $meta | Add-Member -NotePropertyName gateSource -NotePropertyValue $gateSource -Force
+        $meta | ConvertTo-Json | Set-Content -Path $metaPath -Encoding utf8
+        Write-GateVerdict
+    }
+    exit $code
+}
+
 $manifest = Join-Path $CorpusDir 'manifest.json'
 if (-not (Test-Path $manifest)) {
     $builder = Join-Path $source "scripts\build_${Corpus}_corpus.py"
@@ -118,7 +167,7 @@ try {
     Invoke-Evaluation $CandidateImage 'ctranslate2' @('validate', '--manifest', '/corpus/manifest.json')
     Invoke-Evaluation $BaselineImage 'transformers' @('run', '--manifest', '/corpus/manifest.json', '--out', '/out/base.json', '--language', $Language) -Gpu
     Invoke-Evaluation $CandidateImage 'ctranslate2' @('run', '--manifest', '/corpus/manifest.json', '--out', '/out/cand.json', '--language', $Language) -Gpu
-    Invoke-Evaluation $CandidateImage 'ctranslate2' @('compare', '--baseline', '/out/base.json', '--candidate', '/out/cand.json', '--report', '/out/report.json', '--memory-unmeasured-ok') -AllowFailure
+    Invoke-Evaluation $CandidateImage 'ctranslate2' (Get-CompareArguments) -AllowFailure
     $code = $LASTEXITCODE
 }
 finally {
@@ -137,13 +186,9 @@ $meta = [ordered]@{
     syntheticCorpus = $synthetic
     language = $Language
     memoryWaiver = 'memory_unmeasured_ok'
+    gateTolerance = [bool]$Tolerance
 }
 $meta | ConvertTo-Json | Set-Content -Path (Join-Path $OutDir 'evaluation-meta.json') -Encoding utf8
 
-$reportPath = Join-Path $OutDir 'report.json'
-if (Test-Path $reportPath) {
-    $gate = (Get-Content -Raw $reportPath | ConvertFrom-Json).gate
-    $verdict = if ($gate.passed) { 'PASSED' } else { 'FAILED: ' + ($gate.reasons -join ', ') }
-    Write-Host "STT gate $verdict (memory: $($gate.memoryEvidence)); report: $reportPath"
-}
+Write-GateVerdict
 exit $code
