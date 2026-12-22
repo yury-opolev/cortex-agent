@@ -34,6 +34,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private readonly ForeignReplies foreign = new();
     private readonly CarriedWords carried = new();
     private readonly DialogSpeechHealth speech;
+    private readonly LocalSpeechTurns localSpeech;
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
@@ -50,6 +51,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         this.userTurns = new DialogUserTurns(context, this.audio);
         this.preemption = new DialogPreemption(context, this.userTurns, this.telemetry);
         this.speech = new DialogSpeechHealth(context);
+        this.localSpeech = new LocalSpeechTurns(context);
         this.conversationId = DiscordVoiceHandler.VoiceConversationId(context.Config.TenantId);
     }
 
@@ -171,12 +173,25 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     public bool TrySpeak(string text, string? language)
     {
-        if (this.client is not { } connected)
+        if (this.client is null)
         {
             return false;
         }
 
-        connected.Post(new SpeakMessage(Guid.NewGuid().ToString("N")[..8], text, language));
+        var message = new SpeakMessage(Guid.NewGuid().ToString("N")[..8], text, language);
+        this.localSpeech.Run(
+            () =>
+            {
+                if (this.client is { } connected)
+                {
+                    connected.Post(message);
+                }
+                else
+                {
+                    this.context.Handler.SpeakLocally(text, language);
+                }
+            },
+            this.sessionCts?.Token ?? CancellationToken.None);
         return true;
     }
 
@@ -214,6 +229,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     {
         if (this.player is { } output && this.sessionCts is { } cts)
         {
+            await this.localSpeech.WaitAsync(cts.Token).ConfigureAwait(false);
             this.telemetry.FirstAudio();
             await output.PlayAsync(pcm, cts.Token).ConfigureAwait(false);
         }

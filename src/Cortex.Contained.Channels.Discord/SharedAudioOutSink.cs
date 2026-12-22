@@ -2,8 +2,9 @@ namespace Cortex.Contained.Channels.Discord;
 
 /// <summary>
 /// Serializes frame writes from more than one producer onto one <see cref="IAudioOutSink"/>: with
-/// the Pipecat engine both the <see cref="VoiceOutPipeline"/> (greeting, proactive speech) and the
+/// the Pipecat engine both the <see cref="VoiceOutPipeline"/> (greeting, notices) and the
 /// dialog engine's reply audio write to the same Discord stream, which allows one writer at a time.
+/// Whole utterances are kept apart by <see cref="Dialog.LocalSpeechTurns"/>.
 /// Disposing it disposes the wrapped sink (the pipeline owns the session's sink).
 /// </summary>
 internal sealed class SharedAudioOutSink : IAudioOutSink

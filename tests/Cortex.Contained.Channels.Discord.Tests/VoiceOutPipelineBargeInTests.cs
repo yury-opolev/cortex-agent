@@ -65,6 +65,24 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task Drained_CompletesOnlyAfterTheQueuedSpeechPlayed()
+    {
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance);
+        Assert.True(p.Drained.IsCompleted);
+
+        p.TryEnqueue("Hello there.");
+        await sink.WaitForGateAsync();
+        var drained = p.Drained;
+        Assert.False(drained.IsCompleted);
+
+        sink.Release();
+        await drained.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task ReenqueueSentence_PlaysItAgain()
     {
         var sink = new RecordingAudioSink();

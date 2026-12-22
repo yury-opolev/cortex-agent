@@ -33,6 +33,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private readonly FixedVerifier verifier;
     private VerificationResult verification = new VerificationResult.Accept(0.9f);
     private PipecatVoiceEngine engine = null!;
+    private Task localSpeech = Task.CompletedTask;
 
     public PipecatVoiceEngineTests()
     {
@@ -66,6 +67,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             OwnerHeard = () => Interlocked.Increment(ref this.ownerHeard),
             Language = () => this.language,
             Voices = () => this.voices,
+            LocalSpeechDrained = () => this.localSpeech,
         };
         var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner", hooks);
         this.engine = new PipecatVoiceEngine(context, this.NextSocket);
@@ -104,6 +106,43 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
         this.Socket.Receive(new UserTurnMessage { TurnId = "t1", Text = "Log a set.", EosToTurnMs = 380, SttMs = 250 });
         await Eventually.TrueAsync(() => this.dispatched.Count == 1, "dispatch");
+    }
+
+    [Fact]
+    public async Task Speak_WhileTheHandlerIsStillSpeaking_IsSentOnceItHasDrained_InOrder()
+    {
+        var local = new TaskCompletionSource();
+        this.localSpeech = local.Task;
+        await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+
+        Assert.True(this.engine.TrySpeak("Your timer is done.", "en"));
+        Assert.True(this.engine.TrySpeak("And the kettle.", "en"));
+        await Task.Delay(100);
+        Assert.DoesNotContain(this.Socket.SentMessages, message => message is SpeakMessage);
+
+        local.SetResult();
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count == 3, "speak");
+        Assert.Equal(
+            ["Your timer is done.", "And the kettle."],
+            this.Socket.SentMessages.OfType<SpeakMessage>().Select(speak => speak.Text));
+    }
+
+    [Fact]
+    public async Task SidecarAudio_WhileTheHandlerIsStillSpeaking_IsHeld()
+    {
+        var sink = new RecordingAudioSink();
+        await this.engine.StartSessionAsync(sink, CancellationToken.None);
+        await Eventually.TrueAsync(() => this.sockets.Count == 1 && this.Socket.SentMessages.Count == 1, "session_start");
+        var local = new TaskCompletionSource();
+        this.localSpeech = local.Task;
+
+        this.Socket.ReceiveAudio(new byte[DialogAudioPlayer.MonoFrameBytes]);
+        await Task.Delay(100);
+        Assert.Empty(sink.Frames);
+
+        local.SetResult();
+        await Eventually.TrueAsync(() => sink.Frames.Count == 1, "played after the local speech");
     }
 
     [Fact]

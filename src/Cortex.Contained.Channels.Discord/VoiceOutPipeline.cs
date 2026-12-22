@@ -80,6 +80,11 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
     /// <summary>Accepted <see cref="TryEnqueue"/> calls so far.</summary>
     public long EnqueueSequence => Volatile.Read(ref this.enqueueSequence);
 
+    private readonly VoiceOutDrain drain = new();
+
+    /// <summary>Completes when everything enqueued so far has been played (or dropped by a barge-in).</summary>
+    public Task Drained => this.drain.Latest;
+
     // Per-sentence frame accounting for barge-in progress reporting.
     private readonly object progressLock = new();
     private string? currentSentence;
@@ -175,6 +180,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             queuedCount++;
         }
 
+        this.drain.Mark(this.sentenceQueue.Writer);
         this.LogEnqueued(text.Length, sentences.Count);
         return true;
     }
@@ -249,6 +255,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             this.drainedMarker = null;
             while (this.audioQueue.Reader.TryRead(out var audio))
             {
+                audio.Drain?.TrySetResult();
                 this.drainedMarker = audio.IsMarker
                     ? new SentenceMsg(null, audio.EndOfResponse, SegmentEndToken: audio.SegmentEndToken)
                     : this.drainedMarker;
@@ -256,7 +263,8 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
 
             while (this.sentenceQueue.Reader.TryRead(out var queued))
             {
-                this.drainedMarker = queued.IsMarker ? queued : this.drainedMarker;
+                queued.Drain?.TrySetResult();
+                this.drainedMarker = queued is { IsMarker: true, Drain: null } ? queued : this.drainedMarker;
             }
 
             // A new response always follows a barge-in; the drained EndOfResponse
@@ -308,7 +316,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                 {
                     // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
                     this.noticePlayedThisResponse &= !msg.EndOfResponse;
-                    var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken);
+                    var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken) { Drain = msg.Drain };
                     if (!await VoiceOutMarker.ForwardAsync(this.audioQueue.Writer, marker, ct).ConfigureAwait(false))
                     {
                         break;
@@ -351,7 +359,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                         continue;
                     }
 
-                    var pcm48kStereo = ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
+                    var pcm48kStereo = VoiceOutPcm.ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
 
                     var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
                     try
@@ -402,7 +410,14 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
             return true;
         }
 
-        if (!await this.EnqueuePcm48kMonoAsync(sentence, notice, epoch, needsResample: false, ct).ConfigureAwait(false))
+        // The notice is 48 kHz already: no resampling.
+        var pcm = VoiceOutPcm.ToStereo48k(notice, needsResample: false, this.options.SourceSampleRate, this.options.OutputGain);
+        try
+        {
+            await this.audioQueue.Writer.WriteAsync(
+                new AudioItem(sentence, pcm, (pcm.Length + OpusFrameBytes - 1) / OpusFrameBytes, epoch), ct).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
         {
             return false;
         }
@@ -410,44 +425,6 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         this.noticePlayedThisResponse = true;
         this.LogNoticePlayed();
         return true;
-    }
-
-    /// <summary>
-    /// Convert a mono PCM buffer to the playable 48 kHz stereo form: resample to
-    /// 48 kHz (skipped when <paramref name="needsResample"/> is false), upmix to
-    /// stereo, and apply output gain.
-    /// </summary>
-    private static byte[] ToStereo48k(byte[] monoPcm, bool needsResample, int sourceSampleRate, float gain)
-    {
-        var pcm48kMono = needsResample
-            ? AudioConverter.Resample(monoPcm, sourceSampleRate, 48000)
-            : monoPcm;
-
-        var pcm48kStereo = AudioConverter.MonoToStereo(pcm48kMono);
-        AudioConverter.ApplyGain(pcm48kStereo, gain);
-        return pcm48kStereo;
-    }
-
-    /// <summary>
-    /// Frame a mono PCM buffer and enqueue it as an <see cref="AudioItem"/> under
-    /// <paramref name="epoch"/>. Awaits on a full bounded queue (backpressure).
-    /// Returns false only when the audio queue is closed (caller should exit the
-    /// producer loop).
-    /// </summary>
-    private async Task<bool> EnqueuePcm48kMonoAsync(string sentence, byte[] monoPcm, int epoch, bool needsResample, CancellationToken ct)
-    {
-        var pcm48kStereo = ToStereo48k(monoPcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
-        var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
-        try
-        {
-            await this.audioQueue.Writer.WriteAsync(
-                new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
-            return true;
-        }
-        catch (ChannelClosedException)
-        {
-            return false;
-        }
     }
 
     private SentenceMsg? TakeDrainedMarker()
@@ -486,6 +463,36 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
         this.onResponsePlaybackComplete?.Invoke();
     }
 
+    /// <summary>Markers and stale audio; false when <paramref name="item"/> is audio to play.</summary>
+    private bool HandleWithoutPlaying(AudioItem item)
+    {
+        // Everything queued before a drain point is out (or was dropped by a barge-in).
+        if (item.Drain is { } drained)
+        {
+            drained.TrySetResult();
+            return true;
+        }
+
+        // Audio synthesized before a barge-in is stale — drop it but
+        // keep the loop alive for the agent's reply to the interruption.
+        if (item.Epoch != Volatile.Read(ref this.bargeInEpoch))
+        {
+            return true;
+        }
+
+        // End-of-response marker reached under the current epoch: every
+        // prior sentence's audio has played → the agent has finished
+        // speaking this answer. (A barge-in would have bumped the epoch
+        // and dropped this above, so this never fires on an interrupt.)
+        if (!item.IsMarker)
+        {
+            return false;
+        }
+
+        this.OnMarkerPlayed(item);
+        return true;
+    }
+
     private async Task PlaybackLoopAsync(CancellationToken ct)
     {
         try
@@ -497,20 +504,8 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySi
                     break;
                 }
 
-                // Audio synthesized before a barge-in is stale — drop it but
-                // keep the loop alive for the agent's reply to the interruption.
-                if (item.Epoch != Volatile.Read(ref this.bargeInEpoch))
+                if (this.HandleWithoutPlaying(item))
                 {
-                    continue;
-                }
-
-                // End-of-response marker reached under the current epoch: every
-                // prior sentence's audio has played → the agent has finished
-                // speaking this answer. (A barge-in would have bumped the epoch
-                // and dropped this above, so this never fires on an interrupt.)
-                if (item.EndOfResponse || item.SegmentEndToken != NoSegmentEnd)
-                {
-                    this.OnMarkerPlayed(item);
                     continue;
                 }
 
