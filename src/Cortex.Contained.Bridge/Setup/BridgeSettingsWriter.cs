@@ -140,7 +140,7 @@ internal static class BridgeSettingsWriter
                 sb.AppendLine(CultureInfo.InvariantCulture, $"    whisperModelPath: {speech.Stt.WhisperModelPath}");
             }
 
-            sb.Append(SpeechSttYaml.LanguageAndFinalPass(speech.Stt));
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    language: {speech.Stt.Language}");
             sb.AppendLine("  tts:");
             sb.AppendLine(CultureInfo.InvariantCulture, $"    engine: {speech.Tts.Engine}");
             if (speech.Tts.Engine == "kokoro" || speech.Tts.KokoroVoice != "af_heart")

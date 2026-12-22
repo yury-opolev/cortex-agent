@@ -15,10 +15,9 @@ namespace Cortex.Contained.Speech.Stt;
 /// </summary>
 /// <remarks>
 /// Posts raw 16 kHz mono s16le PCM as the request body to
-/// <c>POST /v1/transcribe</c> and <c>POST /v1/transcribe/detailed</c>; language
-/// and prompt travel as query params. <see cref="CheckReadyAsync"/> reads the
-/// sidecar's <c>loaded</c> flag from <c>GET /health</c>. All three Whisper
-/// consumers (one-shot, streaming wrapper, Discord) depend only on
+/// <c>POST /v1/transcribe</c>; the language travels as a query param. <see cref="CheckReadyAsync"/> reads the
+/// sidecar's <c>loaded</c> flag from <c>GET /health</c>. Every Whisper
+/// consumer (one-shot, Discord, local voice) depends only on
 /// <see cref="ISpeechToText"/>, so swapping this in routes them all to the sidecar.
 /// </remarks>
 public sealed partial class RemoteSpeechToText : ISpeechToText
@@ -87,7 +86,7 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     {
         ValidatePcm(pcmData);
 
-        using var response = await this.SendPcmAsync("/v1/transcribe", pcmData, prompt: null, cancellationToken)
+        using var response = await this.SendPcmAsync("/v1/transcribe", pcmData, cancellationToken)
             .ConfigureAwait(false);
         this.ReportOutcome("/v1/transcribe", response);
         if (response.StatusCode == HttpStatusCode.NoContent)
@@ -102,37 +101,6 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
 
         var dto = await response.Content.ReadFromJsonAsync<TranscribeDto>(cancellationToken).ConfigureAwait(false);
         return string.IsNullOrWhiteSpace(dto?.Text) ? null : dto.Text;
-    }
-
-    /// <inheritdoc />
-    public async Task<DetailedTranscription?> TranscribeDetailedAsync(
-        byte[] pcmData, string? prompt, CancellationToken cancellationToken = default)
-    {
-        ValidatePcm(pcmData);
-
-        using var response = await this.SendPcmAsync("/v1/transcribe/detailed", pcmData, prompt, cancellationToken)
-            .ConfigureAwait(false);
-        this.ReportOutcome("/v1/transcribe/detailed", response);
-        if (response.StatusCode == HttpStatusCode.NoContent)
-        {
-            return null;
-        }
-        if (!response.IsSuccessStatusCode)
-        {
-            this.LogRequestFailed("/v1/transcribe/detailed", (int)response.StatusCode);
-            return null;
-        }
-
-        var dto = await response.Content.ReadFromJsonAsync<DetailedDto>(cancellationToken).ConfigureAwait(false);
-        if (dto is null || string.IsNullOrWhiteSpace(dto.Text))
-        {
-            return null;
-        }
-
-        var tokens = (dto.Tokens ?? [])
-            .Select(t => new TranscribedToken(t.Text, t.StartMs, t.EndMs))
-            .ToArray();
-        return new DetailedTranscription(dto.Text, tokens);
     }
 
     private static void ValidatePcm(byte[] pcmData)
@@ -169,13 +137,13 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     }
 
     // Reports the client's own timeout / transport failures before rethrowing; a caller
-    // cancellation (barge-in, finalization budget) is never a sidecar fault.
+    // cancellation is never a sidecar fault.
     private async Task<HttpResponseMessage> SendPcmAsync(
-        string path, byte[] pcm, string? prompt, CancellationToken cancellationToken)
+        string path, byte[] pcm, CancellationToken cancellationToken)
     {
         try
         {
-            return await this.PostPcmAsync(path, pcm, prompt, cancellationToken).ConfigureAwait(false);
+            return await this.PostPcmAsync(path, pcm, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -185,14 +153,9 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
     }
 
     private Task<HttpResponseMessage> PostPcmAsync(
-        string path, byte[] pcm, string? prompt, CancellationToken cancellationToken)
+        string path, byte[] pcm, CancellationToken cancellationToken)
     {
         var query = $"?language={Uri.EscapeDataString(this.language)}";
-        if (!string.IsNullOrEmpty(prompt))
-        {
-            query += $"&prompt={Uri.EscapeDataString(prompt)}";
-        }
-
         var content = new ByteArrayContent(pcm);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         return this.http.PostAsync(path + query, content, cancellationToken);
@@ -206,15 +169,6 @@ public sealed partial class RemoteSpeechToText : ISpeechToText
 
     private sealed record TranscribeDto(
         [property: JsonPropertyName("text")] string? Text);
-
-    private sealed record TokenDto(
-        [property: JsonPropertyName("text")] string Text,
-        [property: JsonPropertyName("startMs")] int StartMs,
-        [property: JsonPropertyName("endMs")] int EndMs);
-
-    private sealed record DetailedDto(
-        [property: JsonPropertyName("text")] string? Text,
-        [property: JsonPropertyName("tokens")] List<TokenDto>? Tokens);
 
     private sealed record HealthDto(
         [property: JsonPropertyName("loaded")] bool Loaded);

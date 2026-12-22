@@ -25,7 +25,6 @@ public static class SpeechYamlPolicy
         return speech.Stt.Engine != "whisper"
             || !string.IsNullOrWhiteSpace(speech.Stt.WhisperModelPath)
             || speech.Stt.Language != "en"
-            || speech.Stt.FinalPass != "detailed"
             || speech.Tts.Engine != "kokoro"
             || speech.Tts.KokoroVoice != "af_heart"
             || !string.IsNullOrWhiteSpace(speech.Tts.KokoroModelPath)

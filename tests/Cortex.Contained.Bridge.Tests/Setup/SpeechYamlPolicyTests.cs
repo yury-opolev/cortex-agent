@@ -57,12 +57,4 @@ public class SpeechYamlPolicyTests
         speech.Tts.KokoroVoice = "am_adam";
         Assert.True(SpeechYamlPolicy.ShouldWriteSpeechSection(speech));
     }
-
-    [Fact]
-    public void NonDefaultFinalPass_WritesSectionSoItSurvivesRestart()
-    {
-        var speech = new SpeechConfig();
-        speech.Stt.FinalPass = "plain";
-        Assert.True(SpeechYamlPolicy.ShouldWriteSpeechSection(speech));
-    }
 }
