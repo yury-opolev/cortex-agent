@@ -729,6 +729,24 @@ public class AgentRuntimeHistoryPersistenceTests : IAsyncDisposable, IAsyncLifet
     }
 
     [Fact]
+    public async Task RecordInterrupted_NothingHeard_MarksTheReplyUnheardInHistoryAndStore()
+    {
+        const string channel = "discord:unheard-test";
+        var recordId = await _messageStore.SaveMessageAsync("assistant", channel, "assistant", "Logged your set.", DateTimeOffset.UtcNow);
+        var session = _runtime.GetOrCreateSessionForTest(channel);
+        session.AddMessage(new LlmMessage { Role = "user", Content = "Log a set." });
+        session.AddMessage(new LlmMessage { Role = "assistant", Content = "Logged your set." });
+        session.SetLastAssistantRecordId(recordId);
+
+        await _runtime.RecordInterruptedAssistantTurnAsync(channel, string.Empty);
+
+        var marker = Cortex.Contained.Agent.Host.Agent.InterruptedReply.Unheard;
+        Assert.Equal(marker, session.GetHistory()[^1].Content);
+        Assert.Equal(2, session.GetHistory().Count);
+        Assert.Equal(marker, (await _messageStore.GetMessagesAsync(channel))[^1].Content);
+    }
+
+    [Fact]
     public async Task ToolCallWithPreToolText_PersistsBothAssistantSegments()
     {
         await _runtime.StartProcessingAsync(CancellationToken.None);

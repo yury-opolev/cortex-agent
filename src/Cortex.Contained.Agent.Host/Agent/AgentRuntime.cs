@@ -1686,13 +1686,12 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// assistant message, append a new assistant turn instead.
     /// </summary>
     internal static void TruncateLastAssistantTurn(AgentSession session, string playedText)
-    {
-        session.ReplaceOrAppendTrailingAssistant(playedText);
-    }
+        => session.ReplaceOrAppendTrailingAssistant(playedText);
 
-    /// <summary>Bridge → Agent barge-in entrypoint.</summary>
+    /// <summary>Bridge → Agent barge-in entrypoint; empty <paramref name="playedText"/> means nothing was heard.</summary>
     public async Task RecordInterruptedAssistantTurnAsync(string conversationId, string playedText)
     {
+        playedText = string.IsNullOrWhiteSpace(playedText) ? InterruptedReply.Unheard : playedText;
         var session = this.sessions.GetOrCreateWithIdleCheck(conversationId);
 
         // In-memory LLM context: the agent should "remember" only what it said. Skipped while a
