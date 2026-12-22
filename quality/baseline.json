@@ -1,5 +1,5 @@
 {
-  "class-lines:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.Agent.AgentRuntime": 1862,
+  "class-lines:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.Agent.AgentRuntime": 1852,
   "class-lines:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.Agent.SubagentSessionStore": 967,
   "class-lines:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.Evaluation.Orchestration.EvaluationRunService": 725,
   "class-lines:src/Cortex.Contained.Agent.Host|Cortex.Contained.Agent.Host.History.HistoryIndexDatabase": 524,

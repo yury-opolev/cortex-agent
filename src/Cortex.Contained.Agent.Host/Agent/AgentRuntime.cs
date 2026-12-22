@@ -918,7 +918,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         finally
         {
             turnOwner.ForeignTurnInFlight = false;
-            turnOwner.EndGeneration();
+            await InterruptedReply.EndTurnAsync(turnOwner, message.ChannelId, this.messageStore, isComposerRun: composerSession is not null).ConfigureAwait(false);
 
             // Only ever the throwaway — never a live session out of the store, whose disposal
             // would kill its pending-message semaphore for the rest of the process.
@@ -1133,7 +1133,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var responseText = streamed.Text;
             if (responseText.Length > 0)
             {
-                session.AddMessage(new LlmMessage { Role = "assistant", Content = responseText });
+                InterruptedReply.AddFinalReply(session, responseText);
             }
 
             if (responseText.Length == 0 && reply.Required)
@@ -1683,29 +1683,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     {
         playedText = string.IsNullOrWhiteSpace(playedText) ? InterruptedReply.Unheard : playedText;
         var session = this.sessions.GetOrCreateWithIdleCheck(conversationId);
-
-        // In-memory LLM context: the agent should "remember" only what it said. Skipped while a
-        // composer run owns the turn — this session's trailing assistant message then belongs to
-        // an earlier, finished turn, and rewriting it would destroy an unrelated reply.
-        if (!session.ForeignTurnInFlight)
-        {
-            TruncateLastAssistantTurn(session, playedText);
-        }
-
-        // Durable history. Mark pending so the persist site writes playedText
-        // (case 1: generation still running — the Greg case).
-        session.MarkInterrupted(playedText);
-
-        // Case 2: the turn was ALREADY persisted before the interrupt arrived
-        // (late barge-in on a short reply) — update the existing row now.
-        var recordId = session.LastAssistantRecordId;
-        if (recordId != 0)
-        {
-            await this.messageStore.UpdateContentAsync(
-                recordId, playedText, CancellationToken.None).ConfigureAwait(false);
-            session.ClearInterruption();
-        }
-
+        var channelId = ConversationResolver.ParseConversationId(conversationId).ChannelId;
+        await InterruptedReply.RecordAsync(session, channelId, playedText, this.messageStore).ConfigureAwait(false);
         this.LogTurnInterruptedRecorded(conversationId, playedText.Length);
     }
 
