@@ -93,6 +93,7 @@ public sealed partial class HubMessageDispatcher
         client.OnResponseChunk += chunk => this.OnAgentResponseChunkAsync(chunk, tenantId);
         client.OnResponseComplete += response => this.OnAgentResponseCompleteAsync(response, tenantId, client);
         client.OnError += agentError => this.OnAgentErrorAsync(agentError, tenantId, client);
+        client.OnToolExecution += toolExec => this.OnAgentToolAsync(toolExec, tenantId);
 
         // Proactive: agent-initiated messages to channels
         client.OnProactiveMessage += message => this.OnProactiveMessageAsync(message, tenantId);
@@ -104,6 +105,7 @@ public sealed partial class HubMessageDispatcher
 
     private async Task OnChannelMessageReceivedAsync(IChannel channel, InboundMessage message)
     {
+        var correlationId = CorrelatedReplies.CorrelationOf(message);
         try
         {
             // ── Discord DM interception: pairing gate ──────────────────
@@ -142,7 +144,6 @@ public sealed partial class HubMessageDispatcher
 
             // ── Normal message flow ────────────────────────────────────
             var senderIdHash = HashSenderId(message.Sender.Id);
-            var correlationId = Guid.NewGuid().ToString("N");
 
             this.LogInboundMessage(message.ChannelId, message.ConversationId, senderIdHash);
 
@@ -192,11 +193,13 @@ public sealed partial class HubMessageDispatcher
             if (!result.Accepted)
             {
                 this.LogMessageSendFailed(message.ConversationId, result.RejectionReason ?? "Unknown rejection reason");
+                await CorrelatedReplies.EndUnansweredAsync(channel, message, correlationId, this.logger).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
         {
             this.LogMessageSendFailed(message.ConversationId, ex.Message);
+            await CorrelatedReplies.EndUnansweredAsync(channel, message, correlationId, this.logger).ConfigureAwait(false);
         }
     }
 
@@ -238,7 +241,15 @@ public sealed partial class HubMessageDispatcher
             // Rewrite DM conversationId to tenant-specific snowflake for delivery.
             var deliveryConversationId = this.RewriteDmConversationId(chunk.ConversationId, tenantId);
 
-            if (channel is IChannelWithStreaming streamingChannel)
+            if (channel is IChannelWithCorrelatedReplies correlatedChannel)
+            {
+                await correlatedChannel.SendStreamingChunkAsync(
+                    deliveryConversationId,
+                    chunk.Text,
+                    chunk.CorrelationId,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            else if (channel is IChannelWithStreaming streamingChannel)
             {
                 await streamingChannel.SendStreamingUpdateAsync(
                     deliveryConversationId,
@@ -258,6 +269,29 @@ public sealed partial class HubMessageDispatcher
         catch (Exception ex)
         {
             this.LogOutboundSendFailed(chunk.ConversationId, ex.Message);
+        }
+    }
+
+    /// <summary>A started tool is told to a channel that follows the reply (a voice turn must not be cut off under it).</summary>
+    private async Task OnAgentToolAsync(ToolExecutionMessage tool, string tenantId)
+    {
+        if (tool.Status != ToolExecutionStatus.Started)
+        {
+            return;
+        }
+
+        try
+        {
+            var channelId = this.conversationChannelMap.GetValueOrDefault(tool.ConversationId) ?? tool.ConversationId;
+            if (this.channelManager.TryGetChannel(channelId, out var channel) && channel is IChannelWithCorrelatedReplies correlated)
+            {
+                await correlated.NotifyToolStartedAsync(
+                    this.RewriteDmConversationId(tool.ConversationId, tenantId), tool.CorrelationId, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            this.LogOutboundSendFailed(tool.ConversationId, ex.Message);
         }
     }
 
@@ -315,6 +349,8 @@ public sealed partial class HubMessageDispatcher
                 Content = new MessageContent { Text = response.FullText },
                 IsThinking = response.IsThinking,
                 Timestamp = response.Timestamp,
+                CorrelationId = response.CorrelationId,
+                IsAborted = response.IsAborted,
             };
 
             var ok = true;

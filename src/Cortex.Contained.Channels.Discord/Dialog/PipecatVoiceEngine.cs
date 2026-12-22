@@ -29,6 +29,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private readonly TurnAudioBuffer audio = new();
     private readonly DialogUserTurns userTurns;
     private readonly DialogPreemption preemption;
+    private readonly ForeignReplies foreign = new();
     private readonly string conversationId;
     private CancellationTokenSource? sessionCts;
     private Task? runTask;
@@ -94,29 +95,72 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         }
     }
 
-    public void OnAgentText(string chunk)
+    public void OnAgentText(string chunk, string? correlationId = null)
     {
-        if (this.turns.OnText() is { } turnId && this.client is { } connected)
+        if (chunk.Length == 0)
+        {
+            return;
+        }
+
+        if (this.turns.IsForeign(correlationId))
+        {
+            this.foreign.Append(correlationId!, chunk);
+        }
+        else if (this.turns.OnText(correlationId) is { } turnId && this.client is { } connected)
         {
             this.telemetry.FirstText();
             connected.Post(new AgentTextMessage(turnId, chunk));
         }
     }
 
-    public void OnAgentSegmentEnd()
+    public void OnAgentSegmentEnd(string? correlationId = null)
     {
-        if (this.turns.OnSegmentEnd() is { } turnId && this.client is { } connected)
+        if (this.turns.IsForeign(correlationId))
+        {
+            this.SpeakForeign(correlationId!);
+        }
+        else
+        {
+            this.StartToolRound(this.turns.OnSegmentEnd(correlationId));
+        }
+    }
+
+    public void OnAgentToolStarted(string? correlationId = null)
+        => this.StartToolRound(this.turns.OnToolStarted(correlationId));
+
+    public void OnAgentDone(string? correlationId = null, bool aborted = false)
+    {
+        if (this.turns.IsForeign(correlationId))
+        {
+            if (aborted)
+            {
+                this.foreign.Take(correlationId!);
+            }
+            else
+            {
+                this.SpeakForeign(correlationId!);
+            }
+        }
+        else if (this.turns.OnDone(correlationId) is { } turnId && this.client is { } connected)
+        {
+            connected.Post(new AgentDoneMessage(turnId));
+        }
+    }
+
+    private void StartToolRound(string? turnId)
+    {
+        if (turnId is not null && this.client is { } connected)
         {
             this.telemetry.ToolRound();
             connected.Post(new AgentToolStartedMessage(turnId));
         }
     }
 
-    public void OnAgentDone()
+    private void SpeakForeign(string correlationId)
     {
-        if (this.turns.OnDone() is { } turnId && this.client is { } connected)
+        if (this.foreign.Take(correlationId) is { } text && !this.TrySpeak(text, language: null))
         {
-            connected.Post(new AgentDoneMessage(turnId));
+            this.context.Handler.SpeakLocally(text, null);
         }
     }
 
@@ -291,7 +335,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private async Task StartTurnAsync(DecidedTurn decided)
     {
         var turn = decided.Turn;
-        this.turns.Begin(turn.TurnId);
+        this.turns.Begin(turn.TurnId, this.userTurns.CorrelationOf(turn.TurnId));
         var discarded = this.turns.WaitDiscardEndAsync();
         if (!discarded.IsCompleted && this.sessionCts is { } cts)
         {

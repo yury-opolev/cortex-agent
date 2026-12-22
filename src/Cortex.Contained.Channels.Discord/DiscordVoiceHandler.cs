@@ -308,7 +308,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
     private readonly VoiceWarmup warmup;
 
     /// <summary>The cortex-dialog engine (<c>Discord:Voice:Engine=pipecat</c>); null runs the legacy turn logic below.</summary>
-    private readonly IVoiceEngine? engine;
+    internal readonly IVoiceEngine? engine;
 
     // ── Proactive delivery ───────────────────────────────────────────
 

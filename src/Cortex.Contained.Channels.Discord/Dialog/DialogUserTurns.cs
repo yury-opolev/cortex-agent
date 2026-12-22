@@ -1,3 +1,4 @@
+using Cortex.Contained.Contracts.Channels;
 using Cortex.Contained.Contracts.Hub;
 using Cortex.Contained.Contracts.Messages;
 using Cortex.Contained.Speech;
@@ -37,12 +38,16 @@ internal sealed partial class DialogUserTurns
 {
     private readonly VoiceEngineContext context;
     private readonly TurnAudioBuffer audio;
+    private readonly string nonce = Guid.NewGuid().ToString("N")[..12];
 
     public DialogUserTurns(VoiceEngineContext context, TurnAudioBuffer audio)
     {
         this.context = context;
         this.audio = audio;
     }
+
+    /// <summary>The correlation id every message of the turn goes to the agent with, so its output can be told apart.</summary>
+    public string CorrelationOf(string turnId) => $"dlg-{this.nonce}-{turnId}";
 
     /// <summary>The turn's audio, cut at once: a turn that is held back must not lose it to the rolling buffer.</summary>
     public byte[] Cut(UserTurnMessage turn) => this.audio.Slice(turn.SpeechStartMs, turn.SpeechEndMs);
@@ -122,8 +127,16 @@ internal sealed partial class DialogUserTurns
             gate,
             config.TenantId,
             this.context.DisplayName(config.LinkedUserId),
-            send);
+            message => send(this.Correlate(message, turn.TurnId)));
     }
+
+    private InboundMessage Correlate(InboundMessage message, string turnId) => message with
+    {
+        Properties = new Dictionary<string, string>(message.Properties!)
+        {
+            [IChannelWithCorrelatedReplies.CorrelationProperty] = this.CorrelationOf(turnId),
+        },
+    };
 
     private void LogCaptureFailed(string turnId, string error) => LogRecorderTapFailed(this.context.Logger, turnId, error);
 

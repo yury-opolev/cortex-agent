@@ -29,9 +29,13 @@ internal enum InterruptAction
 internal sealed class DialogTurnState
 {
     internal static readonly TimeSpan DiscardLimit = TimeSpan.FromSeconds(60);
+    private const int MaxMuted = 32;
 
     private readonly Lock gate = new();
+    private readonly Queue<string> muted = new();
     private string? turnId;
+    private string? correlation;
+    private string? discardedCorrelation;
     private bool toolRound;
     private bool agentDone;
     private bool replied;
@@ -51,11 +55,14 @@ internal sealed class DialogTurnState
         }
     }
 
-    public void Begin(string id)
+    /// <param name="id">The sidecar's turn.</param>
+    /// <param name="correlationId">The correlation id its message goes to the agent with; only output carrying it is the turn's.</param>
+    public void Begin(string id, string? correlationId = null)
     {
         lock (this.gate)
         {
             this.turnId = id;
+            this.correlation = correlationId;
             this.ignoring = false;
             this.toolRound = false;
             this.agentDone = false;
@@ -64,12 +71,24 @@ internal sealed class DialogTurnState
         }
     }
 
-    /// <summary>The turn the agent's text belongs to, or null (no turn, or the output is discarded).</summary>
-    public string? OnText()
+    /// <summary>
+    /// Output of a generation no turn asked for: it is spoken on its own. Output of an interrupted turn is not
+    /// (it is dropped). Without a correlation id the output is taken for the current turn's.
+    /// </summary>
+    public bool IsForeign(string? correlationId)
     {
         lock (this.gate)
         {
-            var id = this.Receiving();
+            return correlationId is not null && correlationId != this.correlation && !this.muted.Contains(correlationId);
+        }
+    }
+
+    /// <summary>The turn the agent's text belongs to, or null (no turn, another generation, or the output is discarded).</summary>
+    public string? OnText(string? correlationId = null)
+    {
+        lock (this.gate)
+        {
+            var id = this.Receiving(correlationId);
             if (id is not null)
             {
                 this.toolRound = false;
@@ -93,11 +112,11 @@ internal sealed class DialogTurnState
     }
 
     /// <summary>The turn whose tool round started, or null.</summary>
-    public string? OnSegmentEnd()
+    public string? OnSegmentEnd(string? correlationId = null)
     {
         lock (this.gate)
         {
-            var id = this.Receiving();
+            var id = this.Receiving(correlationId);
             if (id is not null)
             {
                 this.toolRound = true;
@@ -107,28 +126,40 @@ internal sealed class DialogTurnState
         }
     }
 
-    /// <summary>The turn the agent finished, or null; a completion ends the discarding.</summary>
-    public string? OnDone()
+    /// <summary>A tool started: the turn whose tool round that begins, or null when it is already known.</summary>
+    public string? OnToolStarted(string? correlationId = null)
     {
         lock (this.gate)
         {
-            if (this.ignoring)
+            var id = this.Receiving(correlationId);
+            if (id is null || this.toolRound)
             {
                 return null;
             }
 
-            if (this.discarding)
+            this.toolRound = true;
+            return id;
+        }
+    }
+
+    /// <summary>The turn the agent finished, or null; a completion of the discarded generation ends the discarding.</summary>
+    public string? OnDone(string? correlationId = null)
+    {
+        lock (this.gate)
+        {
+            if (this.discarding && (correlationId is null || correlationId == this.discardedCorrelation))
             {
                 this.EndDiscard();
                 return null;
             }
 
-            if (this.turnId is not null)
+            var id = this.Receiving(correlationId);
+            if (id is not null)
             {
                 this.agentDone = true;
             }
 
-            return this.turnId;
+            return id;
         }
     }
 
@@ -156,6 +187,7 @@ internal sealed class DialogTurnState
                 return InterruptAction.None;
             }
 
+            this.Mute(this.correlation);
             var unheard = this.replied && !this.audible;
             if (this.agentDone)
             {
@@ -170,6 +202,7 @@ internal sealed class DialogTurnState
             }
 
             this.discarding = true;
+            this.discardedCorrelation = this.correlation;
             this.discardEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return InterruptAction.Discard;
         }
@@ -252,5 +285,20 @@ internal sealed class DialogTurnState
         this.discardEnd = null;
     }
 
-    private string? Receiving() => this.discarding || this.ignoring ? null : this.turnId;
+    private string? Receiving(string? correlationId)
+        => this.discarding || this.ignoring || (correlationId is not null && correlationId != this.correlation) ? null : this.turnId;
+
+    private void Mute(string? correlationId)
+    {
+        if (correlationId is null)
+        {
+            return;
+        }
+
+        this.muted.Enqueue(correlationId);
+        if (this.muted.Count > MaxMuted)
+        {
+            this.muted.Dequeue();
+        }
+    }
 }

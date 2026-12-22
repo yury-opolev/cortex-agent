@@ -84,6 +84,9 @@ public sealed record ResponseCompleteMessage
     /// finalize-only channels (Discord/voice) ignore it.
     /// </summary>
     public bool IsThinking { get; init; }
+
+    /// <summary>The generation was aborted (barge-in, /stop): an empty voice completion that ends only its own reply.</summary>
+    public bool IsAborted { get; init; }
 }
 
 /// <summary>

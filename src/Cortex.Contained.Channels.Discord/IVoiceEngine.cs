@@ -23,14 +23,17 @@ internal interface IVoiceEngine
     /// <summary>The owner's Discord audio stream (20 ms 48 kHz stereo frames) until it ends or <paramref name="ct"/> is cancelled.</summary>
     Task PumpOwnerAudioAsync(Stream audioIn, CancellationToken ct);
 
-    /// <summary>A chunk of the agent's streamed reply.</summary>
-    void OnAgentText(string chunk);
+    /// <summary>A chunk of the agent's streamed reply to the message sent with <paramref name="correlationId"/> (null: unknown).</summary>
+    void OnAgentText(string chunk, string? correlationId = null);
 
     /// <summary>A pre-tool segment ended: the agent is running a tool; the reply goes on.</summary>
-    void OnAgentSegmentEnd();
+    void OnAgentSegmentEnd(string? correlationId = null);
 
-    /// <summary>The agent's reply is complete.</summary>
-    void OnAgentDone();
+    /// <summary>The agent started a tool, with or without text before it.</summary>
+    void OnAgentToolStarted(string? correlationId = null);
+
+    /// <summary>The agent's reply is complete, or its generation was aborted.</summary>
+    void OnAgentDone(string? correlationId = null, bool aborted = false);
 
     /// <summary>Proactive speech (a greeting, a reminder, a wizard prompt), spoken by the engine when the owner is not talking. False when the engine cannot speak now (the caller speaks it itself).</summary>
     bool TrySpeak(string text, string? language);

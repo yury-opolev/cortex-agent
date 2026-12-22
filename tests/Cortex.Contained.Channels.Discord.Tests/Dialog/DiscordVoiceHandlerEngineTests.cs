@@ -106,11 +106,13 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
 
         public Task PumpOwnerAudioAsync(Stream audioIn, CancellationToken ct) => Task.CompletedTask;
 
-        public void OnAgentText(string chunk) => this.Calls.Add("text:" + chunk);
+        public void OnAgentText(string chunk, string? correlationId = null) => this.Calls.Add("text:" + chunk);
 
-        public void OnAgentSegmentEnd() => this.Calls.Add("segment-end");
+        public void OnAgentSegmentEnd(string? correlationId = null) => this.Calls.Add("segment-end");
 
-        public void OnAgentDone() => this.Calls.Add("done");
+        public void OnAgentToolStarted(string? correlationId = null) => this.Calls.Add("tool-started");
+
+        public void OnAgentDone(string? correlationId = null, bool aborted = false) => this.Calls.Add("done");
 
         public bool TrySpeak(string text, string? language)
         {

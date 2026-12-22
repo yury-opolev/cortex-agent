@@ -386,6 +386,78 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UserTurn_CarriesTheCorrelationIdTheTurnIsBoundTo()
+    {
+        await this.StartWithTurnAsync();
+
+        Assert.EndsWith("-t1", this.Correlation(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FollowUpCompletion_WhileTheOwnerTurnWaits_DoesNotEndIt_AndIsSpoken()
+    {
+        await this.StartWithTurnAsync();
+
+        this.engine.OnAgentText("Your build passed.", "followup-1");
+        this.engine.OnAgentDone("followup-1");
+        this.engine.OnAgentText("Logged.", this.Correlation());
+        this.engine.OnAgentDone(this.Correlation());
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count == 4, "speak, then the answer");
+        var speak = Assert.IsType<SpeakMessage>(this.Socket.SentMessages[1]);
+        Assert.Equal("Your build passed.", speak.Text);
+        Assert.Equal(
+            new DialogMessage[] { new AgentTextMessage("t1", "Logged."), new AgentDoneMessage("t1") },
+            this.Socket.SentMessages.Skip(2));
+    }
+
+    [Fact]
+    public async Task FollowUpText_WithNoOwnerTurnOpen_IsSpoken()
+    {
+        await this.StartAsync();
+
+        this.engine.OnAgentText("Your build ", "followup-1");
+        this.engine.OnAgentText("passed.", "followup-1");
+        this.engine.OnAgentDone("followup-1");
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count == 2, "spoken");
+        Assert.Equal("Your build passed.", Assert.IsType<SpeakMessage>(this.Socket.SentMessages[1]).Text);
+    }
+
+    [Fact]
+    public async Task OutputOfAnInterruptedTurn_IsDropped_NotSpoken()
+    {
+        await this.StartWithTurnAsync();
+        var correlation = this.Correlation();
+        this.Socket.Receive(new InterruptedMessage("t1", "Logging."));
+        await Eventually.TrueAsync(() => this.aborted.Count == 1, "aborted");
+
+        this.engine.OnAgentText("Late text.", correlation);
+        this.engine.OnAgentDone(correlation, aborted: true);
+
+        await Task.Delay(50);
+        Assert.DoesNotContain(this.Socket.SentMessages, m => m is SpeakMessage or AgentTextMessage or AgentDoneMessage);
+    }
+
+    [Fact]
+    public async Task ToolStartedWithoutALeadIn_TellsTheSidecar_AndAnInterruptionDiscardsInsteadOfAborting()
+    {
+        await this.StartWithTurnAsync();
+
+        this.engine.OnAgentToolStarted(this.Correlation());
+        this.engine.OnAgentToolStarted(this.Correlation());
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Count == 2, "tool started");
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty));
+
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.Contains("interrupted=true", StringComparison.Ordinal)), "turn logged");
+        Assert.Equal(new AgentToolStartedMessage("t1"), this.Socket.SentMessages[1]);
+        Assert.Equal(2, this.Socket.SentMessages.Count);
+        Assert.Empty(this.aborted);
+    }
+
+    private string Correlation(int index = 0) => this.dispatched[index].Properties!["correlationId"];
+
+    [Fact]
     public async Task OwnerAudio_IsStreamedAs16kMonoFrames_UntilTheStreamEnds()
     {
         await this.engine.StartSessionAsync(new RecordingAudioSink(), CancellationToken.None);
