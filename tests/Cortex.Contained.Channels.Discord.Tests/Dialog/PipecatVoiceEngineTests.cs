@@ -20,6 +20,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private readonly FakeRecovery recovery = new();
     private Exception? connectError;
     private int failingConnections;
+    private volatile bool enrolling;
     private readonly FixedVerifier verifier;
     private VerificationResult verification = new VerificationResult.Accept(0.9f);
     private PipecatVoiceEngine engine = null!;
@@ -49,6 +50,8 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         var hooks = VoiceEngineHooks.None with
         {
             SpeakLocally = (text, language) => { lock (this.spokenLocally) { this.spokenLocally.Add((text, language)); } return true; },
+            CaptureEnrollment = _ => Task.FromResult(this.enrolling),
+            IsEnrolling = () => this.enrolling,
         };
         var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner", hooks);
         this.engine = new PipecatVoiceEngine(context, this.NextSocket);
@@ -388,6 +391,92 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
         await Eventually.TrueAsync(() => this.aborted.Count == 1, "generation aborted");
         Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=t1", StringComparison.Ordinal) && l.Contains("interrupted=true", StringComparison.Ordinal));
+        // What was heard is unknown here, so nothing is recorded.
+        await Task.Delay(50);
+        Assert.Empty(this.interrupted);
+    }
+
+    [Fact]
+    public async Task ResumedDuringADiscard_AConfirmedTurnStillWaiting_DoesNotAbortTheRunningTool()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Let me check.");
+        this.engine.OnAgentSegmentEnd();
+        this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "interruption recorded");
+        this.Socket.Receive(Candidate("Never"));
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Never", 300));
+        this.Socket.Receive(new TurnResumedMessage("c1"));
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t3", Text = "Never mind.", EosToTurnMs = 300, SttMs = 200 });
+        await Task.Delay(100);
+        Assert.Empty(this.aborted);
+        Assert.Single(this.dispatched);
+
+        this.engine.OnAgentDone();
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "merged turn dispatched after the old completion");
+        Assert.Equal("Never mind.", this.dispatched[1].Content.Text);
+        Assert.Empty(this.aborted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFinishedReplyNobodyHeard_IsReportedWithEmptyPlayedText(bool resumed)
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Logged.");
+        this.engine.OnAgentDone();
+
+        this.Socket.Receive(resumed ? new TurnResumedMessage("t1") : new InterruptedMessage("t1", string.Empty));
+
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "unheard reply reported");
+        Assert.Equal(string.Empty, this.interrupted[0].PlayedText);
+        Assert.Empty(this.aborted);
+    }
+
+    [Fact]
+    public async Task AReplyThatStartedPlaying_InterruptedBeforeAnySentenceEnded_IsNotReportedAsUnheard()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Logged.");
+        this.engine.OnAgentDone();
+        this.Socket.Receive(new BotStartedSpeakingMessage("t1"));
+
+        this.Socket.Receive(new InterruptedMessage("t1", string.Empty));
+
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.Contains("interrupted=true", StringComparison.Ordinal)), "turn logged");
+        await Task.Delay(50);
+        Assert.Empty(this.interrupted);
+    }
+
+    [Fact]
+    public async Task WhileEnrolling_ACandidateIsNotHeld()
+    {
+        this.enrolling = true;
+        await this.StartAsync();
+
+        this.Socket.Receive(Candidate());
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Log a set.", 900));
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new CancelMessage("c1")), "turn cancelled");
+        Assert.Empty(this.dispatched);
+        Assert.Contains(this.logger.Lines, l => l.EndsWith("outcome=enrollment preemptive=deferred confirmMs=900", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AHeldTurnTheWizardTook_IsDiscarded_AndLoggedAsCancelled()
+    {
+        await this.StartAsync();
+        this.Socket.Receive(Candidate());
+        await Eventually.TrueAsync(() => this.dispatched.Count == 1, "held");
+        this.enrolling = true;
+
+        this.Socket.Receive(new TurnConfirmedMessage("c1", "Log a set.", 900));
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new CancelMessage("c1")), "turn cancelled");
+        Assert.Equal("c1:Discard", Held(this.dispatched[1]));
+        Assert.Contains(this.logger.Lines, l => l.EndsWith("outcome=enrollment preemptive=cancelled confirmMs=900", StringComparison.Ordinal));
     }
 
     [Fact]

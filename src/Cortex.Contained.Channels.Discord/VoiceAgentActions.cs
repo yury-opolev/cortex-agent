@@ -38,10 +38,18 @@ internal static partial class VoiceAgentActions
     }
 
     /// <summary>Records what the user actually heard (ending with "…") as the truncated assistant turn.</summary>
-    public static async Task CommitInterruptAsync(
+    public static Task CommitInterruptAsync(
         ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted, PlaybackProgress progress)
+        => SendInterruptedAsync(logger, conversationId, onTurnInterrupted, PlaybackTruncation.BuildPlayedText(progress));
+
+    /// <summary>Records that nothing of the reply was heard (empty played text).</summary>
+    public static Task CommitUnheardAsync(
+        ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted)
+        => SendInterruptedAsync(logger, conversationId, onTurnInterrupted, string.Empty);
+
+    private static async Task SendInterruptedAsync(
+        ILogger logger, string conversationId, Func<TurnInterruptedNotification, Task> onTurnInterrupted, string playedText)
     {
-        var playedText = PlaybackTruncation.BuildPlayedText(progress);
         var notification = new TurnInterruptedNotification
         {
             ConversationId = conversationId,

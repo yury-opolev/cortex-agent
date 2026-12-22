@@ -41,7 +41,9 @@ internal sealed partial class DialogPreemption
     {
         this.telemetry.Begin(turn);
         var pcm = this.userTurns.Cut(turn);
-        var offer = mayHold ? await this.userTurns.OfferAsync(turn, pcm).ConfigureAwait(false) : null;
+        var offer = mayHold && !this.context.Handler.IsEnrolling()
+            ? await this.userTurns.OfferAsync(turn, pcm).ConfigureAwait(false)
+            : null;
         var held = offer?.Held;
         this.telemetry.Preemption(held is null ? "deferred" : "held");
         var offered = new DecidedTurn(turn, pcm, Gate: offer?.Gate, HeldMessage: held);
@@ -84,9 +86,15 @@ internal sealed partial class DialogPreemption
 
     /// <summary>A released turn did not reach the agent (the enrollment wizard took it): its held thinking is discarded.</summary>
     public Task SettleAsync(DecidedTurn turn, UserTurnOutcome outcome)
-        => turn.Held == HeldTurnAction.Release && outcome != UserTurnOutcome.Dispatched && turn.HeldMessage is { } held
-            ? this.DiscardAsync(held)
-            : Task.CompletedTask;
+    {
+        if (turn.Held != HeldTurnAction.Release || outcome == UserTurnOutcome.Dispatched || turn.HeldMessage is not { } held)
+        {
+            return Task.CompletedTask;
+        }
+
+        this.telemetry.Preemption("cancelled");
+        return this.DiscardAsync(held);
+    }
 
     /// <summary>The user went on from the candidate: discarded and logged; false when no candidate of that id is waiting.</summary>
     public async Task<bool> ResumeAsync(string turnId)

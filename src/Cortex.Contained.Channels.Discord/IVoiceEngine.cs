@@ -54,6 +54,9 @@ internal sealed record VoiceEngineHooks(
     Action<string> ObserveUserText)
 {
     public static VoiceEngineHooks None { get; } = new(_ => Task.FromResult(false), (_, _) => false, () => null, _ => { });
+
+    /// <summary>The enrollment wizard is running: the owner's words are enrollment phrases, not turns.</summary>
+    public Func<bool> IsEnrolling { get; init; } = static () => false;
 }
 
 /// <summary>What a voice engine needs from its handler.</summary>

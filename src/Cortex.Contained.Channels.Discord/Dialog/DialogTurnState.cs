@@ -34,6 +34,8 @@ internal sealed class DialogTurnState
     private string? turnId;
     private bool toolRound;
     private bool agentDone;
+    private bool replied;
+    private bool audible;
     private bool discarding;
     private bool ignoring;
     private TaskCompletionSource? discardEnd;
@@ -57,6 +59,8 @@ internal sealed class DialogTurnState
             this.ignoring = false;
             this.toolRound = false;
             this.agentDone = false;
+            this.replied = false;
+            this.audible = false;
         }
     }
 
@@ -69,9 +73,19 @@ internal sealed class DialogTurnState
             if (id is not null)
             {
                 this.toolRound = false;
+                this.replied = true;
             }
 
             return id;
+        }
+    }
+
+    /// <summary>Audio of the turn started playing.</summary>
+    public void OnAudible(string? id)
+    {
+        lock (this.gate)
+        {
+            this.audible |= id is not null && id == this.turnId;
         }
     }
 
@@ -115,23 +129,40 @@ internal sealed class DialogTurnState
         }
     }
 
-    public InterruptAction Interrupt(string id)
+    public InterruptAction Interrupt(string id) => this.Interrupt(id, out _);
+
+    /// <param name="id">The interrupted turn.</param>
+    /// <param name="unheardReply">
+    /// The agent's reply reached the turn but none of it started playing, and the agent will not get to say the
+    /// rest (finished or aborted). Not for a discarded generation: its tool call is still open in history.
+    /// </param>
+    public InterruptAction Interrupt(string id, out bool unheardReply)
     {
         lock (this.gate)
         {
+            unheardReply = false;
             if (id != this.turnId)
             {
                 return InterruptAction.Stale;
             }
 
             this.turnId = null;
+            if (this.discarding)
+            {
+                // Still waiting for the discarded generation: never dispatched, and that generation is not its to abort.
+                return InterruptAction.None;
+            }
+
+            var unheard = this.replied && !this.audible;
             if (this.agentDone)
             {
+                unheardReply = unheard;
                 return InterruptAction.None;
             }
 
             if (!this.toolRound)
             {
+                unheardReply = unheard;
                 return InterruptAction.Abort;
             }
 

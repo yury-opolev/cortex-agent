@@ -138,6 +138,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         TurnConfirmedMessage confirmed => this.OnConfirmedAsync(confirmed),
         TurnResumedMessage resumed => this.OnResumedAsync(resumed),
         InterruptedMessage interrupted => this.OnInterruptedAsync(interrupted),
+        BotStartedSpeakingMessage started => this.OnBotStarted(started),
         TurnFinishedMessage finished => this.OnTurnFinished(finished),
         _ => Task.CompletedTask,
     };
@@ -246,7 +247,7 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
         if (!ct.IsCancellationRequested && this.turns.CurrentTurnId is { } lost)
         {
-            await this.EndTurnAsync(lost, playedText: string.Empty).ConfigureAwait(false);
+            await this.EndTurnAsync(lost, playedText: null).ConfigureAwait(false);
         }
 
         await this.preemption.DropAsync().ConfigureAwait(false);
@@ -344,10 +345,13 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
     private Task OnInterruptedAsync(InterruptedMessage interrupted)
         => this.EndTurnAsync(interrupted.TurnId, interrupted.PlayedText, interrupted.Cue, interrupted.FalseInterrupts);
 
-    /// <summary>The user took the floor (or the sidecar went away) during the turn: abort or discard the generation, keep what was heard.</summary>
-    private async Task EndTurnAsync(string turnId, string playedText, bool cue = false, int falseInterrupts = 0)
+    /// <summary>
+    /// The user took the floor (or the sidecar went away) during the turn: abort or discard the generation, keep what
+    /// was heard. <paramref name="playedText"/> is null when what was heard is unknown (a lost connection).
+    /// </summary>
+    private async Task EndTurnAsync(string turnId, string? playedText, bool cue = false, int falseInterrupts = 0)
     {
-        var action = this.turns.Interrupt(turnId);
+        var action = this.turns.Interrupt(turnId, out var unheardReply);
         if (action == InterruptAction.Stale)
         {
             return;
@@ -367,6 +371,17 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
             await VoiceAgentActions.CommitInterruptAsync(
                 this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted, progress).ConfigureAwait(false);
         }
+        else if (playedText is not null && unheardReply)
+        {
+            await VoiceAgentActions.CommitUnheardAsync(
+                this.logger, this.conversationId, this.context.Agent.OnTurnInterrupted).ConfigureAwait(false);
+        }
+    }
+
+    private Task OnBotStarted(BotStartedSpeakingMessage started)
+    {
+        this.turns.OnAudible(started.TurnId);
+        return Task.CompletedTask;
     }
 
     private Task OnTurnFinished(TurnFinishedMessage finished)

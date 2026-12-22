@@ -1,7 +1,7 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking can run in a sidecar instead of the Bridge: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.7`, runs as non-root uid 10001,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.8`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
 P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is).
 
@@ -45,7 +45,9 @@ cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collecto
    a tool round silent for 1.5 s → one cached cue ("One moment." / "Секунду.")
    speech over the reply → reply paused; a floor word (stop/wait/no/стоп/нет), ≥ 2 words or ≥ 0.7 s → interrupted {playedText}
         → Bridge aborts the generation (or, in a tool round, discards it to its completion)
-        and records what was heard (OnTurnInterrupted, "…"); otherwise the reply resumes and the
+        and records what was heard (OnTurnInterrupted, "…"; a reply that reached the turn but never
+        started playing is reported with empty playedText, and the agent replaces it in history and in
+        the stored row with "[nothing was heard: …]"); otherwise the reply resumes and the
         backchannel (an utterance of only uh-huh/yeah/угу/да да…, classified as a whole, not by word
         count) is not a turn; noise while the agent is still thinking (bot silent, tool round) holds
         the gate and interrupts only on a transcript, so it cannot lose the reply
@@ -96,7 +98,8 @@ speaker and sends it to the agent **held**: the `InboundMessage` carries the pro
 message: it starts only the turn's first LLM call, on a copy of the conversation plus the held text,
 and buffers the stream. No tool runs and nothing is written (history, stores, events, reply outcome,
 memory extraction) or streamed to the Bridge. It skips the hold when the conversation is busy (a turn
-running or queued), due for idle compaction, or has no live session.
+running or queued), due for idle compaction (also when the idle period has passed and no turn has
+flagged it yet), or has no live session. The Bridge offers no candidate while the enrollment wizard runs.
 
 - `turn_confirmed` with the same words (case, punctuation, ё/е and spacing aside) → the Bridge sends
   the turn as an ordinary message with `voiceHeldAction=release`, reusing the speaker check. The agent
@@ -107,6 +110,10 @@ running or queued), due for idle compaction, or has no live session.
 - `turn_resumed` (the user went on) → `discard`; the next candidate or turn carries the whole turn.
   `turn_resumed` for a turn already dispatched within the merge window, before anything of its reply
   was heard, ends it like an interruption with nothing heard; the next turn starts with its words.
+  For such a turn the sidecar only holds the reply when speech starts inside the window, and sends
+  `turn_resumed` once words are transcribed: noise (a cough) resumes the reply and changes nothing.
+  A turn that is still waiting for a discarded generation was never dispatched: resuming it aborts
+  nothing.
 - 5 s without a confirmation → the Bridge sends `discard` (the agent also drops an unreleased held call
   after 5 s, and a released one not taken within 30 s). A late confirmation is then dispatched as an
   ordinary turn.
