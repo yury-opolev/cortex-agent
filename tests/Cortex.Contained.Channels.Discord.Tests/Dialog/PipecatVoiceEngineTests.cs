@@ -455,7 +455,63 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         Assert.Empty(this.aborted);
     }
 
+    [Fact]
+    public async Task ADispatchedTurnThatNeverCompletes_IsFinishedAfterTheLimit_AndALateAnswerIsSpoken()
+    {
+        await this.StartWithTurnAsync();
+        await Task.Delay(50);
+
+        this.time.Advance(TimeSpan.FromSeconds(121));
+
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.Contains(new AgentDoneMessage("t1")), "turn finished");
+        Assert.Contains(this.logger.Lines, l => l.Contains("never completed", StringComparison.Ordinal));
+        this.engine.OnAgentText("Sorry, late.", this.Correlation());
+        this.engine.OnAgentDone(this.Correlation());
+        await Eventually.TrueAsync(() => this.Socket.SentMessages.OfType<SpeakMessage>().Any(), "late answer spoken");
+    }
+
+    [Fact]
+    public async Task ACompletedTurn_IsNotFinishedAgainByTheLimit()
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Done.", this.Correlation());
+        this.engine.OnAgentDone(this.Correlation());
+
+        this.time.Advance(TimeSpan.FromSeconds(121));
+        await Task.Delay(100);
+
+        Assert.Single(this.Socket.SentMessages.OfType<AgentDoneMessage>());
+    }
+
     private string Correlation(int index = 0) => this.dispatched[index].Properties!["correlationId"];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWaitingTurnTheUserSpokeOver_KeepsItsWords(bool anotherTurnFollows)
+    {
+        await this.StartWithTurnAsync();
+        this.engine.OnAgentText("Let me check.", this.Correlation());
+        this.engine.OnAgentToolStarted(this.Correlation());
+        this.Socket.Receive(new InterruptedMessage("t1", "Let me check."));
+        await Eventually.TrueAsync(() => this.interrupted.Count == 1, "interruption recorded");
+        this.Socket.Receive(new UserTurnMessage { TurnId = "t2", Text = "And add a set.", EosToTurnMs = 300 });
+        this.Socket.Receive(new InterruptedMessage("t2", string.Empty));
+        if (anotherTurnFollows)
+        {
+            this.Socket.Receive(new UserTurnMessage { TurnId = "t3", Text = "Ten reps.", EosToTurnMs = 300 });
+        }
+
+        await Task.Delay(100);
+        Assert.Single(this.dispatched);
+
+        this.engine.OnAgentDone(this.Correlation());
+
+        await Eventually.TrueAsync(() => this.dispatched.Count == 2, "words dispatched");
+        Assert.Equal(anotherTurnFollows ? "And add a set. Ten reps." : "And add a set.", this.dispatched[1].Content.Text);
+        await Task.Delay(100);
+        Assert.Equal(2, this.dispatched.Count);
+    }
 
     [Fact]
     public async Task OwnerAudio_IsStreamedAs16kMonoFrames_UntilTheStreamEnds()

@@ -29,6 +29,7 @@ internal enum InterruptAction
 internal sealed class DialogTurnState
 {
     internal static readonly TimeSpan DiscardLimit = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan TurnLimit = TimeSpan.FromSeconds(120);
     private const int MaxMuted = 32;
 
     private readonly Lock gate = new();
@@ -205,6 +206,25 @@ internal sealed class DialogTurnState
             this.discardedCorrelation = this.correlation;
             this.discardEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return InterruptAction.Discard;
+        }
+    }
+
+    /// <summary>
+    /// The turn's completion never came (<see cref="TurnLimit"/>): it counts as finished. What the agent still
+    /// says for it later is spoken on its own. False when the turn is over or completed.
+    /// </summary>
+    public bool Expire(string id)
+    {
+        lock (this.gate)
+        {
+            if (id != this.turnId || this.agentDone || this.discarding)
+            {
+                return false;
+            }
+
+            this.agentDone = true;
+            this.correlation = string.Empty;
+            return true;
         }
     }
 

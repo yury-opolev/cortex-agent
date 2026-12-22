@@ -260,10 +260,11 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable, IAsyncLifetime
     private static TurnResponseDelivery Durable(OutboxHarness h, bool proactive = false, bool isVoice = false) =>
         new(Substitute.For<IAgentHubClient>(), h.Store, h.Outbox, new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", proactive, isVoice), NullLogger.Instance);
 
-    private static TurnResponseDelivery Voice(OutboxHarness h, IAgentHubClient client, CancellationToken generation = default) =>
+    private static TurnResponseDelivery Voice(OutboxHarness h, IAgentHubClient client, ReplyObligation? obligation = null, CancellationToken generation = default) =>
         new(client, h.Store, h.Outbox, new TurnDeliveryTarget("reply-conv", "chan-1", "corr-1", UseProactiveDelivery: false, IsVoice: true), NullLogger.Instance)
         {
             GenerationToken = generation,
+            Obligation = obligation,
         };
 
     [Fact]
@@ -281,18 +282,70 @@ public sealed class TurnResponseDeliveryTests : IAsyncDisposable, IAsyncLifetime
     }
 
     [Fact]
-    public async Task Dispose_AnAbortedVoiceTurn_SendsNoCompletion()
+    public async Task Dispose_AnAbortedVoiceTurn_SendsACompletionMarkedAborted()
     {
         await using var h = new OutboxHarness();
         var client = Substitute.For<IAgentHubClient>();
         using var generation = new CancellationTokenSource();
-        var delivery = Voice(h, client, generation.Token);
+        var delivery = Voice(h, client, generation: generation.Token);
         await delivery.DeliverPreToolTextAsync("Checking.", CancellationToken.None);
         await generation.CancelAsync();
 
         await delivery.DisposeAsync();
 
+        await client.Received(1).OnResponseComplete(Arg.Is<ResponseCompleteMessage>(
+            m => m.IsAborted && m.FullText == string.Empty && m.CorrelationId == "corr-1"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndOpenVoiceReply_ADirectedVoiceTurnWithNothingSent_Completes(bool llmError)
+    {
+        await using var h = new OutboxHarness();
+        var client = Substitute.For<IAgentHubClient>();
+        var delivery = Voice(h, client, obligation: new ReplyObligation(directed: true, enforced: false));
+        if (llmError)
+        {
+            await delivery.PersistLlmErrorAsync("boom", CancellationToken.None);
+        }
+
+        await delivery.EndOpenVoiceReplyAsync();
+
+        await client.Received(1).OnResponseComplete(Arg.Is<ResponseCompleteMessage>(m => m.FullText == string.Empty && !m.IsAborted));
+    }
+
+    [Fact]
+    public async Task EndOpenVoiceReply_AnUndirectedTurnWithNothingSent_SendsNothing()
+    {
+        await using var h = new OutboxHarness();
+        var client = Substitute.For<IAgentHubClient>();
+        var delivery = Voice(h, client, obligation: new ReplyObligation(directed: false, enforced: true));
+
+        await delivery.EndOpenVoiceReplyAsync();
+
         await client.DidNotReceive().OnResponseComplete(Arg.Any<ResponseCompleteMessage>());
+    }
+
+    [Fact]
+    public async Task Merge_AVoiceMessageIntoAFollowUpTurn_SendsTheRestUnderItsCorrelationId()
+    {
+        await using var h = new OutboxHarness();
+        var client = Substitute.For<IAgentHubClient>();
+        var obligation = new ReplyObligation(directed: false, enforced: true);
+        var delivery = new TurnResponseDelivery(
+            client, h.Store, h.Outbox,
+            new TurnDeliveryTarget("reply-conv", "chan-1", "followup-1", UseProactiveDelivery: false, FinalKind: OutboundKind.Followup, BufferStream: true),
+            NullLogger.Instance)
+        { Obligation = obligation };
+
+        delivery.Merge(obligation, new AgentMessage { ConversationId = "conv-x", ChannelId = "chan-1", Text = "Hi.", Source = AgentMessageSource.User, CorrelationId = "voice-2", IsVoice = true });
+        await delivery.StreamChunkAsync("Sure.", 0);
+        await delivery.EndOpenVoiceReplyAsync();
+
+        await client.Received(1).OnResponseChunk(Arg.Is<ResponseChunkMessage>(m => m.CorrelationId == "voice-2"));
+        await client.Received(1).OnResponseComplete(Arg.Is<ResponseCompleteMessage>(m => m.CorrelationId == "voice-2"));
+        Assert.Equal("voice-2", obligation.OutcomeCorrelationId);
     }
 
     [Fact]

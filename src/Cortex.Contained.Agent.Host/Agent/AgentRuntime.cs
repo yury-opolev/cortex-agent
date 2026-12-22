@@ -1062,7 +1062,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             client, this.messageStore, this.outbox,
             new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId,
                 BufferStream: followupSourceId is not null && !isVoice && this.notificationsGoverned?.Invoke() == true),
-            this.logger) { GenerationToken = cancellationToken };
+            this.logger) { GenerationToken = cancellationToken, Obligation = reply };
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
         var latency = new TurnLatencyTracker(TimeProvider.System);
@@ -1574,17 +1574,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 if (pendingBehavior.RequiresReplyOutcome)
                 {
-                    if (turnContext.Reply.CanUpgrade)
-                    {
-                        // A directed message landed in a turn with no obligation (subagent completion): the turn now owes it a reply.
-                        turnContext.Reply.UpgradeToDirected(pending.CorrelationId);
-                        delivery.AnswerMerged(pending.CorrelationId);
-                    }
-                    else
-                    {
-                        // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
-                        turnContext.Reply.AddMerged(pending.CorrelationId);
-                    }
+                    delivery.Merge(turnContext.Reply, pending);
                 }
 
                 var userText = pendingBehavior.PendingInjectionLabelPrefix is { } prefix

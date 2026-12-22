@@ -385,6 +385,11 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         if (outcome == UserTurnOutcome.Dispatched)
         {
             this.telemetry.Dispatched();
+            if (this.sessionCts is { } cts)
+            {
+                _ = this.ExpireTurnAsync(turn.TurnId, cts.Token);
+            }
+
             return;
         }
 
@@ -393,6 +398,25 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         {
             this.client?.Post(new CancelMessage(turn.TurnId));
             this.telemetry.Complete(interrupted: false);
+        }
+    }
+
+    /// <summary>A dispatched turn whose completion never comes is finished, so the sidecar does not stay in it.</summary>
+    private async Task ExpireTurnAsync(string turnId, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(DialogTurnState.TurnLimit, this.context.Time, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (this.turns.Expire(turnId))
+        {
+            this.LogTurnExpired(turnId);
+            this.client?.Post(new AgentDoneMessage(turnId));
         }
     }
 
@@ -465,6 +489,9 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: the interrupted generation did not complete in time; aborting it and dispatching turn {TurnId}")]
     private partial void LogDiscardLimit(string turnId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-dialog: turn {TurnId} never completed; finishing it")]
+    private partial void LogTurnExpired(string turnId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-dialog: microphone stream ended: {Error}")]
     private partial void LogPumpEnded(string error);
