@@ -137,3 +137,22 @@ def test_p2_voice_turn_lines_add_stage_timings_cues_false_interruptions_and_reje
     assert pipecat["smartTurnMs"]["median"] == 30 and pipecat["dispatchMs"]["median"] == 860
     assert pipecat["toolTurnCuePct"] == 100.0
     assert (pipecat["falseInterruptions"], pipecat["falseInterruptionsPer50Turns"]) == (1, 50.0)
+
+
+def p3_turn(turn, preemptive, eos, confirm, audio, outcome="dispatched"):
+    return (f"2026-12-29 10:00:0{turn}.000 +01:00 {CHANNEL} [voice-turn] turn=p{turn} engine=pipecat eosToTurnMs={eos} "
+            f"vadStopMs=200 smartTurnMs=30 pTurn=0.95 sttMs=250 dispatchMs={eos + 60} agentFirstTextMs=1500 "
+            f"firstAudioMs={audio} toolRound=false cue=false interrupted=false falseInterrupt=0 outcome={outcome} "
+            f"preemptive={preemptive} confirmMs={confirm}")
+
+
+def test_p3_lines_report_the_preemption_share_and_its_gain():
+    lines = [p3_turn(1, "released", 350, 950, 1700), p3_turn(2, "released", 400, 1100, 1900),
+             p3_turn(3, "none", 900, -1, 2600), p3_turn(4, "cancelled", 380, -1, -1, outcome="resumed"),
+             p3_turn(5, "deferred", 360, 900, 2500), P2_TURN]
+    pipecat = report.summarize_pipecat(report.pipecat_turns(report.read_events(lines, report.parse_bridge_line)))
+    assert pipecat["preemption"] == {
+        "offered": 4, "released": 2, "cancelled": 1, "deferred": 1, "releasedPct": 50.0,
+        "releasedLeadMs": {"n": 2, "median": 600, "p90": 700},
+        "releasedEndOfSpeechToFirstAudioMs": {"n": 2, "median": 1700, "p90": 1900},
+        "ordinaryEndOfSpeechToFirstAudioMs": {"n": 2, "median": 1700, "p90": 2600}}

@@ -37,7 +37,8 @@ BRIDGE_PATTERNS = (
                               r"sttMs=(?P<stt>-?\d+) dispatchMs=(?P<dispatch>-?\d+) agentFirstTextMs=(?P<text>-?\d+) "
                               r"firstAudioMs=(?P<audio>-?\d+) toolRound=(?P<tool>true|false) "
                               r"(?:cue=(?P<cue>true|false) )?interrupted=(?P<interrupted>true|false)"
-                              r"(?: falseInterrupt=(?P<false>\d+) outcome=(?P<outcome>\w+))?")),
+                              r"(?: falseInterrupt=(?P<false>\d+) outcome=(?P<outcome>\w+))?"
+                              r"(?: preemptive=(?P<preemptive>\w+) confirmMs=(?P<confirm>-?\d+))?")),
 )
 AGENT_PATTERNS = (
     ("enqueued", re.compile(r"Message enqueued for discord-voice\S*: correlationId=(?P<corr>\w+)")),
@@ -247,6 +248,26 @@ def _count(turns, field, value):
     return sum(1 for turn in turns if turn.get(field) == value)
 
 
+def summarize_preemption(voice_turns):
+    """P3 gated preemption: turns offered to the agent before they were decided, and what that won.
+    `releasedLeadMs` is how much earlier a released turn reached the agent than its confirmation; the
+    end of speech -> first audio of released turns is set against that of ordinary dispatched turns."""
+    released = [turn for turn in voice_turns if turn.get("preemptive") == "released"]
+    ordinary = [turn for turn in voice_turns if turn.get("preemptive") in (None, "none")
+                and turn.get("outcome", "dispatched") == "dispatched"]
+    offered = [turn for turn in voice_turns if turn.get("preemptive") not in (None, "none")]
+    return {
+        "offered": len(offered),
+        "released": len(released),
+        "cancelled": _count(voice_turns, "preemptive", "cancelled"),
+        "deferred": _count(voice_turns, "preemptive", "deferred"),
+        "releasedPct": _share(len(released), len(released) + len(ordinary)),
+        "releasedLeadMs": _ms(int(turn["confirm"]) - int(turn["eos"]) for turn in released),
+        "releasedEndOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in released),
+        "ordinaryEndOfSpeechToFirstAudioMs": _ms(turn["audio"] for turn in ordinary),
+    }
+
+
 def summarize_pipecat(voice_turns):
     """Spec section 2 and 7 metrics of the Pipecat engine, from its own per-turn timing lines.
     P0 lines lack the vad/smart turn/cue/false interruption/outcome fields; they count as dispatched."""
@@ -269,6 +290,7 @@ def summarize_pipecat(voice_turns):
         "interruptedPct": _share(_count(dispatched, "interrupted", "true"), len(dispatched)),
         "falseInterruptions": false_interrupts,
         "falseInterruptionsPer50Turns": round(50 * false_interrupts / len(dispatched), 2) if dispatched else None,
+        "preemption": summarize_preemption(voice_turns),
     }
 
 
