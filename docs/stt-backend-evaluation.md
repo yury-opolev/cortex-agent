@@ -104,6 +104,12 @@ digest at startup (the script already pulled it, so the 60 s start window is eno
 
 ## Results
 
+- 2026-12-22, **promoted** under the owner-approved tolerance policy. The open-corpus run below was
+  re-judged with `-CompareOnly -Tolerance` (gate code whisper-stt `f7eec0e`, same base/cand runs and
+  image ids): **PASSED** with tolerated `accuracy_regression:en` (+0.17 pp), `accuracy_regression:ru`
+  (+0.36 pp) and `non_speech_hallucination_regression` (+9.7 pp), carried by p50 41 % (en) / 64 % (ru)
+  faster. `Promote-SttBackend.ps1` pinned `sha256:7a02dcad…afbd` with backend `ctranslate2`.
+  Rollback digest: `sha256:ba40fe36…7585` (Transformers).
 - 2026-12-22, candidate `0.1.10-ct2` (digest `sha256:7a02dcad48bf0a4b23ad77132787f1be6a0df97e59c62afb21d31819e7cfafbd`)
   vs the production pin (`sha256:ba40fe36…7585`), **open corpus** with Opus round trip (300 en + 300 ru FLEURS,
   60 ESC-50 + 12 generated non-speech; fingerprint `c2a0cf92…8610`), `--language auto`, Docker Desktop
