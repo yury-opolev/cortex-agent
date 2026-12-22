@@ -1,9 +1,9 @@
 # Voice dialog engine (Pipecat, `cortex-dialog`)
 
 Discord voice turn-taking can run in a sidecar instead of the Bridge: `cortex-dialog`
-(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.3`, runs as non-root uid 10001,
+(`lib/cortex-dialog`, Pipecat 1.19, CPU only; image `ghcr.io/yury-opolev/cortex-dialog:0.1.7`, runs as non-root uid 10001,
 pinned by digest in `docker-compose.yml` service `dialog`). Spec: `docs/superpowers/specs/2026-12-21-natural-voice-dialog-design.md`.
-P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery).
+P0 built the engine behind a switch; P2 made it complete (speaker verification, the enrollment wizard and recorder, proactive speech, backchannel-aware interruptions, cues, clause-first replies, sidecar recovery); P3 adds gated preemption (the agent starts thinking before the owner's turn is decided, with no tool and no trace until it is).
 
 ## Selecting the engine
 
@@ -33,6 +33,8 @@ Discord ─ Opus/DAVE ─ Bridge (DiscordVoiceHandler + PipecatVoiceEngine)
         ▼
 cortex-dialog: Silero VAD → segmented STT (cortex-stt) → transcript collector (counts input audio)
         → barge-in monitor → Smart Turn v3 → user_turn {…, speechStartMs, speechEndMs}
+          (transcribed before Smart Turn decides: user_turn {preemptive: true} first, then
+           turn_confirmed {turnId, text} or turn_resumed {turnId} — see Gated preemption)
         ──► Bridge (DialogUserTurns): the turn's audio (+300 ms each side) →
               enrollment wizard running? capture only, cancel the turn
               else /voice-record tap, sticky language, speaker verification (fail-open, 1.5 s)
@@ -63,13 +65,13 @@ out). Definitions: `cortex_dialog/protocol.py` and `Dialog/DialogMessages.cs`.
 |---|---|---|
 | Bridge → dialog | `session_start {sessionId, language?}` / `session_end` | start sent on connect; the socket close ends the session |
 | dialog → Bridge | `user_started_speaking` / `user_stopped_speaking` | sent, not used yet |
-| dialog → Bridge | `user_turn {turnId, text, language, preemptive, audioMs, eosToTurnMs, sttMs, vadStopMs, smartTurnMs, pTurn, speechStartMs, speechEndMs}` | wizard / recorder / speaker gate, then dispatched |
+| dialog → Bridge | `user_turn {turnId, text, language, preemptive, audioMs, eosToTurnMs, sttMs, vadStopMs, smartTurnMs, pTurn, speechStartMs, speechEndMs}` | wizard / recorder / speaker gate, then dispatched; `preemptive: true`: speaker gate, then held in the agent |
 | Bridge → dialog | `agent_text {turnId, delta}` / `agent_done {turnId}` / `agent_tool_started {turnId}` | used |
 | dialog → Bridge | `bot_started_speaking {turnId}` / `bot_stopped_speaking {turnId, playedText, interrupted}` | telemetry |
 | dialog → Bridge | `turn_finished {turnId, cue, falseInterrupts}` | the reply was fully played (or had nothing to play): the Bridge ends the turn, whichever of `agent_done` and the end of playback came first |
 | dialog → Bridge | `interrupted {turnId, playedText, cue, falseInterrupts}` | abort (or discard) + history truncation |
 | Bridge → dialog | `speak {id, text, language}` / `cancel {turnId}` | proactive speech / a turn not dispatched (rejected speaker, wizard capture) |
-| dialog → Bridge | `turn_confirmed` / `turn_resumed` | P3 |
+| dialog → Bridge | `turn_confirmed {turnId, text, eosToConfirmMs}` / `turn_resumed {turnId}` | gated preemption: release (same words) or discard + ordinary turn (other words); discard; a dispatched turn the user went on with ends like an interruption with nothing heard |
 
 Messages for any turn but the active one are dropped on both sides. The sidecar ends a turn once
 the agent is done and no response is still being synthesized or played. When cortex-dialog is
@@ -80,6 +82,39 @@ once more on the fourth attempt; then it gives up until the owner joins again. A
 socket is aborted. A generation interrupted during a tool round is discarded until its completion
 (the agent always completes such a reply); the next user turn is held back until then, so it reaches an idle agent as its own turn and gets its own answer (a turn dispatched meanwhile would be drained into the old generation and its answer discarded). If the completion is lost, after 60 s the Bridge aborts the generation (the agent sends no completion for an aborted one), ends the discard and dispatches the turn; agent output is ignored until the turn reaches the agent, so an in-flight chunk of the old generation is not taken for it. The turn's audio is cut from the microphone buffer on arrival, before any hold. A lost connection restarts the shared sidecar only if /health does not answer, and not again within 10 s of a successful start or restart. When the owner
 joins, the warm-up also starts cortex-dialog if it is not running.
+
+## Gated preemption (P3)
+
+Smart Turn holds a complete verdict for 0.6–0.9 s of silence and an incomplete one until the 2.5 s
+cap, while the transcript is usually ready a few hundred ms after the VAD stop. As soon as the
+latest segment's transcript is final and the turn is still undecided, the sidecar sends the turn
+once as `user_turn {preemptive: true}` (a candidate; only while no agent turn is active, nothing is
+audible, no barge-in is pending and the user is silent). The Bridge (`DialogPreemption`) checks the
+speaker and sends it to the agent **held**: the `InboundMessage` carries the properties `voiceHeld`
+(the turn id) and `voiceHeldAction` (`hold`, `release` or `discard`), which the dispatcher maps to
+`HubInboundMessage.Held` (`HeldTurnRequest`). The agent (`HeldTurnPrefetcher`) does not queue a held
+message: it starts only the turn's first LLM call, on a copy of the conversation plus the held text,
+and buffers the stream. No tool runs and nothing is written (history, stores, events, reply outcome,
+memory extraction) or streamed to the Bridge. It skips the hold when the conversation is busy (a turn
+running or queued), due for idle compaction, or has no live session.
+
+- `turn_confirmed` with the same words (case, punctuation, ё/е and spacing aside) → the Bridge sends
+  the turn as an ordinary message with `voiceHeldAction=release`, reusing the speaker check. The agent
+  queues it; when the turn's first LLM call comes and the conversation is exactly the copy, that call
+  is the buffered one, otherwise a new call is made and the buffer is dropped.
+- `turn_confirmed` with other words → `discard` (the agent cancels the buffered call), then the final
+  text goes as an ordinary turn.
+- `turn_resumed` (the user went on) → `discard`; the next candidate or turn carries the whole turn.
+  `turn_resumed` for a turn already dispatched within the merge window, before anything of its reply
+  was heard, ends it like an interruption with nothing heard; the next turn starts with its words.
+- 5 s without a confirmation → the Bridge sends `discard` (the agent also drops an unreleased held call
+  after 5 s, and a released one not taken within 30 s). A late confirmation is then dispatched as an
+  ordinary turn.
+- While a discarded generation is still finishing (the discard latch) or the speaker check failed, the
+  candidate is not held and simply waits for its confirmation.
+
+Switches: `DIALOG_PREEMPTION=false` (sidecar; `0`/`off` too) sends no candidates;
+`DIALOG_MERGE_WINDOW_SECS` (1.5; 0 never reopens a decided turn).
 
 ## Configuration of the sidecar
 
@@ -99,14 +134,23 @@ incomplete verdict waits for the 2.5 s silence cap.
 
 - Bridge, one content-free line per turn: `[voice-turn] turn=… engine=pipecat eosToTurnMs=…
   vadStopMs=… smartTurnMs=… pTurn=… sttMs=… dispatchMs=… agentFirstTextMs=… firstAudioMs=…
-  toolRound=… cue=… interrupted=… falseInterrupt=… outcome=dispatched|rejected|enrollment|empty` —
+  toolRound=… cue=… interrupted=… falseInterrupt=… outcome=dispatched|rejected|enrollment|empty|resumed
+  preemptive=none|held|released|cancelled|deferred confirmMs=…` —
   every `…Ms` from the end of speech (-1 = did not happen) except `smartTurnMs` (Smart Turn's
-  inference time); `falseInterrupt` counts backchannels the reply resumed after.
+  inference time); `falseInterrupt` counts backchannels the reply resumed after. A preemptive turn's
+  `eosToTurnMs` is when it was offered and `confirmMs` when it was confirmed (the sidecar's clock);
+  `released` = confirmed with the same words, the agent kept its thinking; `cancelled` = the held
+  thinking was discarded; `deferred` = offered but not held.
 - Sidecar: `[dialog-turn] turn=… audioMs=… sttMs=… eosToTurnMs=… firstAudioMs=… interrupted=…
-  playedChars=… cue=… falseInterrupts=…` (`docker logs cortex-dialog`).
+  playedChars=… cue=… falseInterrupts=… preemptive=… eosToConfirmMs=…` and `[dialog-candidate] turn=…
+  outcome=resumed eosToCandidateMs=…` (`docker logs cortex-dialog`).
+- Agent: `[held-turn] <conversation> turn=… held: first LLM call started | hold skipped (conversation
+  busy or not ready) | released | taken by its turn | dropped: <reason>`.
 - `python scripts/voice-turn-report.py --from <date> [--to <date>]` prints the legacy metrics and a
   `pipecat` section: stage medians/p90, tool-turn first audio and cue share, interrupted share,
-  false interruptions per 50 turns (target ≤ 1), rejected turns.
+  false interruptions per 50 turns (target ≤ 1), rejected turns, and `preemption` (offered, released,
+  cancelled, deferred, released share, how much earlier a released turn reached the agent than its
+  confirmation, end of speech → first audio of released vs ordinary turns).
 
 ## Offline harness and gates
 
@@ -119,7 +163,7 @@ $image = (docker inspect cortex-dialog --format '{{.Config.Image}}')
 docker run --rm --network cortex-contained_cortex-internal -v "$env:LOCALAPPDATA\Cortex:/data:ro" -v "${PWD}\artifacts\voice:/out" $image `
   python -m harness --url ws://dialog:8000/v1/session `
   --manifest /data/stt-eval-corpus/manifest.json --voice-samples /data/voice-samples `
-  --legacy-report /out/legacy.json --barge-in --tts-url http://uni-voices:8000 --out /out/dialog-harness.json
+  --legacy-report /out/legacy.json --barge-in --tts-url http://uni-voices:8000 --think-ms 1500 --out /out/dialog-harness.json
 ```
 
 Each clip streams at real-time pace, framed like the Bridge's audio by 1 s of silence before and 6 s
@@ -135,7 +179,13 @@ utterances per language over a long reply; the P2 gate additionally needs no fal
 `docs/superpowers/results/2026-12-21-voice-p0-offline-gate.md` (P0) and
 `docs/superpowers/results/2026-12-21-voice-p2-offline-gate.md` (P2).
 
-## Not yet (P3, P4)
+`--think-ms` makes the fake agent think that long before its first word, measured from the candidate
+for a preemptive turn (the agent answers a candidate only after its `turn_confirmed`). The report adds
+end of speech → candidate and → confirmation, and `preemption` (candidates, confirmed, resumed,
+reopened, unresolved). The P3 gate also requires every candidate to be confirmed or resumed. Run it
+once more against a sidecar with `DIALOG_PREEMPTION=false` for the reference. The P3 results go to
+`docs/superpowers/results/2026-12-21-voice-p3-offline-gate.md` once the gate has been run.
 
-Gated preemption (`turn_confirmed` / `turn_resumed`, held agent turns) is P3; removing the legacy
-turn logic and the engine switch after two stable weeks is P4.
+## Not yet (P4)
+
+Removing the legacy turn logic and the engine switch after two stable weeks is P4.
