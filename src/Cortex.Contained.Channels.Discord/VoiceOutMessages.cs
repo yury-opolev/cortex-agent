@@ -2,34 +2,9 @@ using Cortex.Contained.Speech;
 
 namespace Cortex.Contained.Channels.Discord;
 
-/// <summary>Shared constants of the voice-out in-band markers.</summary>
+/// <summary>Shared pieces of the voice-out in-band drain points.</summary>
 internal static class VoiceOutMarker
 {
-    /// <summary>"Not a segment-end marker" value of <c>SegmentEndToken</c>.</summary>
-    public const long None = -1;
-
-    /// <summary>Empties both queues and returns the newest end-of-response / segment-end marker in them.</summary>
-    public static SentenceMsg? DrainUnheard(
-        System.Threading.Channels.ChannelReader<AudioItem> audioQueue, System.Threading.Channels.ChannelReader<SentenceMsg> sentenceQueue)
-    {
-        SentenceMsg? newest = null;
-        while (audioQueue.TryRead(out var audio))
-        {
-            audio.Drain?.TrySetResult();
-            newest = audio.IsMarker
-                ? new SentenceMsg(null, audio.EndOfResponse, SegmentEndToken: audio.SegmentEndToken)
-                : newest;
-        }
-
-        while (sentenceQueue.TryRead(out var queued))
-        {
-            queued.Drain?.TrySetResult();
-            newest = queued is { IsMarker: true, Drain: null } ? queued : newest;
-        }
-
-        return newest;
-    }
-
     /// <summary>Awaits a write to the playback queue; false when the queue is closed.</summary>
     public static async Task<bool> QueuedAsync(ValueTask write)
     {
@@ -45,8 +20,8 @@ internal static class VoiceOutMarker
     }
 }
 
-/// <summary>A queued sentence, or an in-band marker (end of response / end of a pre-tool segment / drain point). A marker
-/// travels through the same ordered queues so it fires only after every prior sentence's audio has played.
+/// <summary>A queued sentence, or an in-band drain point. A drain point travels through the same ordered
+/// queues so it fires only after every prior sentence's audio has played.
 /// <para>
 /// <paramref name="LanguageHint"/>, when non-null, is forwarded to
 /// <see cref="ITextToSpeech.SynthesizeAsync"/> on synthesis to route to a
@@ -54,18 +29,15 @@ internal static class VoiceOutMarker
 /// the producer falls back to the pipeline's default language hint provider
 /// (used for ordinary agent replies driven by the sticky channel store).
 /// </para></summary>
-internal readonly record struct SentenceMsg(string? Sentence, bool EndOfResponse, string? LanguageHint = null, long SegmentEndToken = VoiceOutMarker.None, TaskCompletionSource? Drain = null)
+internal readonly record struct SentenceMsg(string? Sentence, string? LanguageHint = null, TaskCompletionSource? Drain = null)
 {
-    public bool IsMarker => this.EndOfResponse || this.SegmentEndToken != VoiceOutMarker.None || this.Drain is not null;
+    public bool IsMarker => this.Drain is not null;
 }
 
-/// <summary>One synthesized sentence (or an in-band marker): source text, playable PCM,
-/// frame count, and the barge-in epoch it was produced under.</summary>
-internal sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames, int Epoch, bool EndOfResponse = false, long SegmentEndToken = VoiceOutMarker.None)
+/// <summary>One synthesized sentence (or an in-band drain point): source text, playable PCM and frame count.</summary>
+internal sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames)
 {
     public TaskCompletionSource? Drain { get; init; }
-
-    public bool IsMarker => this.EndOfResponse || this.SegmentEndToken != VoiceOutMarker.None;
 }
 
 /// <summary>The drain point of the latest enqueue: an in-band marker behind the last queued sentence.</summary>
@@ -78,7 +50,7 @@ internal sealed class VoiceOutDrain
     public void Mark(System.Threading.Channels.ChannelWriter<SentenceMsg> queue)
     {
         var drain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (queue.TryWrite(new SentenceMsg(null, false, Drain: drain)))
+        if (queue.TryWrite(new SentenceMsg(null, Drain: drain)))
         {
             Volatile.Write(ref this.latest, drain.Task);
         }
