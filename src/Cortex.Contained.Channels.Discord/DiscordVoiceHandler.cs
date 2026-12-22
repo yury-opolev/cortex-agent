@@ -1071,14 +1071,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
 
         // Run language detection outside the stream lock — it must not block
         // AcceptTextChunk on the next agent answer.
-        if (!string.IsNullOrEmpty(fullText)
-            && this.config.LanguageDetector is { } det
-            && this.config.LanguageStore is { } store)
-        {
-            var result = store.UpdateFromDetection(this.LanguageChannelKey, fullText, det, this.config.LanguageSwitchThresholds);
-            this.LogLangDetect("agent-out", this.LanguageChannelKey, result);
-        }
+        this.ObserveLanguage("agent-out", fullText);
     }
+
+    /// <summary>The agent's generation was aborted (legacy turn logic): nothing more of the reply is coming.</summary>
+    public void AbortReply() => this.turnArbiter.EndAbortedReply(this.voiceOut, this.replyStream);
 
     /// <summary>
     /// Hand a fully-formed text message to the voice-out pipeline.
@@ -1400,14 +1397,16 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive, LocalSpeechDrained = () => this.voiceOut?.Drained ?? Task.CompletedTask, OwnerHeard = () => this.decryptBurstTracker.Reset(this.config.LinkedUserId, this.timeProvider.GetUtcNow().UtcTicks), Voices = () => (this.tts as IVoiceCatalog)?.VoiceReferences };
 
     /// <summary>Updates the channel's sticky language from what the owner said.</summary>
-    private void ObserveUserLanguage(string? transcription)
+    private void ObserveUserLanguage(string? transcription) => this.ObserveLanguage("user-in", transcription);
+
+    private void ObserveLanguage(string source, string? text)
     {
-        if (!string.IsNullOrWhiteSpace(transcription)
+        if (!string.IsNullOrWhiteSpace(text)
             && this.config.LanguageDetector is { } detector
             && this.config.LanguageStore is { } store)
         {
-            var result = store.UpdateFromDetection(this.LanguageChannelKey, transcription, detector, this.config.LanguageSwitchThresholds);
-            this.LogLangDetect("user-in", this.LanguageChannelKey, result);
+            var result = store.UpdateFromDetection(this.LanguageChannelKey, text, detector, this.config.LanguageSwitchThresholds);
+            this.LogLangDetect(source, this.LanguageChannelKey, result);
         }
     }
 

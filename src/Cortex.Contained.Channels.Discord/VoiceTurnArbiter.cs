@@ -162,6 +162,18 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
         }
     }
 
+    /// <summary>The agent's generation was aborted: no tool turn is running any more. True while its audio is still playing.</summary>
+    public bool OnAgentAborted()
+    {
+        this.agentTurnInFlight = false;
+        if (this.Phase == ConversationPhase.AgentWorking)
+        {
+            this.Phase = ConversationPhase.Listening;
+        }
+
+        return this.Phase == ConversationPhase.Speaking;
+    }
+
     public void OnAgentFinished()
     {
         this.agentTurnInFlight = false;

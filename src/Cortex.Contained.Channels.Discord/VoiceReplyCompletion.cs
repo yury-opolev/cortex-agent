@@ -28,14 +28,18 @@ internal static class VoiceReplyCompletion
         return Task.CompletedTask;
     }
 
-    /// <summary>Completes a segment or reply. The legacy turn logic ignores an aborted one (barge-in already ended it).</summary>
+    /// <summary>Completes a segment or reply; an aborted one only closes what the legacy turn logic still holds open.</summary>
     public static void Complete(DiscordVoiceHandler? handler, OutboundMessage final)
     {
         if (handler?.engine is { } engine)
         {
             Complete(new EngineReply(engine, final.CorrelationId, final.IsAborted), final.IsThinking);
         }
-        else if (!final.IsAborted)
+        else if (final.IsAborted)
+        {
+            handler?.AbortReply();
+        }
+        else
         {
             Complete(handler, final.IsThinking);
         }

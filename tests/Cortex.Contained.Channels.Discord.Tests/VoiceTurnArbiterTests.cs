@@ -204,6 +204,50 @@ public class VoiceTurnArbiterTests
     }
 
     [Fact]
+    public async Task AbortedToolTurn_NoLongerProtectsTheNextGenerationFromBeingCancelled()
+    {
+        var (arb, calls) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        arb.OnAgentSegmentPlayed();
+
+        arb.EndAbortedReply(new MarkerSink(), NewStream());
+
+        Assert.Equal(ConversationPhase.Listening, arb.Phase);
+        arb.OnUserCommit();
+        arb.OnAgentSentToLlm();
+        await arb.OnUserSpeechOnsetAsync("wait", pEou: 0.3f, CancellationToken.None);
+        Assert.Contains("cancelgen:thinking", calls);
+    }
+
+    [Fact]
+    public void AbortedWhileTheLeadInPlays_ClosesTheReplyBehindTheQueuedAudio()
+    {
+        var (arb, _) = Build();
+        arb.SetPhase(ConversationPhase.Speaking);
+        var sink = new MarkerSink();
+
+        arb.EndAbortedReply(sink, NewStream());
+
+        Assert.Equal(1, sink.EndsOfResponse);
+    }
+
+    private static VoiceReplyStream NewStream()
+        => new(NullLogger.Instance, TimeProvider.System, () => { }, () => { }, () => 0);
+
+    private sealed class MarkerSink : IVoiceReplySink
+    {
+        public int EndsOfResponse { get; private set; }
+
+        public bool TryEnqueue(string text, string? languageHint = null) => true;
+
+        public void MarkSegmentEnd()
+        {
+        }
+
+        public void MarkEndOfResponse() => this.EndsOfResponse++;
+    }
+
+    [Fact]
     public async Task RealBargeIn_AfterAToolLeadIn_ClearsTheInFlightTurnSoAFurtherOnsetCancelsGeneration()
     {
         var (arb, calls) = Build(InterruptClass.Real);
