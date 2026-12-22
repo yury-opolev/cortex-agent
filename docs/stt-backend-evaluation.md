@@ -4,20 +4,44 @@
 checkpoint can run on CTranslate2 (faster-whisper). It becomes the default only through the
 whisper-stt promotion gate (`lib/whisper-stt/README.md`, "Comparison harness").
 
-## Corpus (synthetic)
+## Corpus options
 
-`Invoke-SttBackendEvaluation.ps1` builds it on first use into
-`%LOCALAPPDATA%\Cortex\stt-eval-corpus` (outside git) with
-`lib\whisper-stt\scripts\build_synthetic_corpus.py`: 24 English sentences (Kokoro voices),
-24 Russian sentences (Silero voices) and 12 non-speech clips. It needs `cortex-uni-voices`
-running. The speech is synthetic TTS, not recorded human speech; say so wherever results are
-quoted.
+| `-Corpus` | Speech | Non-speech | Folder (outside git) |
+|-----------|--------|------------|----------------------|
+| `synthetic` (default) | 24 en (Kokoro) + 24 ru (Silero) TTS sentences | 12 generated | `%LOCALAPPDATA%\Cortex\stt-eval-corpus` |
+| `open` | up to 300 en + 300 ru recorded human clips (FLEURS test) | 60 ESC-50 + 12 generated | `%LOCALAPPDATA%\Cortex\stt-open-corpus\corpus` |
+
+`Invoke-SttBackendEvaluation.ps1` builds the chosen corpus on first use; an existing
+`manifest.json` is reused (delete it to rebuild). Say which corpus produced any quoted result.
+
+- **Synthetic** (`lib\whisper-stt\scripts\build_synthetic_corpus.py`) needs `cortex-uni-voices`
+  running. It is clean TTS speech, not recorded human speech.
+- **Open** (`lib\whisper-stt\scripts\build_open_corpus.py`) needs `ffmpeg` with libopus on
+  `PATH` and, for the first build, internet access (about 750 MB, no token; cached in
+  `%LOCALAPPDATA%\Cortex\stt-open-corpus\cache`). Downloads are pinned to fixed revisions and
+  the sample is seeded. Each clip is round-tripped through Opus as Discord sends it (48 kHz
+  stereo, 64 kbps VBR, 20 ms frames) and back to 16 kHz mono; `-NoOpus` skips that. It is read
+  speech through a simulated codec, not captured Discord audio. FLEURS references contain
+  digits, so absolute WER includes number formatting; only the backend comparison is meaningful.
+
+### Attribution and licences (open corpus)
+
+- [google/fleurs](https://huggingface.co/datasets/google/fleurs) (Conneau et al., 2022),
+  `en_us` and `ru_ru` test splits, `raw_transcription` references: CC-BY-4.0.
+- [ESC-50](https://github.com/karolpiczak/ESC-50) (K. J. Piczak, 2015), environmental sounds
+  without human or animal voices: CC BY-NC 3.0, so **private, non-commercial evaluation only**;
+  per-recording credits are in the cached `LICENSE`.
+- Changes made: resampled to 16 kHz mono, Opus round trip. `ATTRIBUTION.txt` beside the
+  manifest and each clip's `source`/`license` fields record this. Do not commit or
+  redistribute the audio.
 
 ## Run
 
 ```powershell
-.\scripts\Invoke-SttBackendEvaluation.ps1 -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.<n>-ct2
+.\scripts\Invoke-SttBackendEvaluation.ps1 -Corpus open -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.<n>-ct2
 ```
+
+Omit `-Corpus open` for the synthetic corpus. The open corpus takes roughly an hour to run.
 
 - Baseline: the image production runs (the `WHISPER_STT_IMAGE` pin in `docker-compose.yml`).
 - `cortex-stt` is stopped for the run (VRAM) and started again afterwards; don't use voice meanwhile.

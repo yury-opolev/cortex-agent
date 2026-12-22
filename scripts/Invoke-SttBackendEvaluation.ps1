@@ -3,8 +3,11 @@
     Run the whisper-stt CTranslate2 promotion gate on this machine (Docker Desktop + NVIDIA GPU).
 
 .DESCRIPTION
-    1. Builds the synthetic corpus if -CorpusDir has no manifest.json
-       (lib\whisper-stt\scripts\build_synthetic_corpus.py; cortex-uni-voices must be running).
+    1. Builds the corpus if -CorpusDir has no manifest.json. -Corpus synthetic (default):
+       lib\whisper-stt\scripts\build_synthetic_corpus.py; cortex-uni-voices must be running.
+       -Corpus open: scripts\build_open_corpus.py (FLEURS human speech + ESC-50 noise, Opus
+       round trip unless -NoOpus; needs ffmpeg and internet on the first build). An existing
+       manifest.json is reused as is; delete it to rebuild.
     2. Makes sure the baseline and candidate images exist: a ghcr.io reference is pulled, a local
        tag is built from lib\whisper-stt when missing or with -Rebuild. The baseline defaults to the
        Transformers image production runs today (the WHISPER_STT_IMAGE pin in docker-compose.yml).
@@ -24,11 +27,15 @@
 .EXAMPLE
     .\scripts\Invoke-SttBackendEvaluation.ps1 -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.9-ct2
 .EXAMPLE
+    .\scripts\Invoke-SttBackendEvaluation.ps1 -Corpus open -CandidateImage ghcr.io/yury-opolev/whisper-stt:0.1.10-ct2
+.EXAMPLE
     .\scripts\Invoke-SttBackendEvaluation.ps1 -DryRun
 #>
 [CmdletBinding()]
 param(
-    [string]$CorpusDir = (Join-Path $env:LOCALAPPDATA 'Cortex\stt-eval-corpus'),
+    [ValidateSet('synthetic', 'open')][string]$Corpus = 'synthetic',
+    [string]$CorpusDir = '',
+    [switch]$NoOpus,
     [string]$OutDir = (Join-Path $env:LOCALAPPDATA ('Cortex\stt-eval\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
     [string]$BaselineImage = '',
     [string]$CandidateImage = 'whisper-stt:ct2',
@@ -41,6 +48,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repoRoot 'lib\whisper-stt'
+if (-not $CorpusDir) {
+    $corpusFolder = if ($Corpus -eq 'open') { 'Cortex\stt-open-corpus\corpus' } else { 'Cortex\stt-eval-corpus' }
+    $CorpusDir = Join-Path $env:LOCALAPPDATA $corpusFolder
+}
 
 if (-not $BaselineImage) {
     # Default baseline: the Transformers image production runs today (the compose pin).
@@ -84,11 +95,14 @@ function Invoke-Evaluation([string]$Image, [string]$Backend, [string[]]$Command,
 
 $manifest = Join-Path $CorpusDir 'manifest.json'
 if (-not (Test-Path $manifest)) {
-    $builder = Join-Path $source 'scripts\build_synthetic_corpus.py'
-    Write-Host "python $builder --out $CorpusDir" -ForegroundColor Gray
+    $builder = Join-Path $source "scripts\build_${Corpus}_corpus.py"
+    $builderArgs = @($builder, '--out', $CorpusDir)
+    if ($Corpus -eq 'open' -and -not $NoOpus) { $builderArgs += '--opus' }
+    Write-Host "python $($builderArgs -join ' ')" -ForegroundColor Gray
     if (-not $DryRun) {
-        & python $builder --out $CorpusDir
-        if ($LASTEXITCODE -ne 0) { throw 'corpus build failed (is cortex-uni-voices running?)' }
+        & python @builderArgs
+        $hint = if ($Corpus -eq 'open') { 'are ffmpeg and internet access available?' } else { 'is cortex-uni-voices running?' }
+        if ($LASTEXITCODE -ne 0) { throw "corpus build failed ($hint)" }
     }
 }
 

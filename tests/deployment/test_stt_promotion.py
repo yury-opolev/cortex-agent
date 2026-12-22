@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -35,6 +36,28 @@ class SttPromotionTests(unittest.TestCase):
         completed = subprocess.run([shell, "-NoProfile", "-Command", command],
                                    capture_output=True, text=True, timeout=60)
         return completed, compose.read_text(encoding="utf-8")
+
+    def _dry_run_evaluation(self, *arguments):
+        script = ROOT / "scripts" / "Invoke-SttBackendEvaluation.ps1"
+        with TemporaryDirectory() as folder:
+            command = f"& '{script}' -DryRun -OutDir '{Path(folder) / 'out'}' " + " ".join(arguments)
+            completed = subprocess.run(["pwsh", "-NoProfile", "-Command", command], capture_output=True,
+                                       text=True, timeout=60,
+                                       env={**os.environ, "LOCALAPPDATA": folder})
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        return completed.stdout.replace("\\", "/")
+
+    def test_evaluation_defaults_to_the_synthetic_corpus(self):
+        output = self._dry_run_evaluation()
+        self.assertIn("build_synthetic_corpus.py --out", output)
+        self.assertIn("Cortex/stt-eval-corpus:/corpus:ro", output)
+        self.assertNotIn("--opus", output)
+
+    def test_evaluation_can_build_and_mount_the_open_corpus(self):
+        output = self._dry_run_evaluation("-Corpus open")
+        self.assertRegex(output, r"build_open_corpus\.py --out \S+ --opus")
+        self.assertIn("Cortex/stt-open-corpus/corpus:/corpus:ro", output)
+        self.assertNotIn("--opus", self._dry_run_evaluation("-Corpus open -NoOpus"))
 
     def test_stt_local_build_backend_is_a_compose_variable(self):
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
