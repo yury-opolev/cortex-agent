@@ -139,6 +139,7 @@ scripts/
 - [Design reference](docs/design-reference.md) — design patterns and conventions
 - [Setup guide](docs/setup-guide.md) — installation and configuration
 - [Self-update](docs/self-update.md) — how to deploy a cortex change to the running install (MSIX + agent image), detached from a coda session
+- [Voice performance](docs/voice-performance.md) — how to measure live Discord voice latency: `.\scripts\Show-VoiceReport.ps1 -Days 7`, how to read it, before/after comparison
 - [Voice dialog engine](docs/voice-dialog-engine.md) — the Pipecat `cortex-dialog` sidecar, the only Discord voice engine (the legacy in-process engine was removed in P4b; rollback = redeploy a previous version): protocol, speaker gate/wizard/recorder on Pipecat turns, backchannel-aware interruptions, proactive `speak`, cues, sidecar recovery, gated preemption (held turns: `HubInboundMessage.Held`, `HeldTurnPrefetcher` — no tool, no trace until confirmed), `[voice-turn]` telemetry and measuring live conversations (`scripts/voice-turn-report.py`), offline harness and gates
 - [Reranker](docs/reranker.md) — the opt-in `cortex-reranker` sidecar after hybrid history/memory fusion: exposure, Bridge key, Self-Update coverage, Gate R workflow
 - [History locator](docs/history-locator.md) — episodic history search (`history_search`/`history_read`), journal + FTS5 index, erasure workflow, D10 memory quarantine, smoke eval and behaviour gate
