@@ -31,6 +31,9 @@ public sealed record HubInboundMessage
     /// (conversational tone, no markdown, progressive disclosure).
     /// </summary>
     public bool IsVoice { get; init; }
+
+    /// <summary>Gated preemption of a voice turn (<see cref="HeldTurnRequest"/>); null for every other message.</summary>
+    public HeldTurnRequest? Held { get; init; }
 }
 
 /// <summary>Result of sending a message to the agent.</summary>

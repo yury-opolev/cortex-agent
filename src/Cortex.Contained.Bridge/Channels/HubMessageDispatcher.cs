@@ -176,6 +176,7 @@ public sealed partial class HubMessageDispatcher
                 Timestamp = message.Timestamp,
                 CorrelationId = correlationId,
                 IsVoice = message.Properties?.ContainsKey("voice") == true,
+                Held = HeldTurnRequest.FromProperties(message.Properties),
             };
 
             // Resolve which HubClient to use:
