@@ -463,7 +463,8 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
 
         await Eventually.TrueAsync(() => this.dispatched.Count == 2, "discarded");
         Assert.Equal("c1:Discard", Held(this.dispatched[1]));
-        Assert.Contains(this.logger.Lines, l => l.StartsWith("[voice-turn] turn=c1", StringComparison.Ordinal) && l.EndsWith("outcome=resumed preemptive=cancelled confirmMs=-1", StringComparison.Ordinal));
+        // The line is written after the discard has been sent.
+        await Eventually.TrueAsync(() => this.logger.Lines.Any(l => l.StartsWith("[voice-turn] turn=c1", StringComparison.Ordinal) && l.EndsWith("outcome=resumed preemptive=cancelled confirmMs=-1", StringComparison.Ordinal)), "logged");
         Assert.Empty(this.aborted);
     }
 
