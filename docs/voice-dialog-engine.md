@@ -241,11 +241,48 @@ incomplete verdict waits for the 2.5 s silence cap.
   outcome=resumed eosToCandidateMs=…` (`docker logs cortex-dialog`).
 - Agent: `[held-turn] <conversation> turn=… held: first LLM call started | hold skipped (conversation
   busy or not ready) | released | taken by its turn | dropped: <reason>`.
-- `python scripts/voice-turn-report.py --from <date> [--to <date>]` prints the legacy metrics and a
-  `pipecat` section: stage medians/p90, tool-turn first audio and cue share, interrupted share,
+- `python scripts/voice-turn-report.py --from <date> [--to <date>]` summarises these lines; see
+  [Measuring live conversations](#measuring-live-conversations). Its `pipecat` section has: stage medians/p90, tool-turn first audio and cue share, interrupted share,
   false interruptions per 50 turns (target ≤ 1), rejected turns, and `preemption` (offered, released,
   cancelled, deferred, released share, how much earlier a released turn reached the agent than its
   confirmation, end of speech → first audio of released vs ordinary turns).
+
+## Measuring live conversations
+
+Every live Discord voice turn writes one content-free `[voice-turn]` line (timings and flags only, no
+words) to the Bridge log, so real conversations can be measured after the fact:
+
+```powershell
+python scripts\voice-turn-report.py --from 2026-12-22                    # that day only (--to defaults to --from)
+python scripts\voice-turn-report.py --from 2026-12-22 --to 2026-12-28    # a range (dates inclusive)
+python scripts\voice-turn-report.py --from 2026-12-22 --json > artifacts\voice\live.json
+```
+
+- `--logs` defaults to `%LOCALAPPDATA%\Cortex\logs` (the `bridge-<yyyymmdd>.log` files).
+- The agent side is read from `docker logs cortex-agent` (`--container`) or a file (`--agent-log`). Docker
+  logs start at the last container recreation, so after a deploy only the newest turns match; the
+  `pipecat` section needs Bridge logs only.
+- The top-level fields (`turns`, `whisperMs`, `silenceTimeoutCommitsPct`, …) are the removed legacy
+  engine's metrics; they are kept to rebuild historical baselines and are empty for current logs. Read
+  the `pipecat` section.
+
+How to read the `pipecat` section (every `…Ms` is measured from the end of speech; `n` = turns counted):
+
+| Field | Meaning | Target / reference |
+|---|---|---|
+| `endOfSpeechToFirstAudioMs` | end of speech → Emma's first audio, **the headline metric** | ≤ 3.5 s median, ≤ 6 s p90 (spec); legacy baseline 9.0 s / 16.7 s |
+| `endOfSpeechToUserTurnMs` | turn end decided (VAD stop + Smart Turn + hold) | ~1 s median offline |
+| `sttMs` | transcript ready | CT2 STT since v0.2.377 |
+| `dispatchMs` | turn handed to the agent | — |
+| `agentFirstTextMs` | first reply text from the agent (LLM, and tools when a turn uses them) | the largest remaining share |
+| `toolTurnEndOfSpeechToFirstAudioMs`, `toolTurnCuePct` | the same for turns with a tool round; share that played the cue | — |
+| `interruptedPct`, `falseInterruptions`, `falseInterruptionsPer50Turns` | barge-ins and backchannels the reply resumed after | ≤ 1 false interruption per 50 turns |
+| `rejectedTurns` | turns dropped by speaker verification | 0 for the owner |
+| `preemption` | offered / released / cancelled held turns and their first-audio gain (see Gated preemption) | — |
+
+Measure after a few days of normal use (at least ~30 turns) and compare like for like: the same
+`--from`/`--to` span before and after a change. The `[voice-turn]` line of a single turn can also be
+read directly with `Select-String '\[voice-turn\]' "$env:LOCALAPPDATA\Cortex\logs\bridge-<yyyymmdd>.log"`.
 
 ## Offline harness and gates
 
