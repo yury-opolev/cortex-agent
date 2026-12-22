@@ -2,6 +2,7 @@ using Cortex.Contained.Bridge.Security;
 using Cortex.Contained.Bridge.Speech;
 using Cortex.Contained.Channels.Discord;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cortex.Contained.Bridge.Tests.Speech;
@@ -57,6 +58,48 @@ public sealed class DialogSidecarKeyTests : IDisposable
         Assert.Equal(
             $"compose -f \"{ComposeFile}\" --profile voice up -d --force-recreate dialog",
             DockerComposeCommandRunner.DialogUpArguments(ComposeFile, recreate: true));
+    }
+
+    [Theory]
+    [InlineData("ws://127.0.0.1:5400/v1/session", "http://127.0.0.1:5400/")]
+    [InlineData("ws://127.0.0.1:6400/v1/session", "http://127.0.0.1:6400/")]
+    [InlineData("wss://dialog.example:8443/v1/session", "https://dialog.example:8443/")]
+    public void HealthProbe_FollowsTheConfiguredDialogUri(string dialogUrl, string health)
+    {
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(new DiscordChannelOptions { BotToken = "t", DialogUri = new Uri(dialogUrl) });
+        services.AddDialogSidecar(() => "k1");
+        using var provider = services.BuildServiceProvider();
+
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(DialogReadinessProbe.HttpClientName);
+
+        Assert.Equal(new Uri(health), client.BaseAddress);
+    }
+
+    [Theory]
+    [InlineData("ws://127.0.0.1:5400/v1/session", true)]
+    [InlineData("ws://127.0.0.1:6400/v1/session", false)]
+    [InlineData("ws://dialog.example:5400/v1/session", false)]
+    public async Task ComposeIsManaged_OnlyForTheLocalDefaultDialogUri(string dialogUrl, bool managed)
+    {
+        var runner = Substitute.For<IDialogComposeRunner>();
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(new DiscordChannelOptions { BotToken = "t", DialogUri = new Uri(dialogUrl) });
+        services.AddDialogSidecar(() => "k1");
+        services.AddSingleton(runner);
+        services.AddSingleton(Substitute.For<IDialogReadinessProbe>());
+        await using var provider = services.BuildServiceProvider();
+
+        await Assert.Single(provider.GetServices<IHostedService>()).StartAsync(CancellationToken.None);
+        for (var wait = 0; wait < 50 && !runner.ReceivedCalls().Any(); wait++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(managed, runner.ReceivedCalls().Any());
+        using var lifecycle = provider.GetRequiredService<DialogSidecarLifecycle>();
+        var connected = DialogSidecarRegistration.Connect(provider.GetRequiredService<DiscordChannelOptions>(), lifecycle, () => "k1");
+        Assert.Equal(managed, connected.DialogRecovery is not null);
     }
 
     [Fact]

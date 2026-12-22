@@ -15,7 +15,9 @@ channels:
   discord:
     settings:
       VoiceEngine: pipecat            # or env Discord__Voice__Engine; this line is optional
-      DialogUrl: ws://127.0.0.1:5400/v1/session   # optional, the default
+      DialogUrl: ws://127.0.0.1:5400/v1/session   # optional, the default. Any other URL: the Bridge runs no compose for
+                                                  # it (no start/stop/restart), probes <its host:port>/health, and that
+                                                  # sidecar must hold the Bridge's CORTEX_DIALOG_KEY.
 ```
 
 ### Rolling back to `legacy`
@@ -30,7 +32,7 @@ the legacy streaming STT or the LiveKit turn detector (`DiscordChannelOptionsRea
 runs no RMS VAD/receive loop, and starts `cortex-dialog` at startup whenever the Discord channel is
 configured (voice channels are linked per tenant at runtime): `DialogSidecarRegistration`
 wires the hosted start, `DialogSidecarLifecycle` runs `docker compose --profile voice up -d dialog`
-and polls `/health` (`127.0.0.1:5400`). There is no per-session fallback to the legacy engine.
+and polls `/health` (on the `DialogUrl` host and port). There is no per-session fallback to the legacy engine.
 The settings Silence Timeout, Smart Turn Detection and Barge-In (and `UseStreamingStt`) apply to `legacy` only.
 
 ## How a turn flows
