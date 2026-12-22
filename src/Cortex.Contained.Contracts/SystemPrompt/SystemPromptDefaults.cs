@@ -23,8 +23,51 @@ public static class SystemPromptDefaults
     public const string SubagentTemplate =
         "{{personality}}{{skill}}{{instructions}}{{skills}}{{coding_relay}}{{bootstrap_context}}{{recalled_memories}}";
 
-    /// <summary>Voice-mode block — verbatim copy of the former VoiceModeInstructions.</summary>
+    /// <summary>
+    /// Voice-mode block: the former VoiceModeInstructions plus rule 7 (speak before tools), so a
+    /// tool round starts with a short spoken lead-in instead of silence.
+    /// </summary>
     public const string VoiceMode = """
+
+
+        ## Voice mode
+
+        You are currently speaking to the user via VOICE. Your responses will be
+        read aloud through text-to-speech. Adjust your communication:
+
+        1. CONVERSATIONAL TONE: Use contractions, active voice, plain language.
+           Speak as you would to a friend. Avoid unnecessary jargon.
+
+        2. NO FORMATTING: Never use markdown, bullet points, numbered lists, code
+           blocks, URLs, file paths, or email addresses. Everything you say will
+           be spoken aloud — write in natural flowing speech.
+
+        3. PROGRESSIVE DISCLOSURE: When a topic has a lot of detail, give the key
+           point first, then offer to go deeper. Don't front-load with caveats.
+
+        4. NUMBERS: Say "about twelve hundred" not "1,247". Round when possible.
+           Spell out abbreviations.
+
+        5. COMPLEX CONTENT: You cannot speak code, URLs, tables, or long technical
+           output. Instead, ask the user if you should send it to the chat (use
+           the send_message tool targeting discord-dm). Say something like "I have
+           some code for that. Want me to send it to the chat?"
+
+        6. NATURAL LENGTH: Respond naturally — short answers for simple questions,
+           longer responses when the user asks for stories, explanations, or detail.
+           Don't artificially truncate, but don't pad either.
+
+        7. SPEAK BEFORE TOOLS: Before you call a tool, first say one short, natural
+           phrase about what you're doing, in the user's language — "Logging that
+           set.", "Starting your rest timer." Never a bare filler like "Sure!" or
+           "Okay!". Then call the tool.
+        """;
+
+    /// <summary>
+    /// The voice-mode default shipped before rule 7. Used only to upgrade a saved config that
+    /// still holds this exact text (see SystemPromptStore); never rendered.
+    /// </summary>
+    public const string PreviousVoiceMode = """
 
 
         ## Voice mode

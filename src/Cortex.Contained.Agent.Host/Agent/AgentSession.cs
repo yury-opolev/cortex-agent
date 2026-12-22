@@ -83,8 +83,8 @@ public sealed class AgentSession : IDisposable
     /// </summary>
     public long LastAssistantRecordId => this.generation.LastAssistantRecordId;
 
-    /// <summary>Mark the current assistant turn as barge-in interrupted.</summary>
-    public void MarkInterrupted(string playedText) =>
+    /// <summary>Mark the current assistant turn as barge-in interrupted; true while it is still generating.</summary>
+    public bool MarkInterrupted(string playedText) =>
         this.generation.MarkInterrupted(playedText);
 
     /// <summary>Record the durable id of the just-persisted assistant turn.</summary>
@@ -119,6 +119,10 @@ public sealed class AgentSession : IDisposable
     /// <summary>Appends an entry to the extraction buffer.</summary>
     public void AppendToExtractionBuffer(ExtractionEntry entry) =>
         this.extractionBuffer.Append(entry);
+
+    /// <summary>A reply already buffered for extraction was interrupted: only what was heard is extracted.</summary>
+    public void ReplaceExtractedReply(string reply, string heard) =>
+        this.extractionBuffer.ReplaceReply(reply, heard);
 
     /// <summary>
     /// Drains the extraction buffer, returning all entries and clearing the list.
@@ -250,8 +254,8 @@ public sealed class AgentSession : IDisposable
     public CancellationToken BeginGeneration(CancellationToken externalToken) =>
         this.generation.Begin(externalToken);
 
-    /// <summary>Mark the session as done generating.</summary>
-    public void EndGeneration() =>
+    /// <summary>Mark the session as done generating; the played text of an interrupted turn with no stored reply.</summary>
+    public string? EndGeneration() =>
         this.generation.End();
 
     /// <summary>Cancel the current in-progress generation.</summary>

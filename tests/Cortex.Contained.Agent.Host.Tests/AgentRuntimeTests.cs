@@ -729,6 +729,122 @@ public class AgentRuntimeHistoryPersistenceTests : IAsyncDisposable, IAsyncLifet
     }
 
     [Fact]
+    public async Task RecordInterrupted_NothingHeard_MarksTheReplyUnheardInHistoryAndStore()
+    {
+        const string channel = "discord:unheard-test";
+        var recordId = await _messageStore.SaveMessageAsync("assistant", channel, "assistant", "Logged your set.", DateTimeOffset.UtcNow);
+        var session = _runtime.GetOrCreateSessionForTest(channel);
+        session.AddMessage(new LlmMessage { Role = "user", Content = "Log a set." });
+        session.AddMessage(new LlmMessage { Role = "assistant", Content = "Logged your set." });
+        session.SetLastAssistantRecordId(recordId);
+
+        await _runtime.RecordInterruptedAssistantTurnAsync(channel, string.Empty);
+
+        var marker = Cortex.Contained.Agent.Host.Agent.InterruptedReply.Unheard;
+        Assert.Equal(marker, session.GetHistory()[^1].Content);
+        Assert.Equal(2, session.GetHistory().Count);
+        Assert.Equal(marker, (await _messageStore.GetMessagesAsync(channel))[^1].Content);
+    }
+
+    [Fact]
+    public async Task RecordInterrupted_AfterACompletedTurn_TheExtractionBufferKeepsOnlyWhatWasHeard()
+    {
+        const string conversation = "discord-voice-extract";
+        var recordId = await _messageStore.SaveMessageAsync("assistant", "discord-voice", "assistant", "Logged your set.", DateTimeOffset.UtcNow);
+        var session = _runtime.GetOrCreateSessionForTest(conversation);
+        session.AddMessage(new LlmMessage { Role = "user", Content = "Log a set." });
+        session.AddMessage(new LlmMessage { Role = "assistant", Content = "Logged your set." });
+        session.SetLastAssistantRecordId(recordId);
+        session.AppendToExtractionBuffer(new ExtractionEntry { Role = "user", Content = "Log a set.", Timestamp = DateTimeOffset.UtcNow });
+        session.AppendToExtractionBuffer(new ExtractionEntry { Role = "assistant", Content = "Logged your set.", Timestamp = DateTimeOffset.UtcNow });
+
+        await _runtime.RecordInterruptedAssistantTurnAsync(conversation, string.Empty);
+
+        Assert.Equal(
+            ["Log a set.", Cortex.Contained.Agent.Host.Agent.InterruptedReply.Unheard],
+            session.PeekAllExtractionEntries().Select(e => e.Content));
+    }
+
+    [Fact]
+    public async Task RecordInterrupted_AfterATurnAbortedWithoutAReply_PersistsItAndBuffersIt()
+    {
+        const string conversation = "discord-voice-aborted";
+        var session = _runtime.GetOrCreateSessionForTest(conversation);
+        session.AddMessage(new LlmMessage { Role = "user", Content = "Tell me a story." });
+
+        await _runtime.RecordInterruptedAssistantTurnAsync(conversation, "Once upon…");
+
+        var stored = Assert.Single(await _messageStore.GetMessagesAsync("discord-voice"));
+        Assert.Equal(("assistant", "Once upon…"), (stored.Role, stored.Content));
+        Assert.Equal(["Tell me a story.", "Once upon…"], session.PeekAllExtractionEntries().Select(e => e.Content));
+    }
+
+    [Fact]
+    public async Task InterruptedWhileGenerating_ThenAbortedBeforeTheFinalRow_PersistsWhatWasHeard()
+    {
+        await _runtime.StartProcessingAsync(CancellationToken.None);
+        _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => GatedStream(Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>()), "Once upon a time."));
+        await _runtime.HandleMessageAsync(VoiceQuestion("conv-abort", "webchat-abort"), CancellationToken.None);
+        var session = _runtime.GetOrCreateSessionForTest("conv-abort");
+        await WaitUntil(() => session.IsGenerating);
+
+        await _runtime.RecordInterruptedAssistantTurnAsync("conv-abort", "Once upon…");
+        await _runtime.AbortGenerationAsync("conv-abort");
+        await WaitUntil(() => !session.IsGenerating);
+        await Task.Delay(200);
+
+        var replies = (await _messageStore.GetMessagesAsync("webchat-abort")).Where(m => m.Role == "assistant");
+        Assert.Equal("Once upon…", Assert.Single(replies).Content);
+        Assert.Equal(["Tell me a story.", "Once upon…"], session.PeekAllExtractionEntries().Select(e => e.Content));
+    }
+
+    [Fact]
+    public async Task InterruptedWhileGenerating_ReplyFinishing_KeepsOnlyWhatWasHeardInHistory()
+    {
+        await _runtime.StartProcessingAsync(CancellationToken.None);
+        var release = new TaskCompletionSource();
+        _mockLlmClient.StreamCompleteAsync(Arg.Any<LlmCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => GatedStream(release.Task, "A long reply nobody heard."));
+        await _runtime.HandleMessageAsync(VoiceQuestion("conv-discard", "webchat-discard"), CancellationToken.None);
+        var session = _runtime.GetOrCreateSessionForTest("conv-discard");
+        await WaitUntil(() => session.IsGenerating);
+
+        await _runtime.RecordInterruptedAssistantTurnAsync("conv-discard", "A long…");
+        release.SetResult();
+        await WaitForResponseComplete(_mockCaller);
+        await Task.Delay(100);
+
+        Assert.DoesNotContain(session.GetHistory(), m => m.Content == "A long reply nobody heard.");
+        Assert.Equal("A long…", session.GetHistory()[^1].Content);
+    }
+
+    private static HubInboundMessage VoiceQuestion(string conversationId, string channelId) => new()
+    {
+        ConversationId = conversationId,
+        ChannelId = channelId,
+        SenderIdHash = "hash",
+        Text = "Tell me a story.",
+        Timestamp = DateTimeOffset.UtcNow,
+    };
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = Environment.TickCount64 + 5000;
+        while (!condition())
+        {
+            Assert.True(Environment.TickCount64 < deadline, "timed out");
+            await Task.Delay(20);
+        }
+    }
+
+    private static async IAsyncEnumerable<LlmStreamChunk> GatedStream(Task gate, string content)
+    {
+        await gate;
+        yield return new LlmStreamChunk { ContentDelta = content, IsComplete = true, FinishReason = "stop" };
+    }
+
+    [Fact]
     public async Task ToolCallWithPreToolText_PersistsBothAssistantSegments()
     {
         await _runtime.StartProcessingAsync(CancellationToken.None);

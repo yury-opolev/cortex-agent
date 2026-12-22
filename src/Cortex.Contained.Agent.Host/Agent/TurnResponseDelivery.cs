@@ -25,7 +25,7 @@ namespace Cortex.Contained.Agent.Host.Agent;
 /// accept none, so there would be nothing to honour. The persistence methods take one because
 /// their <see cref="MessageStore"/> writes do observe it.
 /// </remarks>
-internal sealed partial class TurnResponseDelivery
+internal sealed partial class TurnResponseDelivery : IAsyncDisposable
 {
     private readonly IAgentHubClient client;
     private readonly IMessageStore messageStore;
@@ -34,6 +34,7 @@ internal sealed partial class TurnResponseDelivery
     private readonly ILogger logger;
     private readonly ToolCallAttributor attributor = new();
     private int segmentCount;
+    private bool finalCompleted;
 
     public TurnResponseDelivery(IAgentHubClient client, IMessageStore messageStore, IOutbox outbox, TurnDeliveryTarget target, ILogger logger)
     {
@@ -64,6 +65,43 @@ internal sealed partial class TurnResponseDelivery
             new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery),
             logger)
     {
+    }
+
+    /// <summary>The turn's generation token: an aborted turn (barge-in, /stop) marks its voice completion aborted.</summary>
+    public CancellationToken GenerationToken { get; init; }
+
+    /// <summary>The turn's reply bookkeeping: a directed voice turn always completes, even with nothing to say.</summary>
+    public ReplyObligation? Obligation { get; init; }
+
+    /// <summary>
+    /// A directed message was merged into this turn mid-flight: a turn that owed nothing now owes it the reply,
+    /// otherwise it is counted as merged. After a voice message the turn's sends carry that message's correlation
+    /// id and are streamed, so the voice turn waiting for it gets the reply and its end. Keys stay unchanged.
+    /// </summary>
+    public void Merge(ReplyObligation reply, AgentMessage pending)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        ArgumentNullException.ThrowIfNull(pending);
+        if (reply.CanUpgrade)
+        {
+            reply.UpgradeToDirected(pending.CorrelationId);
+            this.AnswerMerged(pending.CorrelationId);
+        }
+        else
+        {
+            reply.AddMerged(pending.CorrelationId);
+        }
+
+        if (pending.IsVoice)
+        {
+            this.target = this.target with
+            {
+                FinalCorrelationId = this.target.FinalCorrelationId ?? this.target.CorrelationId,
+                CorrelationId = pending.CorrelationId,
+                IsVoice = true,
+                BufferStream = false,
+            };
+        }
     }
 
     /// <summary>Outcome of the last pre-tool segment send, if any.</summary>
@@ -151,6 +189,49 @@ internal sealed partial class TurnResponseDelivery
         return this.LastSegment.MessageRowId;
     }
 
+    /// <summary>
+    /// A voice turn stays open in the voice channel until a final completion arrives. When the turn ends without one
+    /// (an empty last round, an LLM error, an abort) after it spoke a pre-tool segment, or when it answers a directed
+    /// message, sends an empty final <c>OnResponseComplete</c> straight to the Bridge so the voice channel ends it.
+    /// No outbox row, no stored message and no outcome: nothing is shown or remembered. An aborted turn's completion
+    /// is marked so, and ends only its own reply.
+    /// </summary>
+    public async Task EndOpenVoiceReplyAsync()
+    {
+        var owed = this.segmentCount > 0 || this.Obligation is { Directed: true };
+        if (!this.target.IsVoice || this.target.UseProactiveDelivery || this.finalCompleted || !owed)
+        {
+            return;
+        }
+
+        this.finalCompleted = true;
+#pragma warning disable CA1031 // Ending the voice reply is best effort; a failed send must not fail the finished turn.
+        try
+        {
+            await this.client.OnResponseComplete(new ResponseCompleteMessage
+            {
+                ConversationId = this.target.ReplyConversationId,
+                MessageId = Guid.NewGuid().ToString("N"),
+                FullText = string.Empty,
+                Timestamp = DateTimeOffset.UtcNow,
+                CorrelationId = this.target.CorrelationId,
+                IsThinking = false,
+                IsAborted = this.GenerationToken.IsCancellationRequested,
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.LogEndVoiceReplyFailed(this.target.ReplyConversationId, ex.Message);
+        }
+#pragma warning restore CA1031
+    }
+
+    /// <summary>
+    /// The turn is over. A voice turn still open here ended without settling (an exception or an abort escaped the
+    /// turn): it is ended like an empty last round, so the voice channel is not left waiting for a completion.
+    /// </summary>
+    public async ValueTask DisposeAsync() => await this.EndOpenVoiceReplyAsync().ConfigureAwait(false);
+
     public async Task NotifyToolStartedAsync(string toolName, string input)
     {
         await this.client.OnToolExecution(new ToolExecutionMessage
@@ -203,6 +284,7 @@ internal sealed partial class TurnResponseDelivery
         }
 
         this.LastNotice = await this.outbox.SendAsync(this.Notice(text, persistText: null, MessageCategory.Normal), cancellationToken).ConfigureAwait(false);
+        this.finalCompleted = true;
         return this.LastNotice;
     }
 
@@ -231,6 +313,7 @@ internal sealed partial class TurnResponseDelivery
                 : this.Final(session, responseText, usage, sequenceNumber, messageId, interruptedBeforeSave is not null),
             cancellationToken).ConfigureAwait(false);
 
+        this.finalCompleted = true;
         this.LogResponseComplete(session.ConversationId, messageId, responseText.Length,
             usage?.PromptTokens ?? 0, usage?.CompletionTokens ?? 0, usage?.TotalTokens ?? 0);
 
@@ -339,6 +422,9 @@ internal sealed partial class TurnResponseDelivery
         Category = category,
         Hints = new OutboundHints { IsVoice = this.target.IsVoice },
     };
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not end the open voice reply for {ConversationId}: {Reason}")]
+    private partial void LogEndVoiceReplyFailed(string conversationId, string reason);
 
     [LoggerMessage(EventId = 9210, Level = LogLevel.Information,
         Message = "Response complete for {ConversationId}: messageId={MessageId}, length={ResponseLength}, promptTokens={PromptTokens}, completionTokens={CompletionTokens}, totalTokens={TotalTokens}")]

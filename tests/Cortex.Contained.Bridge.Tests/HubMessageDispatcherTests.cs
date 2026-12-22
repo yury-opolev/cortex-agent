@@ -50,6 +50,99 @@ public class HubMessageDispatcherTests : IAsyncDisposable, IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
+    // ── Correlated replies (voice) ──────────────────────────────────────
+
+    [Fact]
+    public async Task ResponseChunk_ForACorrelatedChannel_CarriesTheCorrelationId()
+    {
+        var channel = this.RegisterVoiceChannel();
+
+        await this.RaiseAsync("OnResponseChunk", new ResponseChunkMessage
+        {
+            ConversationId = "discord-voice", Text = "Hi.", SequenceNumber = 0, CorrelationId = "c1",
+        });
+
+        await channel.Received(1).SendStreamingChunkAsync("discord-voice", "Hi.", "c1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ToolStarted_IsForwardedToACorrelatedChannel_OnlyWhenTheToolStarts()
+    {
+        var channel = this.RegisterVoiceChannel();
+
+        await this.RaiseAsync("OnToolExecution", Tool(ToolExecutionStatus.Started));
+        await this.RaiseAsync("OnToolExecution", Tool(ToolExecutionStatus.Completed));
+
+        await channel.Received(1).NotifyToolStartedAsync("discord-voice", "c1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ResponseComplete_CarriesCorrelationAndAbortedToTheChannel()
+    {
+        var channel = this.RegisterVoiceChannel();
+
+        await this.RaiseAsync("OnResponseComplete", new ResponseCompleteMessage
+        {
+            ConversationId = "discord-voice", MessageId = "m1", FullText = string.Empty, CorrelationId = "c1", IsAborted = true,
+        });
+
+        await channel.Received(1).FinalizeStreamingAsync(
+            "discord-voice", Arg.Is<OutboundMessage>(m => m.CorrelationId == "c1" && m.IsAborted), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task VoiceMessageThatCannotReachTheAgent_EndsItsReply()
+    {
+        var channel = this.RegisterVoiceChannel();
+
+        await RaiseInboundAsync(channel, new Dictionary<string, string> { ["voice"] = "true", ["correlationId"] = "c1" });
+
+        await channel.Received(1).FinalizeStreamingAsync(
+            "discord-voice-default",
+            Arg.Is<OutboundMessage>(m => m.CorrelationId == "c1" && m.Content.Text == string.Empty),
+            Arg.Any<CancellationToken>());
+    }
+
+    private static ToolExecutionMessage Tool(ToolExecutionStatus status)
+        => new() { ConversationId = "discord-voice", ToolName = "grep", Status = status, CorrelationId = "c1" };
+
+    private IChannelWithCorrelatedReplies RegisterVoiceChannel()
+    {
+        var channel = Substitute.For<IChannelWithCorrelatedReplies>();
+        channel.ChannelId.Returns("discord-voice");
+        channel.Status.Returns(ChannelStatus.Connected);
+        this._channelManager.RegisterChannel(channel);
+        return channel;
+    }
+
+    private async Task RaiseAsync<T>(string eventName, T argument)
+    {
+        var field = typeof(HubClient).GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (field.GetValue(this._hubClient) is Func<T, Task> handlers)
+        {
+            foreach (var handler in handlers.GetInvocationList().Cast<Func<T, Task>>())
+            {
+                await handler(argument);
+            }
+        }
+    }
+
+    private static Task RaiseInboundAsync(IChannel channel, Dictionary<string, string> properties)
+    {
+        channel.MessageReceived += Raise.Event<Func<InboundMessage, Task>>(new InboundMessage
+        {
+            MessageId = "v1",
+            ConversationId = "discord-voice-default",
+            ChannelId = "discord-voice",
+            ChannelType = ChannelType.Discord,
+            Sender = new SenderInfo { Id = "42" },
+            Content = new MessageContent { Text = "Log a set." },
+            Timestamp = DateTimeOffset.UtcNow,
+            Properties = properties,
+        });
+        return Task.CompletedTask;
+    }
+
     // ── Proactive Messaging Tests ────────────────────────────────────────
 
     [Fact]

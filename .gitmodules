@@ -23,3 +23,6 @@
 [submodule "lib/cortex-embeddings"]
 	path = lib/cortex-embeddings
 	url = https://github.com/yury-opolev/cortex-embeddings.git
+[submodule "lib/cortex-dialog"]
+	path = lib/cortex-dialog
+	url = https://github.com/yury-opolev/cortex-dialog.git

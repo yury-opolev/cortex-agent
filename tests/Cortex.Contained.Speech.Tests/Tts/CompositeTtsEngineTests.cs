@@ -6,6 +6,25 @@ namespace Cortex.Contained.Speech.Tests.Tts;
 
 public sealed class CompositeTtsEngineTests
 {
+    [Fact]
+    public async Task VoiceReferences_AreTheConfiguredVoicesOfTheCurrentGender()
+    {
+        var kokoro = new RecordingTtsProvider("kokoro", [], AudioFormat.Silero);
+        var silero = new RecordingTtsProvider("silero-v5-russian", [], AudioFormat.Silero);
+        var languages = new Dictionary<string, LanguageVoiceConfig>
+        {
+            ["en"] = new() { MaleVoice = "kokoro:am_adam", FemaleVoice = "kokoro:af_heart" },
+            ["ru"] = new() { MaleVoice = "silero-v5-russian:aidar", FemaleVoice = "silero-v5-russian:kseniya" },
+        };
+        using var engine = new CompositeTtsEngine([kokoro, silero], "en", VoiceGender.Male, languages, NullLogger<CompositeTtsEngine>.Instance);
+
+        Assert.Equal("kokoro:am_adam", engine.VoiceReferences["en"]);
+        Assert.Equal("silero-v5-russian:aidar", engine.VoiceReferences["ru"]);
+
+        await engine.ReloadLanguageConfigAsync("en", VoiceGender.Female, languages);
+        Assert.Equal("silero-v5-russian:kseniya", engine.VoiceReferences["ru"]);
+    }
+
     /// <summary>Minimal recording <see cref="ITtsProvider"/> double for routing tests.</summary>
     private sealed class RecordingTtsProvider : ITtsProvider
     {

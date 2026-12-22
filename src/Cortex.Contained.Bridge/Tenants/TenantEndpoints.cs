@@ -1397,17 +1397,7 @@ public static class TenantEndpoints
 
         foreach (var (tenantId, tenant) in registry.GetAll())
         {
-            if (!tenant.Enabled
-                || string.IsNullOrWhiteSpace(tenant.DiscordVoiceChannelId)
-                || string.IsNullOrWhiteSpace(tenant.DiscordGuildId)
-                || string.IsNullOrWhiteSpace(tenant.DiscordUserId))
-            {
-                continue;
-            }
-
-            if (!ulong.TryParse(tenant.DiscordGuildId, out var guildId)
-                || !ulong.TryParse(tenant.DiscordVoiceChannelId, out var voiceChannelId)
-                || !ulong.TryParse(tenant.DiscordUserId, out var linkedUserId))
+            if (TenantVoiceIds.From(tenant) is not { } ids)
             {
                 continue;
             }
@@ -1415,11 +1405,11 @@ public static class TenantEndpoints
             configs[tenantId] = new VoiceHandlerConfig
             {
                 TenantId = tenantId,
-                GuildId = guildId,
-                VoiceChannelId = voiceChannelId,
+                GuildId = ids.GuildId,
+                VoiceChannelId = ids.VoiceChannelId,
                 VoiceGreeting = tenant.VoiceGreeting,
                 VoiceGender = ParseGender(tenant.VoiceGender),
-                LinkedUserId = linkedUserId,
+                LinkedUserId = ids.LinkedUserId,
                 SilenceTimeoutMs = globalOptions.SilenceTimeoutMs,
                 EnableBargeIn = globalOptions.EnableBargeIn,
                 UseStreamingStt = globalOptions.UseStreamingStt,
@@ -1435,7 +1425,7 @@ public static class TenantEndpoints
                 LanguageDetector = languageDetector,
                 LanguageStore = languageStore,
                 LanguageSwitchThresholds = languageSwitchThresholds ?? Cortex.Contained.Speech.Tts.LanguageSwitchThresholds.Default,
-            };
+            }.WithEngine(globalOptions);
         }
 
         return configs;

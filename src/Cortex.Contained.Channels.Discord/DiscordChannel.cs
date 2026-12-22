@@ -24,7 +24,7 @@ namespace Cortex.Contained.Channels.Discord;
 /// under <see cref="DmChannelId"/> and aliases the other IDs via
 /// <c>ChannelManager.RegisterChannelAlias</c>.
 /// </summary>
-public sealed partial class DiscordChannel : IChannelWithStreaming, IDiscordChannelHost
+public sealed partial class DiscordChannel : IChannelWithCorrelatedReplies, IDiscordChannelHost
 {
     /// <summary>Discord messages can be up to 2000 characters.</summary>
     private const int MaxDiscordMessageLength = 2000;
@@ -604,6 +604,19 @@ public sealed partial class DiscordChannel : IChannelWithStreaming, IDiscordChan
         }
     }
 
+    private DiscordVoiceHandler? ConnectedVoiceHandler(string conversationId)
+    {
+        if (!TryGetVoiceTenantId(conversationId, out var tenantId))
+        {
+            return null;
+        }
+
+        lock (this.voiceHandlersLock)
+        {
+            return this.voiceHandlers.TryGetValue(tenantId, out var handler) && handler.IsConnected ? handler : null;
+        }
+    }
+
     // ── IChannelWithStreaming methods ─────────────────────────────────
 
     /// <inheritdoc />
@@ -617,40 +630,23 @@ public sealed partial class DiscordChannel : IChannelWithStreaming, IDiscordChan
 
     /// <inheritdoc />
     public Task SendStreamingUpdateAsync(string conversationId, string partialText, CancellationToken ct = default)
-    {
-        if (TryGetVoiceTenantId(conversationId, out var tenantId))
-        {
-            DiscordVoiceHandler? handler;
-            lock (this.voiceHandlersLock)
-            {
-                this.voiceHandlers.TryGetValue(tenantId, out handler);
-            }
+        => this.SendStreamingChunkAsync(conversationId, partialText, correlationId: null, ct);
 
-            if (handler is { IsConnected: true })
-            {
-                handler.AcceptTextChunk(partialText);
-            }
-        }
+    /// <inheritdoc />
+    public Task SendStreamingChunkAsync(string conversationId, string partialText, string? correlationId, CancellationToken ct = default)
+        => VoiceReplyCompletion.Chunk(this.ConnectedVoiceHandler(conversationId), partialText, correlationId);
 
-        return Task.CompletedTask;
-    }
+    /// <inheritdoc />
+    public Task NotifyToolStartedAsync(string conversationId, string? correlationId, CancellationToken ct = default)
+        => VoiceReplyCompletion.ToolStarted(this.ConnectedVoiceHandler(conversationId), correlationId);
 
     /// <inheritdoc />
     public async Task FinalizeStreamingAsync(string conversationId, OutboundMessage finalMessage, CancellationToken ct = default)
     {
         // Flush voice handler for voice conversations
-        if (TryGetVoiceTenantId(conversationId, out var tenantId))
+        if (TryGetVoiceTenantId(conversationId, out _))
         {
-            DiscordVoiceHandler? handler;
-            lock (this.voiceHandlersLock)
-            {
-                this.voiceHandlers.TryGetValue(tenantId, out handler);
-            }
-
-            if (handler is { IsConnected: true })
-            {
-                handler.FlushAccumulator();
-            }
+            VoiceReplyCompletion.Complete(this.ConnectedVoiceHandler(conversationId), finalMessage);
 
             // Voice conversations: don't send text to a channel (voice is the output)
             return;

@@ -40,6 +40,19 @@ internal sealed class MemoryExtractionBuffer
         }
     }
 
+    /// <summary>Replaces the newest buffered assistant entry when it is <paramref name="reply"/>.</summary>
+    public void ReplaceReply(string reply, string heard)
+    {
+        lock (this.syncLock)
+        {
+            var index = this.entries.FindLastIndex(e => e.Role == "assistant");
+            if (index >= 0 && this.entries[index].Content == reply)
+            {
+                this.entries[index] = this.entries[index] with { Content = heard };
+            }
+        }
+    }
+
     /// <summary>
     /// Returns all buffered entries and clears the buffer atomically.
     /// Returns an empty list when the buffer is empty.

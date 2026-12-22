@@ -41,6 +41,10 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
     private volatile ConversationPhase phase = ConversationPhase.Listening;
     private volatile bool disposed;
 
+    // A tool turn is running agent-side (set once its lead-in played, cleared when the reply ends):
+    // aborting generation then would kill that earlier turn, not a premature one.
+    private volatile bool agentTurnInFlight;
+
     public ConversationPhase Phase
     {
         get => this.phase;
@@ -82,13 +86,14 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
                     return;
 
                 case TurnAction.CancelCommitAndReabsorb:
-                    await this.cb.CancelGenerationAndReabsorb("committed").ConfigureAwait(false);
-                    this.Phase = ConversationPhase.Listening;
-                    return;
-
                 case TurnAction.CancelGenAndReabsorb:
-                    await this.cb.CancelGenerationAndReabsorb("thinking").ConfigureAwait(false);
-                    this.Phase = ConversationPhase.Listening;
+                    var inFlight = this.agentTurnInFlight;
+                    if (!inFlight)
+                    {
+                        await this.cb.CancelGenerationAndReabsorb(action == TurnAction.CancelCommitAndReabsorb ? "committed" : "thinking").ConfigureAwait(false);
+                    }
+
+                    this.Phase = inFlight ? ConversationPhase.AgentWorking : ConversationPhase.Listening;
                     return;
 
                 case TurnAction.StopPlaybackPendingClassify:
@@ -106,6 +111,9 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
                     else
                     {
                         await this.cb.CommitInterrupt(progress).ConfigureAwait(false);
+
+                        // The user took the floor and the drained end-of-response marker is not replayed: the earlier turn is over.
+                        this.agentTurnInFlight = false;
                         this.Phase = ConversationPhase.Listening;
                         this.LogInterrupted(cls);
                     }
@@ -135,7 +143,42 @@ internal sealed partial class VoiceTurnArbiter : IDisposable
 
     public void OnAgentFirstAudio() => this.Phase = ConversationPhase.Speaking;
 
-    public void OnAgentFinished() => this.Phase = ConversationPhase.Listening;
+    /// <summary>The pre-tool lead-in finished playing: the agent now works silently (tool run, next LLM round).</summary>
+    public void OnAgentSegmentPlayed()
+    {
+        this.agentTurnInFlight = true;
+        if (this.Phase == ConversationPhase.Speaking)
+        {
+            this.Phase = ConversationPhase.AgentWorking;
+        }
+    }
+
+    /// <summary>The committed utterance was processed; when it was not dispatched (quiet, rejected, empty) the phase before the commit returns.</summary>
+    public void OnUtteranceSettled()
+    {
+        if (this.Phase == ConversationPhase.Committed)
+        {
+            this.Phase = this.agentTurnInFlight ? ConversationPhase.AgentWorking : ConversationPhase.Listening;
+        }
+    }
+
+    /// <summary>The agent's generation was aborted: no tool turn is running any more. True while its audio is still playing.</summary>
+    public bool OnAgentAborted()
+    {
+        this.agentTurnInFlight = false;
+        if (this.Phase == ConversationPhase.AgentWorking)
+        {
+            this.Phase = ConversationPhase.Listening;
+        }
+
+        return this.Phase == ConversationPhase.Speaking;
+    }
+
+    public void OnAgentFinished()
+    {
+        this.agentTurnInFlight = false;
+        this.Phase = ConversationPhase.Listening;
+    }
 
     public void Dispose()
     {

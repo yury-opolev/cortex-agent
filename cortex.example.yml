@@ -180,3 +180,4 @@ channels:
     #     BotToken: ${DISCORD_BOT_TOKEN}
     #     # EnableVoiceMessages: "true"      # Transcribe voice messages in DMs via STT
   #     # VoiceResponseMode: text          # "text" (default) = reply as text, "voice" = reply as audio
+  #     # VoiceEngine: pipecat             # voice channel turn-taking: "pipecat" (default) or "legacy" (rollback), see docs/voice-dialog-engine.md

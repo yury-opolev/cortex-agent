@@ -390,7 +390,18 @@ public sealed partial class SecretManager
     /// agents. If it cannot be decrypted a new one is generated: the next sidecar start recreates the
     /// container with it (the key is part of its configuration) and the next push updates the agents.
     /// </summary>
-    public string GetOrCreateRerankerKey()
+    public string GetOrCreateRerankerKey() => this.GetOrCreateSidecarKey(
+        "reranker", secrets => secrets.RerankerKey, (secrets, value) => secrets.RerankerKey = value);
+
+    /// <summary>
+    /// The secret the Bridge and <c>cortex-dialog</c> authenticate each other with (64 hex characters, 256-bit),
+    /// per install and kept DPAPI-encrypted like the reranker key. A regenerated one reaches the sidecar when the
+    /// next start recreates the container.
+    /// </summary>
+    public string GetOrCreateDialogKey() => this.GetOrCreateSidecarKey(
+        "dialog", secrets => secrets.DialogKey, (secrets, value) => secrets.DialogKey = value);
+
+    private string GetOrCreateSidecarKey(string name, Func<EncryptedSecrets, string?> read, Action<EncryptedSecrets, string> write)
     {
         lock (this.fileLock)
         {
@@ -398,22 +409,22 @@ public sealed partial class SecretManager
 
             var filePath = Path.Combine(this.secretsDir, SecretsFileName);
             var secrets = LoadSecrets(filePath);
-            if (secrets.RerankerKey is not null)
+            if (read(secrets) is { } stored)
             {
                 try
                 {
-                    return this.store.Unprotect(secrets.RerankerKey);
+                    return this.store.Unprotect(stored);
                 }
                 catch (Exception ex)
                 {
-                    this.LogRerankerKeyDecryptionFailed(ex.Message);
+                    this.LogSidecarKeyDecryptionFailed(name, ex.Message);
                 }
             }
 
             var key = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-            secrets.RerankerKey = this.store.Protect(key);
+            write(secrets, this.store.Protect(key));
             SaveSecrets(filePath, secrets);
-            this.LogRerankerKeyGenerated();
+            this.LogSidecarKeyGenerated(name);
             return key;
         }
     }
@@ -679,39 +690,12 @@ public sealed partial class SecretManager
     [LoggerMessage(Level = LogLevel.Information, Message = "Discord bot token stored in encrypted storage")]
     private partial void LogDiscordBotTokenStored();
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Reranker API key generated and saved to encrypted storage")]
-    private partial void LogRerankerKeyGenerated();
+    [LoggerMessage(Level = LogLevel.Information, Message = "The {Name} sidecar key generated and saved to encrypted storage")]
+    private partial void LogSidecarKeyGenerated(string name);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to decrypt the reranker API key: {ErrorMessage}. Regenerating...")]
-    private partial void LogRerankerKeyDecryptionFailed(string errorMessage);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to decrypt the {Name} sidecar key: {ErrorMessage}. Regenerating...")]
+    private partial void LogSidecarKeyDecryptionFailed(string name, string errorMessage);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to decrypt Discord bot token: {ErrorMessage}")]
     private partial void LogDiscordBotTokenDecryptionFailed(string errorMessage);
-
-    /// <summary>On-disk format for DPAPI-encrypted secrets.</summary>
-    internal sealed class EncryptedSecrets
-    {
-        public string? HubToken { get; set; }
-        public Dictionary<string, string>? ApiKeys { get; set; }
-        /// <summary>DPAPI-encrypted OAuth refresh tokens, keyed by provider name.</summary>
-        public Dictionary<string, string>? RefreshTokens { get; set; }
-        /// <summary>OAuth access-token expiry timestamps (Unix ms), keyed by provider name.</summary>
-        public Dictionary<string, long>? TokenExpiries { get; set; }
-        /// <summary>DPAPI-encrypted database encryption key (Base64-encoded 256-bit key).</summary>
-        public string? DatabaseKey { get; set; }
-        /// <summary>DPAPI-encrypted bcrypt password hash for Bridge web UI authentication.</summary>
-        public string? PasswordHash { get; set; }
-        /// <summary>DPAPI-encrypted Discord bot token.</summary>
-        public string? DiscordBotToken { get; set; }
-        /// <summary>DPAPI-encrypted per-tenant storage master keys (Base64-encoded 256-bit), keyed by tenant ID.</summary>
-        public Dictionary<string, string>? TenantStorageKeys { get; set; }
-        /// <summary>When each tenant's recovery kit was last exported (not secret), keyed by tenant ID.</summary>
-        public Dictionary<string, DateTimeOffset>? TenantStorageKeyExports { get; set; }
-        /// <summary>DPAPI-encrypted API key of the cortex-reranker sidecar (hex, 256-bit).</summary>
-        public string? RerankerKey { get; set; }
-
-        /// <summary>Fields written by a newer Bridge; kept so a downgrade-and-save does not drop them.</summary>
-        [System.Text.Json.Serialization.JsonExtensionData]
-        public Dictionary<string, JsonElement>? ExtensionData { get; set; }
-    }
 }

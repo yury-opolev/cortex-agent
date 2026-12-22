@@ -81,4 +81,28 @@ public sealed record DiscordChannelOptions
     /// <summary>How the interrupt classifier resolves ambiguous cases.</summary>
     public BargeInClassifierMode BargeInClassifierMode { get; init; }
         = BargeInClassifierMode.HeuristicPlusLlm;
+
+    /// <summary>The cortex-dialog sidecar's session endpoint when nothing is configured.</summary>
+    public static readonly Uri DefaultDialogUri = new("ws://127.0.0.1:5400/v1/session");
+
+    /// <summary>
+    /// Discord voice engine (<c>Discord:Voice:Engine</c> = <c>pipecat</c>, the default, | <c>legacy</c>). Restart-required.
+    /// With <see cref="VoiceEngineKind.Pipecat"/> the legacy streaming STT and turn detector are never built.
+    /// </summary>
+    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Pipecat;
+
+    /// <summary>cortex-dialog session endpoint (<c>Discord:Voice:DialogUrl</c>), used with the Pipecat engine.</summary>
+    public Uri DialogUri { get; init; } = DefaultDialogUri;
+
+    /// <summary>
+    /// The secret (64 hex characters) shared with cortex-dialog for mutual authentication; set by the Bridge, not by
+    /// configuration. Null: the Pipecat engine refuses to talk to any sidecar.
+    /// </summary>
+    public Func<string>? DialogKey { get; init; }
+
+    /// <summary>Starts/restarts cortex-dialog (the Bridge's sidecar lifecycle); set by the Bridge, not by configuration.</summary>
+    public Dialog.IDialogRecovery? DialogRecovery { get; init; }
+
+    /// <summary>Where the sidecar's STT/TTS failures go (the Bridge's speech-sidecar watchdog); set by the Bridge.</summary>
+    public Speech.ISpeechSidecarFaultListener? SpeechFaults { get; init; }
 }

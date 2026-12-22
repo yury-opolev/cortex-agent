@@ -102,6 +102,10 @@ services:
     image: "${WHISPER_STT_IMAGE:-ghcr.io/yury-opolev/whisper-stt@sha256:ba40fe36003d4602613efb2e1a849e3074f84c6ba490bb73936880ab69d77585}"
     build:
       context: ./lib/whisper-stt
+      args:
+        # Backend baked into a LOCAL build (`docker compose build stt`); released images carry their
+        # own. Promote-SttBackend.ps1 flips this default together with the image digest.
+        WHISPER_BACKEND: "${WHISPER_STT_BACKEND:-transformers}"
     container_name: cortex-stt
     profiles: [voice]
     ports:
@@ -116,6 +120,29 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  # Dialog engine sidecar (cortex-dialog submodule, lib/cortex-dialog): Pipecat with Silero VAD and
+  # Smart Turn v3 on the CPU, one pipeline per Discord voice session over a loopback WebSocket. It
+  # reaches cortex-stt and cortex-uni-voices by service name. The Bridge's DialogSidecarLifecycle
+  # starts it with the default Discord:Voice:Engine=pipecat (not with legacy); profiles:[voice] keeps it out of the default
+  # up. For local builds, set CORTEX_DIALOG_IMAGE=cortex-dialog:dev before `docker compose build dialog`.
+  dialog:
+    image: "${CORTEX_DIALOG_IMAGE:-ghcr.io/yury-opolev/cortex-dialog@sha256:ba939eefbbf14c3fb33bd308d59310649e69a209f33d79ce95eebe86b27eeb7c}"
+    build:
+      context: ./lib/cortex-dialog
+    container_name: cortex-dialog
+    profiles: [voice]
+    environment:
+      DIALOG_STT_URL: "http://stt:8000"
+      DIALOG_TTS_URL: "http://uni-voices:8000"
+      # Secret the Bridge and the sidecar authenticate each other with; the Bridge sets it in the
+      # compose process environment (DPAPI-held). Empty: the sidecar refuses every session.
+      CORTEX_DIALOG_KEY: "${CORTEX_DIALOG_KEY:-}"
+    ports:
+      - "127.0.0.1:5400:8000"
+    networks:
+      - cortex-internal
+    restart: unless-stopped
 
   # Embeddings provider for the semantic memory system. Built from the
   # lib/cortex-embeddings submodule: stock Ollama with qwen3-embedding:0.6b BAKED

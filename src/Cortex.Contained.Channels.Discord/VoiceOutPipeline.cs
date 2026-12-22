@@ -15,7 +15,7 @@ namespace Cortex.Contained.Channels.Discord;
 /// "Drop on disconnect" is enforced structurally — a disposed pipeline cannot
 /// be reused. Each rejoin creates a new instance.
 /// </remarks>
-internal sealed partial class VoiceOutPipeline : IAsyncDisposable
+internal sealed partial class VoiceOutPipeline : IAsyncDisposable, IVoiceReplySink
 {
     private const int OpusFrameSize = 960;
     private const int OpusFrameBytes = OpusFrameSize * 2 * 2; // 48 kHz stereo 16-bit, 20 ms
@@ -54,34 +54,34 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
             FullMode = BoundedChannelFullMode.Wait,
         });
 
-    /// <summary>A queued sentence, or the end-of-response marker. The marker
-    /// travels in-band through the same ordered queues so its completion fires
-    /// only after every prior sentence's audio has actually played.
-    /// <para>
-    /// <paramref name="LanguageHint"/>, when non-null, is forwarded to
-    /// <see cref="ITextToSpeech.SynthesizeAsync"/> on synthesis to route to a
-    /// per-language voice (e.g. <c>"en"</c> for wizard prompts). When null,
-    /// the producer falls back to <see cref="defaultLanguageHintProvider"/>
-    /// (used for ordinary agent replies driven by the sticky channel store).
-    /// </para></summary>
-    private readonly record struct SentenceMsg(string? Sentence, bool EndOfResponse, string? LanguageHint = null);
-
     private readonly CancellationTokenSource lifetimeCts = new();
     private readonly Task producerTask;
     private readonly Task playbackTask;
 
     private int disposed; // 0 = no, 1 = yes
 
-    // Last-resort safety tier: when ALL synthesis for a sentence fails (empty
-    // pcm even after CompositeTtsEngine's retry), the producer plays a pre-baked
-    // "trouble speaking" notice ONCE per response instead of dropping silently.
-    // Reset on each end-of-response marker by the producer loop, and also from
-    // StopForBargeInAsync (a barge-in drains the EndOfResponse marker before the
-    // producer can reset it, so the reset is done there too). This is otherwise
-    // a single-writer (producer loop) field; the barge-in path's write is a
-    // benign cross-thread bool write the producer only reads — no torn read for
-    // a bool — so plain (non-volatile) is sufficient.
-    private bool noticePlayedThisResponse;
+    private readonly VoiceOutTroubleNotice troubleNotice;
+
+    // Newest end-of-response / segment-end marker the last barge-in drained (guarded by progressLock).
+    private SentenceMsg? drainedMarker;
+
+    // Count of accepted TryEnqueue calls: a segment-end marker's token, so any later enqueue (reply or proactive) is visible.
+    private long enqueueSequence;
+    private readonly Lock enqueueLock = new();
+
+    /// <summary>Accepted <see cref="TryEnqueue"/> calls so far.</summary>
+    public long EnqueueSequence => Volatile.Read(ref this.enqueueSequence);
+
+    /// <summary>Test seam: splits a message into the queued sentences.</summary>
+    internal Func<string, int, IReadOnlyList<string>> Chunk { get; init; } = SentenceChunker.Split;
+
+    /// <summary>Test seam: the producer took a marker and is about to queue its audio item.</summary>
+    internal Action? MarkerTaken { get; init; }
+
+    private readonly VoiceOutDrain drain = new();
+
+    /// <summary>Completes when everything enqueued so far has been played (or dropped by a barge-in).</summary>
+    public Task Drained => this.drain.Latest;
 
     // Per-sentence frame accounting for barge-in progress reporting.
     private readonly object progressLock = new();
@@ -98,10 +98,10 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
     // never spoken.)
     private int bargeInEpoch;
 
-    /// <summary>One synthesized sentence (or an end-of-response marker when
-    /// <paramref name="EndOfResponse"/> is true): source text, playable PCM,
-    /// frame count, and the barge-in epoch it was produced under.</summary>
-    private sealed record AudioItem(string Sentence, byte[] Pcm, int TotalFrames, int Epoch, bool EndOfResponse = false);
+    private const long NoSegmentEnd = VoiceOutMarker.None;
+
+    /// <summary>Fires with the token of a segment-end marker when playback reaches it under the current barge-in epoch.</summary>
+    public Action<long>? SegmentPlaybackReached { get; init; }
 
     private readonly Action? onResponsePlaybackComplete;
 
@@ -115,10 +115,6 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
     /// </summary>
     private readonly Func<string?>? defaultLanguageHintProvider;
 
-    // Voice gender used to pick the male/female variant of the last-resort
-    // "trouble speaking" notice so it matches the agent's configured voice.
-    private readonly VoiceGender noticeGender;
-
     public VoiceOutPipeline(
         ITextToSpeech tts,
         IAudioOutSink sink,
@@ -130,7 +126,7 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
     {
         this.onResponsePlaybackComplete = onResponsePlaybackComplete;
         this.defaultLanguageHintProvider = defaultLanguageHintProvider;
-        this.noticeGender = noticeGender;
+        this.troubleNotice = new VoiceOutTroubleNotice(noticeGender);
         this.tts = tts;
         this.sink = sink;
         this.options = options;
@@ -164,17 +160,27 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
             return true;
         }
 
-        var sentences = SentenceChunker.Split(text, this.options.MaxChunkChars);
+        var sentences = this.Chunk(text, this.options.MaxChunkChars);
         var queuedCount = 0;
-        foreach (var sentence in sentences)
+
+        // The sequence counts a message only once its sentences are queued: a marker written while it is being
+        // enqueued must not carry it.
+        lock (this.enqueueLock)
         {
-            if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentence, false, languageHint)))
+            while (queuedCount < sentences.Count
+                && this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentences[queuedCount], false, languageHint)))
             {
-                this.LogEnqueueInterrupted(queuedCount, sentences.Count);
-                return queuedCount > 0;
+                queuedCount++;
             }
 
-            queuedCount++;
+            Interlocked.Increment(ref this.enqueueSequence);
+            this.drain.Mark(this.sentenceQueue.Writer);
+        }
+
+        if (queuedCount < sentences.Count)
+        {
+            this.LogEnqueueInterrupted(queuedCount, sentences.Count);
+            return queuedCount > 0;
         }
 
         this.LogEnqueued(text.Length, sentences.Count);
@@ -205,16 +211,41 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
     }
 
     /// <summary>
+    /// Mark the end of a pre-tool segment in-band: when playback reaches it (under the same barge-in epoch)
+    /// <see cref="SegmentPlaybackReached"/> fires with the enqueue sequence at marking time. The response stays open.
+    /// </summary>
+    public void MarkSegmentEnd()
+    {
+        if (Volatile.Read(ref this.disposed) != 0)
+        {
+            return;
+        }
+
+        this.WriteSegmentEnd();
+    }
+
+    private void WriteSegmentEnd()
+    {
+        lock (this.enqueueLock)
+        {
+            if (!this.sentenceQueue.Writer.TryWrite(new SentenceMsg(null, false, SegmentEndToken: this.EnqueueSequence)))
+            {
+                this.LogEndOfResponseMarkerDropped();
+            }
+        }
+    }
+
+    /// <summary>
     /// Stop playback immediately for a barge-in and report what the user heard.
     /// Idempotent; the pipeline is single-use afterwards (re-enqueue clears it).
     /// </summary>
     public Task<PlaybackProgress> StopForBargeInAsync()
     {
-        // New epoch: in-flight + queued audio is now stale and will be dropped
-        // by the loops, but the loops stay alive for the agent's reply.
-        Interlocked.Increment(ref this.bargeInEpoch);
         lock (this.progressLock)
         {
+            // New epoch: in-flight + queued audio is now stale and will be dropped
+            // by the loops, but the loops stay alive for the agent's reply.
+            Interlocked.Increment(ref this.bargeInEpoch);
             string? interrupted = this.currentSentence;
             double ratio = (interrupted is not null && this.currentSentenceTotalFrames > 0)
                 ? (double)this.currentSentenceFramesWritten / this.currentSentenceTotalFrames
@@ -229,20 +260,15 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
             this.currentSentenceTotalFrames = 0;
             this.currentSentenceFramesWritten = 0;
 
-            // Drain anything still queued — definitely not heard.
-            while (this.audioQueue.Reader.TryRead(out _))
-            {
-            }
-
-            while (this.sentenceQueue.Reader.TryRead(out _))
-            {
-            }
+            // Drain anything still queued — definitely not heard. The newest marker is
+            // kept: a backchannel replay must still deliver it (a real interrupt never replays).
+            this.drainedMarker = VoiceOutMarker.DrainUnheard(this.audioQueue.Reader, this.sentenceQueue.Reader);
 
             // A new response always follows a barge-in; the drained EndOfResponse
             // marker will never reach the producer loop to reset this, so reset it
             // here — otherwise the last-resort notice could be suppressed on the
             // next fully-failing response.
-            this.noticePlayedThisResponse = false;
+            this.troubleNotice.Reset();
 
             this.LogBargeInStopped(played.Length, interrupted is not null);
             return Task.FromResult(new PlaybackProgress(played, interrupted, ratio));
@@ -252,20 +278,24 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
     /// <summary>Re-play a sentence from its start (backchannel resume).</summary>
     public void ReenqueueSentence(string sentence)
     {
+        SentenceMsg? drained;
         lock (this.progressLock)
         {
             this.fullyPlayedSentences.Clear();
             this.currentSentence = null;
+            (drained, this.drainedMarker) = (this.drainedMarker, null);
         }
 
-        // Produced under the current epoch; plays normally (backchannel resume).
+        // Produced under the current epoch; plays normally (backchannel resume), then the marker it was queued before.
         this.sentenceQueue.Writer.TryWrite(new SentenceMsg(sentence, false));
+        if (drained is { } marker)
+        {
+            this.sentenceQueue.Writer.TryWrite(marker);
+        }
     }
 
     private async Task ProducerLoopAsync(CancellationToken ct)
     {
-        var needsResample = this.options.SourceSampleRate != 48000;
-
         try
         {
             await foreach (var msg in this.sentenceQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -276,88 +306,12 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
                 }
 
                 var epoch = Volatile.Read(ref this.bargeInEpoch);
-
-                // End-of-response marker: forward it in-band (no synthesis) so
-                // playback can fire completion strictly after the last sentence.
-                if (msg.EndOfResponse)
-                {
-                    // A new response begins after this marker — let it warn again
-                    // if its synthesis also fails entirely.
-                    this.noticePlayedThisResponse = false;
-                    try
-                    {
-                        await this.audioQueue.Writer.WriteAsync(
-                            new AudioItem(string.Empty, [], 0, epoch, EndOfResponse: true), ct).ConfigureAwait(false);
-                    }
-                    catch (ChannelClosedException)
-                    {
-                        break;
-                    }
-
-                    continue;
-                }
-
-                var sentence = msg.Sentence!;
-                var hint = msg.LanguageHint ?? this.defaultLanguageHintProvider?.Invoke();
-
-                try
-                {
-                    var synthStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var pcm = await this.tts.SynthesizeAsync(sentence, languageHint: hint, cancellationToken: ct).ConfigureAwait(false);
-                    var synthMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(synthStart).TotalMilliseconds;
-                    if (TtsAudio.IsNoSpeech(pcm))
-                    {
-                        // Validated unpronounceable text (sidecar 204): not a failure,
-                        // so no notice and nothing to play.
-                        continue;
-                    }
-
-                    if (pcm.Length == 0)
-                    {
-                        // Total synthesis failure (CompositeTtsEngine already retried the
-                        // default-language voice): last-resort notice, never dead air.
-                        if (!await this.PlayTroubleNoticeAsync(sentence, epoch, ct).ConfigureAwait(false))
-                        {
-                            break;
-                        }
-
-                        continue;
-                    }
-
-                    // A barge-in landed while we were synthesizing — this audio
-                    // is stale; drop it and keep serving newer sentences.
-                    if (Volatile.Read(ref this.bargeInEpoch) != epoch)
-                    {
-                        continue;
-                    }
-
-                    var pcm48kStereo = ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
-
-                    var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
-                    try
-                    {
-                        await this.audioQueue.Writer.WriteAsync(
-                            new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
-                    }
-                    catch (ChannelClosedException)
-                    {
-                        break;
-                    }
-
-                    // audioMs is the playable duration (20 ms per Opus frame). When
-                    // synthMs approaches or exceeds audioMs the producer cannot stay
-                    // ahead of playback → audible inter-sentence gaps. Logged at
-                    // Information so the synth-vs-playback margin is visible without
-                    // enabling Debug.
-                    this.LogSentenceSynthesized(sentence.Length, pcm48kStereo.Length, synthMs, totalFrames * 20);
-                }
-                catch (OperationCanceledException)
+                var goOn = msg.IsMarker
+                    ? await this.ForwardMarkerAsync(msg, epoch, ct).ConfigureAwait(false)
+                    : await this.SynthesizeSentenceAsync(msg, epoch, ct).ConfigureAwait(false);
+                if (!goOn)
                 {
                     break;
-                }
-                catch (Exception ex)
-                {
-                    this.LogProducerError(ex.Message);
                 }
             }
         }
@@ -372,62 +326,164 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
         }
     }
 
-    // Plays the pre-baked notice once per response. It is ALWAYS 48 kHz mono regardless of
-    // options.SourceSampleRate, so it must NOT be resampled. False only when the queue closed.
+    // End-of-response / segment-end markers: forwarded in-band (no synthesis) so playback can react
+    // strictly after the last sentence before them. False when the queue closed.
+    private async Task<bool> ForwardMarkerAsync(SentenceMsg msg, int epoch, CancellationToken ct)
+    {
+        // A new response begins after an end-of-response marker — let it warn again if its synthesis also fails entirely.
+        if (msg.EndOfResponse)
+        {
+            this.troubleNotice.Reset();
+        }
+
+        var marker = new AudioItem(string.Empty, [], 0, epoch, msg.EndOfResponse, msg.SegmentEndToken) { Drain = msg.Drain };
+        this.MarkerTaken?.Invoke();
+
+        // Atomic with a barge-in: a write started before it is drained and kept by it, even when blocked on a full
+        // queue. A marker the barge-in missed is queued again, behind whatever replays the cut sentence.
+        ValueTask write;
+        lock (this.progressLock)
+        {
+            if (this.bargeInEpoch != epoch)
+            {
+                this.sentenceQueue.Writer.TryWrite(msg);
+                return true;
+            }
+
+            write = this.audioQueue.Writer.WriteAsync(marker, ct);
+        }
+
+        return await VoiceOutMarker.QueuedAsync(write).ConfigureAwait(false);
+    }
+
+    /// <summary>Synthesizes one sentence onto the audio queue; false when the producer should exit.</summary>
+    private async Task<bool> SynthesizeSentenceAsync(SentenceMsg msg, int epoch, CancellationToken ct)
+    {
+        var sentence = msg.Sentence!;
+        var hint = msg.LanguageHint ?? this.defaultLanguageHintProvider?.Invoke();
+
+        try
+        {
+            var synthStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            var pcm = await this.tts.SynthesizeAsync(sentence, languageHint: hint, cancellationToken: ct).ConfigureAwait(false);
+            var synthMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(synthStart).TotalMilliseconds;
+
+            // Nothing to play: validated unpronounceable text (sidecar 204: not a failure, so no notice),
+            // or a barge-in landed while we were synthesizing (this audio is stale).
+            if (TtsAudio.IsNoSpeech(pcm) || Volatile.Read(ref this.bargeInEpoch) != epoch)
+            {
+                return true;
+            }
+
+            if (pcm.Length == 0)
+            {
+                return await this.PlayTroubleNoticeAsync(sentence, epoch, ct).ConfigureAwait(false);
+            }
+
+            var needsResample = this.options.SourceSampleRate != 48000;
+            var pcm48kStereo = VoiceOutPcm.ToStereo48k(pcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
+            var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
+            try
+            {
+                await this.audioQueue.Writer.WriteAsync(
+                    new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                return false;
+            }
+
+            // audioMs is the playable duration (20 ms per Opus frame). When
+            // synthMs approaches or exceeds audioMs the producer cannot stay
+            // ahead of playback → audible inter-sentence gaps. Logged at
+            // Information so the synth-vs-playback margin is visible without
+            // enabling Debug.
+            this.LogSentenceSynthesized(sentence.Length, pcm48kStereo.Length, synthMs, totalFrames * 20);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            this.LogProducerError(ex.Message);
+        }
+
+        return true;
+    }
+
+    // Total synthesis failure (CompositeTtsEngine already retried the default-language voice):
+    // last-resort notice, never dead air.
     private async Task<bool> PlayTroubleNoticeAsync(string sentence, int epoch, CancellationToken ct)
     {
-        var notice = VoiceNoticeAudio.TroubleSpeaking(this.noticeGender);
-        if (this.noticePlayedThisResponse || notice.Length == 0 || Volatile.Read(ref this.bargeInEpoch) != epoch)
+        if (this.troubleNotice.Take(sentence, epoch, this.options.OutputGain) is not { } notice)
         {
             return true;
         }
 
-        if (!await this.EnqueuePcm48kMonoAsync(sentence, notice, epoch, needsResample: false, ct).ConfigureAwait(false))
+        if (!await VoiceOutMarker.QueuedAsync(this.audioQueue.Writer.WriteAsync(notice, ct)).ConfigureAwait(false))
         {
             return false;
         }
 
-        this.noticePlayedThisResponse = true;
         this.LogNoticePlayed();
         return true;
     }
 
-    /// <summary>
-    /// Convert a mono PCM buffer to the playable 48 kHz stereo form: resample to
-    /// 48 kHz (skipped when <paramref name="needsResample"/> is false), upmix to
-    /// stereo, and apply output gain.
-    /// </summary>
-    private static byte[] ToStereo48k(byte[] monoPcm, bool needsResample, int sourceSampleRate, float gain)
+    private void OnMarkerPlayed(AudioItem marker)
     {
-        var pcm48kMono = needsResample
-            ? AudioConverter.Resample(monoPcm, sourceSampleRate, 48000)
-            : monoPcm;
+        // A segment-end marker only reports; it is not a finished answer.
+        if (marker.SegmentEndToken != NoSegmentEnd)
+        {
+            this.SegmentPlaybackReached?.Invoke(marker.SegmentEndToken);
+            return;
+        }
 
-        var pcm48kStereo = AudioConverter.MonoToStereo(pcm48kMono);
-        AudioConverter.ApplyGain(pcm48kStereo, gain);
-        return pcm48kStereo;
+        // Turn finished cleanly: reset the per-turn played-sentence
+        // accounting so the NEXT turn's barge-in only ever reports its
+        // own sentences. Without this the list grew for the whole
+        // session and a later barge-in recorded every sentence ever
+        // played as one giant interrupted turn.
+        lock (this.progressLock)
+        {
+            this.fullyPlayedSentences.Clear();
+            this.currentSentence = null;
+            this.currentSentenceTotalFrames = 0;
+            this.currentSentenceFramesWritten = 0;
+        }
+
+        this.LogResponsePlaybackComplete();
+        this.onResponsePlaybackComplete?.Invoke();
     }
 
-    /// <summary>
-    /// Frame a mono PCM buffer and enqueue it as an <see cref="AudioItem"/> under
-    /// <paramref name="epoch"/>. Awaits on a full bounded queue (backpressure).
-    /// Returns false only when the audio queue is closed (caller should exit the
-    /// producer loop).
-    /// </summary>
-    private async Task<bool> EnqueuePcm48kMonoAsync(string sentence, byte[] monoPcm, int epoch, bool needsResample, CancellationToken ct)
+    /// <summary>Markers and stale audio; false when <paramref name="item"/> is audio to play.</summary>
+    private bool HandleWithoutPlaying(AudioItem item)
     {
-        var pcm48kStereo = ToStereo48k(monoPcm, needsResample, this.options.SourceSampleRate, this.options.OutputGain);
-        var totalFrames = (pcm48kStereo.Length + OpusFrameBytes - 1) / OpusFrameBytes;
-        try
+        // Everything queued before a drain point is out (or was dropped by a barge-in).
+        if (item.Drain is { } drained)
         {
-            await this.audioQueue.Writer.WriteAsync(
-                new AudioItem(sentence, pcm48kStereo, totalFrames, epoch), ct).ConfigureAwait(false);
+            drained.TrySetResult();
             return true;
         }
-        catch (ChannelClosedException)
+
+        // Audio synthesized before a barge-in is stale — drop it but
+        // keep the loop alive for the agent's reply to the interruption.
+        if (item.Epoch != Volatile.Read(ref this.bargeInEpoch))
+        {
+            return true;
+        }
+
+        // End-of-response marker reached under the current epoch: every
+        // prior sentence's audio has played → the agent has finished
+        // speaking this answer. (A barge-in would have bumped the epoch
+        // and dropped this above, so this never fires on an interrupt.)
+        if (!item.IsMarker)
         {
             return false;
         }
+
+        this.OnMarkerPlayed(item);
+        return true;
     }
 
     private async Task PlaybackLoopAsync(CancellationToken ct)
@@ -441,34 +497,8 @@ internal sealed partial class VoiceOutPipeline : IAsyncDisposable
                     break;
                 }
 
-                // Audio synthesized before a barge-in is stale — drop it but
-                // keep the loop alive for the agent's reply to the interruption.
-                if (item.Epoch != Volatile.Read(ref this.bargeInEpoch))
+                if (this.HandleWithoutPlaying(item))
                 {
-                    continue;
-                }
-
-                // End-of-response marker reached under the current epoch: every
-                // prior sentence's audio has played → the agent has finished
-                // speaking this answer. (A barge-in would have bumped the epoch
-                // and dropped this above, so this never fires on an interrupt.)
-                if (item.EndOfResponse)
-                {
-                    // Turn finished cleanly: reset the per-turn played-sentence
-                    // accounting so the NEXT turn's barge-in only ever reports its
-                    // own sentences. Without this the list grew for the whole
-                    // session and a later barge-in recorded every sentence ever
-                    // played as one giant interrupted turn.
-                    lock (this.progressLock)
-                    {
-                        this.fullyPlayedSentences.Clear();
-                        this.currentSentence = null;
-                        this.currentSentenceTotalFrames = 0;
-                        this.currentSentenceFramesWritten = 0;
-                    }
-
-                    this.LogResponsePlaybackComplete();
-                    this.onResponsePlaybackComplete?.Invoke();
                     continue;
                 }
 

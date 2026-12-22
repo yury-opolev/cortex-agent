@@ -14,4 +14,7 @@ public enum ConversationPhase
 
     /// <summary>TTS audio is playing to the user.</summary>
     Speaking,
+
+    /// <summary>A pre-tool lead-in has been spoken and the agent is running its tool / next LLM round; the user's speech is a normal new turn, not a barge-in.</summary>
+    AgentWorking,
 }

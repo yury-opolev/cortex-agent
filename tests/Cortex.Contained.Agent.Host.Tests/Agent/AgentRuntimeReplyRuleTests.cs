@@ -462,6 +462,36 @@ public sealed class AgentRuntimeReplyRuleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SegmentThenToolThenEmptyFinalText_VoiceTurn_EndsTheReplyWithOneEmptyFinalAndNoExtraRow()
+    {
+        this.Script(() => Call("Logging that set.", "work", "{}"), Empty);
+
+        await this.SendAsync("v1", isVoice: true);
+        var outcome = await this.OutcomeAsync("v1");
+
+        Assert.Equal(ReplyOutcomes.SegmentOnly, Outcome(outcome));
+        var completes = this.Completes();
+        Assert.Equal(2, completes.Count);
+        Assert.True(completes[0].IsThinking);
+        Assert.Equal("Logging that set.", completes[0].FullText);
+        Assert.False(completes[1].IsThinking);
+        Assert.Equal(string.Empty, completes[1].FullText);
+        Assert.Equal(1, this.AssistantRows());
+    }
+
+    [Fact]
+    public async Task SegmentThenToolThenEmptyFinalText_TextChannelTurn_SendsNoEmptyFinal()
+    {
+        this.Script(() => Call("Logging that set.", "work", "{}"), Empty);
+
+        await this.SendAsync("v2");
+        await this.OutcomeAsync("v2");
+
+        var sent = Assert.Single(this.Completes());
+        Assert.True(sent.IsThinking);
+    }
+
+    [Fact]
     public async Task ToolThenEmptyFinalText_TimerRun_OneRoundAfterTheToolsAndNothingSent()
     {
         this.Script(() => Call(null, "work", "{}"), Empty, () => Text("must not be asked for"));

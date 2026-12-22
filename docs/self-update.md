@@ -30,6 +30,14 @@ pin their reviewed source revisions. For a local sidecar build only, override
 running `docker compose build stt` or `docker compose build uni-voices`.
 Remove those development overrides before a released deployment.
 
+The STT backend (Transformers vs CTranslate2) is switched only by pinning a different
+whisper-stt digest after its promotion gate: see [STT backend evaluation](stt-backend-evaluation.md).
+
+The dialog sidecar (`cortex-dialog`, used by the default Discord voice engine `pipecat`) is pinned the same
+way (`CORTEX_DIALOG_IMAGE` for a local build). The deploy pulls the pinned image before the Bridge
+restarts, so the Bridge can start it within its 60 s compose window; the restarted Bridge runs `compose up -d dialog`, which recreates the container on the new image. See
+[Voice dialog engine](voice-dialog-engine.md).
+
 **Do not run `Build-All.ps1` first and then pass `-TargetVersion`.** `Build-All` bumps
 `version.json` on every run, so that sequence builds twice and throws the first version away.
 `-TargetVersion` is a pin over *already-built* artifacts and therefore requires `-SkipBuild`; using

@@ -65,6 +65,109 @@ public class VoiceOutPipelineBargeInTests
     }
 
     [Fact]
+    public async Task Drained_CompletesOnlyAfterTheQueuedSpeechPlayed()
+    {
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance);
+        Assert.True(p.Drained.IsCompleted);
+
+        p.TryEnqueue("Hello there.");
+        await sink.WaitForGateAsync();
+        var drained = p.Drained;
+        Assert.False(drained.IsCompleted);
+
+        sink.Release();
+        await drained.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task SegmentEnd_MarkedWhileAnEnqueueIsInProgress_DoesNotCountThatEnqueue()
+    {
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var reached = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        VoiceOutPipeline? pipeline = null;
+        await using var p = new VoiceOutPipeline(tts, new RecordingAudioSink(), opts, NullLogger.Instance)
+        {
+            SegmentPlaybackReached = reached.SetResult,
+            Chunk = (text, max) =>
+            {
+                pipeline!.MarkSegmentEnd(); // the racing marker goes in ahead of this message's audio
+                return SentenceChunker.Split(text, max);
+            },
+        };
+        pipeline = p;
+
+        p.TryEnqueue("A proactive message.");
+
+        Assert.NotEqual(p.EnqueueSequence, await reached.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task StopForBargeIn_MarkerHeldByABlockedProducer_SurvivesABackchannelReplay()
+    {
+        const int audioQueueCapacity = 64;
+        var tts = new StubTextToSpeech { BytesPerCall = 3840 };
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var p = new VoiceOutPipeline(
+            tts, sink, opts, NullLogger.Instance, onResponsePlaybackComplete: () => completed.TrySetResult());
+
+        // One sentence playing, a full audio queue, and the producer blocked with the end-of-response marker.
+        for (var i = 0; i <= audioQueueCapacity; i++)
+        {
+            p.ReenqueueSentence($"Sentence {i}.");
+        }
+
+        p.MarkEndOfResponse();
+        await sink.WaitForGateAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (tts.CallCount <= audioQueueCapacity && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        await Task.Delay(100);
+
+        await p.StopForBargeInAsync();
+        p.ReenqueueSentence("Sentence 0.");
+        sink.Release();
+
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task StopForBargeIn_BetweenTakingAMarkerAndQueueingIt_DoesNotLoseIt()
+    {
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        VoiceOutPipeline? pipeline = null;
+        var interrupted = 0;
+        await using var p = new VoiceOutPipeline(
+            tts, new RecordingAudioSink(), opts, NullLogger.Instance, onResponsePlaybackComplete: () => completed.TrySetResult())
+        {
+            MarkerTaken = () =>
+            {
+                if (Interlocked.Exchange(ref interrupted, 1) == 0)
+                {
+                    _ = pipeline!.StopForBargeInAsync();
+                    pipeline.ReenqueueSentence("Replayed.");
+                }
+            },
+        };
+        pipeline = p;
+
+        p.MarkEndOfResponse();
+
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, tts.CallCount); // and only after the replayed sentence
+    }
+
+    [Fact]
     public async Task ReenqueueSentence_PlaysItAgain()
     {
         var sink = new RecordingAudioSink();
@@ -139,6 +242,80 @@ public class VoiceOutPipelineBargeInTests
         }
 
         Assert.Equal(1, Volatile.Read(ref completions));
+    }
+
+    [Fact]
+    public async Task MarkSegmentEnd_FiresSegmentCallbackWithTokenAfterPlaybackAndNotCompletion()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var completions = 0;
+        var sink = new RecordingAudioSink();
+        var tts = new StubTextToSpeech();
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(
+            tts, sink, opts, NullLogger.Instance,
+            onResponsePlaybackComplete: () => Interlocked.Increment(ref completions)) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Logging that set.");
+        p.MarkSegmentEnd();
+        await WaitForFramesAsync(sink, atLeast: 1);
+
+        var deadline = DateTime.UtcNow.AddMilliseconds(5000);
+        while (DateTime.UtcNow < deadline && segments.IsEmpty)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal([1L], segments.ToArray());
+        Assert.Equal(0, Volatile.Read(ref completions));
+        Assert.Equal(1, p.EnqueueSequence);
+    }
+
+    [Fact]
+    public async Task Backchannel_LeadInWithSegmentMarkerQueued_StillDeliversTheMarkerAfterTheReplay()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Lead in sentence.");
+        p.MarkSegmentEnd();
+        await sink.WaitForGateAsync();
+        var progress = await p.StopForBargeInAsync();
+        p.ReenqueueSentence(progress.InterruptedSentenceText!);
+        sink.Release();
+
+        var deadline = DateTime.UtcNow.AddMilliseconds(5000);
+        while (DateTime.UtcNow < deadline && segments.IsEmpty)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal([1L], segments.ToArray());
+    }
+
+    [Fact]
+    public async Task RealInterrupt_DiscardsTheDrainedSegmentMarker()
+    {
+        var segments = new ConcurrentQueue<long>();
+        var tts = new StubTextToSpeech();
+        var sink = new GatedRecordingSink(gateAfterFrames: 1);
+        var opts = new VoiceOutOptions { OutputGain = 1.0f, SourceSampleRate = tts.OutputFormat.SampleRate };
+        await using var p = new VoiceOutPipeline(tts, sink, opts, NullLogger.Instance) { SegmentPlaybackReached = segments.Enqueue };
+
+        p.TryEnqueue("Lead in sentence.");
+        p.MarkSegmentEnd();
+        await sink.WaitForGateAsync();
+        await p.StopForBargeInAsync();
+        var second = await p.StopForBargeInAsync();
+        p.ReenqueueSentence("Some later sentence.");
+        sink.Release();
+        await Task.Delay(500);
+
+        Assert.Empty(segments);
+        Assert.Null(second.InterruptedSentenceText);
     }
 
     [Fact]
@@ -412,6 +589,8 @@ public class VoiceOutPipelineBargeInTests
         public int FlushCount => Volatile.Read(ref this.flushCount);
 
         public Task WaitForGateAsync() => this.gateReached.Task;
+
+        public void Release() => this.release.TrySetResult();
 
         public async ValueTask WriteFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
         {

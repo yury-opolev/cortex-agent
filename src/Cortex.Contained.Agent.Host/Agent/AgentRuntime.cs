@@ -93,6 +93,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     private readonly CompactionOrchestrator compaction;
     private readonly SlashCommandHandler slashCommandHandler;
     private readonly IntentComposer intentComposer;
+    private HeldTurnPrefetcher? heldTurns;
 
     /// <summary>Stateless; conversation keys are not always channel ids (voice adds a tenant).</summary>
     private static readonly Tools.ChannelConversationResolver ConversationResolver = new();
@@ -129,6 +130,10 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
     /// <inheritdoc />
     public void SetMessageArrivedCallback(Action callback) => this.messageArrived = callback;
+
+    /// <summary>Gated preemption of voice turns: held messages start their first LLM call early, released ones reuse it.</summary>
+    private HeldTurnPrefetcher HeldTurns => LazyInitializer.EnsureInitialized(ref this.heldTurns, () => new HeldTurnPrefetcher(
+        this.llmClient, this.sessions, new HeldTurnHooks(this.BuildTurnRequestAsync, this.messageQueue.EnqueueAsync, this.sessionConfig.MaxHistory), TimeProvider.System, this.logger));
 
     private string defaultModel => modelProvider.DefaultModel;
     private int maxTokens = 8192;
@@ -375,7 +380,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             IsVoice = message.IsVoice,
         };
 
-        await this.messageQueue.EnqueueAsync(agentMessage, cancellationToken).ConfigureAwait(false);
+        await this.HeldTurns.EnqueueAsync(message.Held, agentMessage, cancellationToken).ConfigureAwait(false);
 
         this.LogMessageEnqueued(message.ConversationId, correlationId);
 
@@ -913,7 +918,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         finally
         {
             turnOwner.ForeignTurnInFlight = false;
-            turnOwner.EndGeneration();
+            await InterruptedReply.EndTurnAsync(turnOwner, message.ChannelId, this.messageStore, isComposerRun: composerSession is not null).ConfigureAwait(false);
 
             // Only ever the throwaway — never a live session out of the store, whose disposal
             // would kill its pending-message semaphore for the rest of the process.
@@ -1053,11 +1058,11 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         var reply = obligation ?? new ReplyObligation(directed: false, enforced: false);
         var turnEnd = ReplyTurnEnd.Completed;
 
-        var delivery = new TurnResponseDelivery(
+        await using var delivery = new TurnResponseDelivery(
             client, this.messageStore, this.outbox,
             new TurnDeliveryTarget(replyConversationId, channelId, correlationId, useProactiveDelivery, isVoice, followupSourceId is null ? Outbound.OutboundKind.Reply : Outbound.OutboundKind.Followup, followupSourceId,
                 BufferStream: followupSourceId is not null && !isVoice && this.notificationsGoverned?.Invoke() == true),
-            this.logger);
+            this.logger) { GenerationToken = cancellationToken, Obligation = reply };
 
         // Per-turn latency profiling (queue-wait, TTFT, LLM, tools, e2e).
         var latency = new TurnLatencyTracker(TimeProvider.System);
@@ -1075,23 +1080,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         for (var round = 0; round < MaxToolRounds; round++)
         {
-            // Build the LLM request with tool definitions
-            var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
-            var requestId = Guid.NewGuid().ToString("N");
-
+            var request = await this.BuildTurnRequestAsync(session, channelId, isVoice, toolDefinitions, cancellationToken).ConfigureAwait(false);
             reply.CountRound();
-
-            var request = new LlmCompletionRequest
-            {
-                Model = this.defaultModel,
-                Messages = messages,
-                Temperature = this.temperature,
-                MaxTokens = TokenLimits.ResolveMaxOutput(this.modelProvider),
-                RequestId = requestId,
-                ConversationId = session.ConversationId,
-                Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
-                ReasoningEffort = this.reasoningEffort,
-            };
 
             var streamed = await this.StreamLlmTurnAsync(request, delivery, session, round, replyConversationId, latency, cancellationToken).ConfigureAwait(false);
             if (streamed.Outcome == StreamOutcome.RetryAfterCompaction)
@@ -1143,7 +1133,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             var responseText = streamed.Text;
             if (responseText.Length > 0)
             {
-                session.AddMessage(new LlmMessage { Role = "assistant", Content = responseText });
+                InterruptedReply.AddFinalReply(session, responseText);
             }
 
             if (responseText.Length == 0 && reply.Required)
@@ -1182,10 +1172,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
             break;
         }
 
-        if (reply.Required)
-        {
-            await this.SettleReplyAsync(reply, delivery, session, channelId, correlationId, turnEnd).ConfigureAwait(false);
-        }
+        await this.SettleReplyAsync(reply, delivery, session, channelId, correlationId, turnEnd).ConfigureAwait(false);
 
         // Inject proactive messages sent during this turn into target sessions.
         // Deferred until after the tool loop to avoid breaking tool_call → tool ordering.
@@ -1252,7 +1239,28 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         return new TurnOutcome(finalText, deliveredToConversation, [.. turnContext.ProactiveMessages.Collected.Select(p => p.ChannelId)]);
     }
 
-    /// <summary>Records the outcome of a directed turn (an empty final text sends nothing).</summary>
+    /// <summary>The LLM request of a turn's round: the assembled prompt with the conversation's tools.</summary>
+    private Task<LlmCompletionRequest> BuildTurnRequestAsync(AgentSession session, string channelId, bool isVoice, CancellationToken cancellationToken)
+        => this.BuildTurnRequestAsync(session, channelId, isVoice, this.toolRegistry.GetDefinitionsForConversation(session.ConversationId), cancellationToken);
+
+    private async Task<LlmCompletionRequest> BuildTurnRequestAsync(
+        AgentSession session, string channelId, bool isVoice, IReadOnlyList<LlmToolDefinition> toolDefinitions, CancellationToken cancellationToken)
+    {
+        var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice).ConfigureAwait(false);
+        return new LlmCompletionRequest
+        {
+            Model = this.defaultModel,
+            Messages = messages,
+            Temperature = this.temperature,
+            MaxTokens = TokenLimits.ResolveMaxOutput(this.modelProvider),
+            RequestId = Guid.NewGuid().ToString("N"),
+            ConversationId = session.ConversationId,
+            Tools = toolDefinitions.Count > 0 ? toolDefinitions : null,
+            ReasoningEffort = this.reasoningEffort,
+        };
+    }
+
+    /// <summary>Closes a still-open voice reply, then records the outcome of a directed turn (an empty final text sends nothing).</summary>
     private async Task SettleReplyAsync(
         ReplyObligation reply,
         TurnResponseDelivery delivery,
@@ -1261,6 +1269,8 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         string correlationId,
         ReplyTurnEnd turnEnd)
     {
+        await delivery.EndOpenVoiceReplyAsync().ConfigureAwait(false);
+        if (!reply.Required) { return; }
         var outcome = ReplyRule.Decide(reply, turnEnd, delivery.LastSegment is { ReachedOrUnconfirmed: true });
         if (outcome == ReplyOutcomes.Empty)
         {
@@ -1319,7 +1329,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         latency.MarkLlmRequestStart();
 
-        await foreach (var chunk in this.llmClient.StreamCompleteAsync(request, cancellationToken).ConfigureAwait(false))
+        await foreach (var chunk in this.HeldTurns.StreamAsync(request, session, cancellationToken).ConfigureAwait(false))
         {
             if (chunk.ErrorMessage is not null)
             {
@@ -1564,17 +1574,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
                 if (pendingBehavior.RequiresReplyOutcome)
                 {
-                    if (turnContext.Reply.CanUpgrade)
-                    {
-                        // A directed message landed in a turn with no obligation (subagent completion): the turn now owes it a reply.
-                        turnContext.Reply.UpgradeToDirected(pending.CorrelationId);
-                        delivery.AnswerMerged(pending.CorrelationId);
-                    }
-                    else
-                    {
-                        // Answered by this turn: it gets a `merged` outcome pointing at this turn's message.
-                        turnContext.Reply.AddMerged(pending.CorrelationId);
-                    }
+                    delivery.Merge(turnContext.Reply, pending);
                 }
 
                 var userText = pendingBehavior.PendingInjectionLabelPrefix is { } prefix
@@ -1676,37 +1676,15 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
     /// assistant message, append a new assistant turn instead.
     /// </summary>
     internal static void TruncateLastAssistantTurn(AgentSession session, string playedText)
-    {
-        session.ReplaceOrAppendTrailingAssistant(playedText);
-    }
+        => session.ReplaceOrAppendTrailingAssistant(playedText);
 
-    /// <summary>Bridge → Agent barge-in entrypoint.</summary>
+    /// <summary>Bridge → Agent barge-in entrypoint; empty <paramref name="playedText"/> means nothing was heard.</summary>
     public async Task RecordInterruptedAssistantTurnAsync(string conversationId, string playedText)
     {
+        playedText = string.IsNullOrWhiteSpace(playedText) ? InterruptedReply.Unheard : playedText;
         var session = this.sessions.GetOrCreateWithIdleCheck(conversationId);
-
-        // In-memory LLM context: the agent should "remember" only what it said. Skipped while a
-        // composer run owns the turn — this session's trailing assistant message then belongs to
-        // an earlier, finished turn, and rewriting it would destroy an unrelated reply.
-        if (!session.ForeignTurnInFlight)
-        {
-            TruncateLastAssistantTurn(session, playedText);
-        }
-
-        // Durable history. Mark pending so the persist site writes playedText
-        // (case 1: generation still running — the Greg case).
-        session.MarkInterrupted(playedText);
-
-        // Case 2: the turn was ALREADY persisted before the interrupt arrived
-        // (late barge-in on a short reply) — update the existing row now.
-        var recordId = session.LastAssistantRecordId;
-        if (recordId != 0)
-        {
-            await this.messageStore.UpdateContentAsync(
-                recordId, playedText, CancellationToken.None).ConfigureAwait(false);
-            session.ClearInterruption();
-        }
-
+        var channelId = ConversationResolver.ParseConversationId(conversationId).ChannelId;
+        await InterruptedReply.RecordAsync(session, channelId, playedText, this.messageStore).ConfigureAwait(false);
         this.LogTurnInterruptedRecorded(conversationId, playedText.Length);
     }
 
@@ -2393,7 +2371,7 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
 
         if (result.IsValid)
         {
-            var changedFields = DescribeChangedFields(oldConfig, config);
+            var changedFields = SystemPromptConfigDiff.ChangedFields(oldConfig, config);
             var newFingerprint = this.systemPromptStore?.Fingerprint() ?? "default";
             this.LogSystemPromptUpdated(changedFields, oldFingerprint, newFingerprint, result.Warnings.Count);
         }
@@ -2418,47 +2396,6 @@ public sealed partial class AgentRuntime : IAgentRuntime, IBootstrapContextStore
         var messages = await this.promptAssembler.BuildPromptAsync(session, cancellationToken, channelId, isVoice)
             .ConfigureAwait(false);
         return messages.FirstOrDefault(m => m.Role == "system")?.Content ?? string.Empty;
-    }
-
-    /// <summary>
-    /// Compares the old and new system-prompt configs field-by-field for the audit log.
-    /// Returns a comma-separated list of changed field names, or "none" if identical.
-    /// </summary>
-    private static string DescribeChangedFields(
-        Contracts.SystemPrompt.SystemPromptConfig oldConfig, Contracts.SystemPrompt.SystemPromptConfig newConfig)
-    {
-        var changed = new List<string>();
-        if (!string.Equals(oldConfig.MainTemplate, newConfig.MainTemplate, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.MainTemplate));
-        }
-
-        if (!string.Equals(oldConfig.SubagentTemplate, newConfig.SubagentTemplate, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.SubagentTemplate));
-        }
-
-        if (!string.Equals(oldConfig.VoiceMode, newConfig.VoiceMode, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.VoiceMode));
-        }
-
-        if (!string.Equals(oldConfig.CodingRelay, newConfig.CodingRelay, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.CodingRelay));
-        }
-
-        if (!string.Equals(oldConfig.CodingRelayAutonomous, newConfig.CodingRelayAutonomous, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.CodingRelayAutonomous));
-        }
-
-        if (!string.Equals(oldConfig.SubagentInstructions, newConfig.SubagentInstructions, StringComparison.Ordinal))
-        {
-            changed.Add(nameof(Contracts.SystemPrompt.SystemPromptConfig.SubagentInstructions));
-        }
-
-        return changed.Count > 0 ? string.Join(",", changed) : "none";
     }
 
     /// <summary>

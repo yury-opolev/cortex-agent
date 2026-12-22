@@ -31,7 +31,7 @@ namespace Cortex.Contained.Channels.Discord;
 ///     producer/playback loops, and lifetime CTS. Created on join, disposed on leave.</item>
 /// </list>
 /// </remarks>
-internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
+internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceReplyTarget
 {
     // ── Constants ─────────────────────────────────────────────────────
 
@@ -298,35 +298,17 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     private volatile VoiceTurnArbiter? turnArbiter;
 
     /// <summary>
-    /// True once <see cref="OnAgentFirstAudio"/> has been signalled for the
-    /// current agent answer. Reset at each user commit so the
-    /// <see cref="ConversationPhase.Speaking"/> transition fires exactly once
-    /// per turn (on the first enqueued sentence), not on every text chunk.
+    /// Streamed reply text → spoken sentences. Owns the sentence accumulator, the
+    /// per-answer message text (language detection) and the once-per-turn
+    /// first-audio signal (Phase → Speaking).
     /// </summary>
-    private volatile bool agentFirstAudioSignalled;
+    private readonly VoiceReplyStream replyStream;
 
-    // ── Sentence accumulator (for streaming LLM text → sentences) ────
+    /// <summary>Wakes the STT/TTS sidecars when the owner joins (throttled).</summary>
+    private readonly VoiceWarmup warmup;
 
-    private readonly SentenceAccumulator sentenceAccumulator = new();
-    private readonly object accumulatorLock = new();
-
-    /// <summary>
-    /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> of the previous
-    /// sentence enqueued for the current answer. Used to log the inter-sentence
-    /// arrival interval — a large gap here points at the LLM token stream
-    /// stalling (not TTS) as the cause of audible pauses between sentences.
-    /// Guarded by <see cref="accumulatorLock"/>; reset implicitly per answer via
-    /// <see cref="agentFirstAudioSignalled"/>.
-    /// </summary>
-    private long lastSentenceEnqueueTs;
-
-    /// <summary>
-    /// Accumulates every sentence emitted between <see cref="FlushAccumulator"/>
-    /// calls — i.e. one full agent message — so language detection can run
-    /// against the complete message text once it has been fully streamed.
-    /// Guarded by <see cref="accumulatorLock"/>.
-    /// </summary>
-    private readonly System.Text.StringBuilder agentMessageBuilder = new();
+    /// <summary>The cortex-dialog engine (<c>Discord:Voice:Engine=pipecat</c>); null runs the legacy turn logic below.</summary>
+    internal readonly IVoiceEngine? engine;
 
     // ── Proactive delivery ───────────────────────────────────────────
 
@@ -338,15 +320,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
 
     private readonly ProactiveVoiceCoordinator proactiveCoordinator;
 
-    // ── Enrollment wizard (channel lock) ─────────────────────────────
-    // When non-null, this handler is running the deterministic enrollment
-    // wizard: committed utterances feed capture only (agent bypassed), the
-    // speaker-id gate and barge-in are suspended, and the wizard speaks
-    // scripted prompts. Guarded by wizardLock.
-    private readonly object wizardLock = new();
-    private WizardEnrollmentSession? wizardSession;
-    private Timer? wizardTimeoutTimer;
-    private bool pendingEnrollment;
+    /// <summary>The voice-id enrollment wizard (channel lock), for either engine.</summary>
+    private readonly VoiceEnrollmentWizard enrollment;
 
     // ── Constructor ──────────────────────────────────────────────────
 
@@ -378,6 +353,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.speakerVerifier = config.SpeakerVerifier;
         this.verificationMetrics = config.VerificationMetrics;
+        this.replyStream = new VoiceReplyStream(logger, this.timeProvider, () => this.turnArbiter?.OnAgentFirstAudio(), () => this.turnArbiter?.OnAgentSegmentPlayed(), () => this.voiceOut?.EnqueueSequence ?? 0);
+        this.warmup = new VoiceWarmup(stt, tts, this.timeProvider, logger, () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey), config.VoiceEngine == VoiceEngineKind.Pipecat ? config.DialogRecovery : null);
+        this.enrollment = new VoiceEnrollmentWizard(config, (text, ct) => this.EnqueueProactiveAsync(text, languageHint: "en", ct: ct), logger);
+        this.engine = VoiceEngineFactory.Create(new VoiceEngineContext(
+            config, logger, this.timeProvider, new VoiceAgentCallbacks(onTranscription, this.onAbortGeneration, this.onTurnInterrupted), this.DisplayNameOf, this.EngineHooks()));
 
         // The barge-in interrupt classifier's optional LLM tier is unavailable
         // on the Discord voice path by architecture: the only LLM client
@@ -407,11 +387,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             && turnDetector.IsReady
             && this.sttCoordinator.IsStreaming;
 
+        var proactiveDms = new ProactiveDmSender(client, config, tts, logger, ProactiveRingTtl, this.LanguageChannelKey);
         this.proactiveCoordinator = new ProactiveVoiceCoordinator(
             joinVoice: _ => EnsureConnectedAsync("proactive-ring"),
-            createInvite: CreateVoiceInviteAsync,
-            sendRingDm: SendRingDmAsync,
-            sendVoiceMessageDm: SendVoiceMessageDmAsync,
+            createInvite: proactiveDms.CreateVoiceInviteAsync,
+            sendRingDm: proactiveDms.SendRingDmAsync,
+            sendVoiceMessageDm: proactiveDms.SendVoiceMessageDmAsync,
             speak: SpeakProactiveAsync,
             leaveVoice: _ => LeaveGatedAsync(),
             ringTtl: ProactiveRingTtl,
@@ -507,145 +488,16 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         return await this.proactiveCoordinator.EnqueueAsync(text, userInVoice, ct, languageHint).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Begin the deterministic enrollment wizard on this voice channel. Locks the
-    /// channel (committed utterances feed capture only), speaks the intro + first
-    /// phrase, and arms an inactivity timeout. No-op (logs) when the embedder or
-    /// submit delegate is not configured. Safe to call when the user is connected.
-    /// </summary>
+    /// <summary>Begin the deterministic enrollment wizard on this voice channel (<see cref="VoiceEnrollmentWizard.StartAsync"/>).</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task StartEnrollmentWizardAsync(CancellationToken cancellationToken = default)
-    {
-        if (this.config.SpeakerEmbedder is null || this.config.SubmitVoiceprintAsync is null)
-        {
-            this.LogWizardUnavailable(this.config.TenantId);
-            return;
-        }
-
-        lock (this.wizardLock)
-        {
-            if (this.wizardSession is not null)
-            {
-                return; // already running
-            }
-
-            this.wizardSession = new WizardEnrollmentSession(
-                this.config.SpeakerEmbedder,
-                this.config.EnrollSamplesRequired,
-                this.config.EnrollMatchesRequired,
-                this.config.EnrollConfirmThreshold);
-            this.ArmWizardTimeout();
-        }
-
-        this.LogWizardStarted(this.config.TenantId);
-        var line = WizardScriptMapper.LineFor(WizardPhase.Enrolling, 0, this.config.EnrollSamplesRequired, this.config.EnrollMatchesRequired);
-        await this.EnqueueProactiveAsync(line.Text, languageHint: "en", ct: cancellationToken).ConfigureAwait(false);
-    }
+    public Task StartEnrollmentWizardAsync(CancellationToken cancellationToken = default) => this.enrollment.StartAsync(cancellationToken);
 
     /// <summary>
     /// Arm the wizard to start automatically the next time the linked user joins the
     /// configured voice channel. Used when <c>/voice-id enroll</c> is run while the
     /// user is not yet in voice — the bot rings them in, and the wizard begins on join.
     /// </summary>
-    public void ArmPendingEnrollment()
-    {
-        lock (this.wizardLock)
-        {
-            this.pendingEnrollment = true;
-        }
-    }
-
-    private async Task MaybeStartPendingEnrollmentAsync()
-    {
-        bool pending;
-        lock (this.wizardLock)
-        {
-            pending = this.pendingEnrollment;
-            this.pendingEnrollment = false;
-        }
-
-        if (pending)
-        {
-            await this.StartEnrollmentWizardAsync().ConfigureAwait(false);
-        }
-    }
-
-    private void ArmWizardTimeout()
-    {
-        // caller holds wizardLock
-        this.wizardTimeoutTimer?.Dispose();
-        this.wizardTimeoutTimer = new Timer(_ => this.OnWizardTimeout(), null, this.config.EnrollTimeoutMs, Timeout.Infinite);
-    }
-
-    private void OnWizardTimeout()
-    {
-        if (!this.EndEnrollmentWizard())
-        {
-            return;
-        }
-
-        this.LogWizardTimedOut(this.config.TenantId);
-        _ = this.EnqueueProactiveAsync("I didn't catch enough to enroll your voice — run /voice-id enroll to try again.", languageHint: "en", ct: CancellationToken.None);
-    }
-
-    /// <summary>Releases the wizard lock. Returns true if a wizard was active (so callers
-    /// don't double-fire end logic). Always safe to call (idempotent).</summary>
-    private bool EndEnrollmentWizard()
-    {
-        lock (this.wizardLock)
-        {
-            if (this.wizardSession is null)
-            {
-                return false;
-            }
-
-            this.wizardSession = null;
-            this.wizardTimeoutTimer?.Dispose();
-            this.wizardTimeoutTimer = null;
-            this.pendingEnrollment = false;
-            return true;
-        }
-    }
-
-    private async Task HandleEnrollmentUtteranceAsync(ReadOnlyMemory<short> pcm16kShorts)
-    {
-        WizardEnrollmentSession? session;
-        lock (this.wizardLock)
-        {
-            session = this.wizardSession;
-            if (session is null)
-            {
-                return;
-            }
-
-            this.ArmWizardTimeout(); // reset inactivity timer on each repeat
-        }
-
-        try
-        {
-            var result = await WizardTurnAdvancer.AdvanceAsync(
-                session,
-                pcm16kShorts,
-                async text => { await this.EnqueueProactiveAsync(text, languageHint: "en").ConfigureAwait(false); },
-                (vp, modelId) => this.config.SubmitVoiceprintAsync!(this.config.TenantId, vp, modelId),
-                this.config.EnrollSamplesRequired,
-                this.config.EnrollMatchesRequired,
-                CancellationToken.None).ConfigureAwait(false);
-
-            if (result == WizardAdvanceResult.Completed)
-            {
-                this.EndEnrollmentWizard();
-                this.LogWizardCompleted(this.config.TenantId);
-            }
-        }
-#pragma warning disable CA1031 // wizard capture must never crash the audio loop
-        catch (Exception ex)
-        {
-            this.LogWizardCaptureFailed(this.config.TenantId, ex.Message);
-            this.EndEnrollmentWizard();
-        }
-#pragma warning restore CA1031
-    }
+    public void ArmPendingEnrollment() => this.enrollment.ArmPending();
 
     /// <summary>
     /// Handle a user voice state update. When the user joins the configured voice channel,
@@ -682,11 +534,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         {
             case VoiceStateAction.JoinAndDrainProactive:
                 this.LogUserJoinedVoice(user.Username, targetVoiceChannelId);
+                _ = this.warmup.TryStart("user-joined");
                 _ = Task.Run(async () =>
                 {
                     await EnsureConnectedAsync("user-joined").ConfigureAwait(false);
                     await this.proactiveCoordinator.OnUserJoinedAsync(CancellationToken.None).ConfigureAwait(false);
-                    await this.MaybeStartPendingEnrollmentAsync().ConfigureAwait(false);
+                    await this.enrollment.MaybeStartPendingAsync().ConfigureAwait(false);
                 });
                 break;
 
@@ -694,10 +547,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                 // Bot already connected (proactive ring in progress). User accepted
                 // the invite — drain any queued proactive messages via TTS.
                 this.LogUserJoinedVoice(user.Username, targetVoiceChannelId);
+                _ = this.warmup.TryStart("user-joined");
                 _ = Task.Run(async () =>
                 {
                     await this.proactiveCoordinator.OnUserJoinedAsync(CancellationToken.None).ConfigureAwait(false);
-                    await this.MaybeStartPendingEnrollmentAsync().ConfigureAwait(false);
+                    await this.enrollment.MaybeStartPendingAsync().ConfigureAwait(false);
                 });
                 break;
 
@@ -761,7 +615,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     {
         // The user is leaving the channel — release any active wizard lock so it
         // cannot get stuck holding the channel.
-        this.EndEnrollmentWizard();
+        this.enrollment.End();
 
         await this.connectionGate.WaitAsync().ConfigureAwait(false);
         try
@@ -1167,113 +1021,61 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     /// </summary>
     public void AcceptTextChunk(string chunk)
     {
-        if (this.voiceOut is not { } pipeline)
+        if (this.engine is { } dialog)
         {
-            return;
+            dialog.OnAgentText(chunk);
         }
-
-        lock (this.accumulatorLock)
+        else if (this.voiceOut is { } pipeline)
         {
-            this.sentenceAccumulator.Append(chunk);
-            this.LogAcceptTextChunk(chunk.Length);
-
-            while (this.sentenceAccumulator.TryGetNextSentence(out var sentence))
-            {
-                var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
-                var gapMs = this.agentFirstAudioSignalled
-                    ? (int)System.Diagnostics.Stopwatch.GetElapsedTime(this.lastSentenceEnqueueTs, nowTs).TotalMilliseconds
-                    : 0;
-                this.lastSentenceEnqueueTs = nowTs;
-                this.LogSentenceEnqueued(sentence.Length, gapMs);
-                pipeline.TryEnqueue(sentence);
-                this.agentMessageBuilder.Append(sentence).Append(' ');
-
-                // Phase transition: first audio for this answer is now on its
-                // way to the user — the agent owns the turn (Speaking). Fire
-                // exactly once per turn, not on every chunk.
-                if (!this.agentFirstAudioSignalled)
-                {
-                    this.agentFirstAudioSignalled = true;
-                    this.turnArbiter?.OnAgentFirstAudio();
-                }
-            }
+            this.replyStream.Accept(chunk, pipeline);
         }
     }
 
     /// <summary>
-    /// Flush any remaining partial sentence from the accumulator.
-    /// Called when the LLM streaming response is finalized.
+    /// A pre-tool text segment completed (the agent is about to run a tool): speak
+    /// its unfinished sentence now, but keep the response open — the conversation
+    /// stays Speaking until the final reply completes.
+    /// </summary>
+    public void FlushPendingSentence()
+    {
+        if (this.engine is { } dialog)
+        {
+            dialog.OnAgentSegmentEnd();
+        }
+        else if (this.voiceOut is { } pipeline)
+        {
+            this.replyStream.FlushSegment(pipeline);
+        }
+    }
+
+    /// <summary>
+    /// Flush any remaining partial sentence and end the response.
+    /// Called when the final LLM streaming response is finalized.
     /// </summary>
     public void FlushAccumulator()
     {
+        if (this.engine is { } dialog)
+        {
+            dialog.OnAgentDone();
+            return;
+        }
+
         if (this.voiceOut is not { } pipeline)
         {
             return;
         }
 
-        string fullText;
-        lock (this.accumulatorLock)
-        {
-            var drainedCount = 0;
+        // Drops the in-band end-of-response marker after the last sentence: when
+        // playback reaches it, OnAgentFinished fires (Phase → Listening).
+        var fullText = this.replyStream.CompleteResponse(pipeline);
 
-            // First drain any complete sentences
-            while (this.sentenceAccumulator.TryGetNextSentence(out var sentence))
-            {
-                pipeline.TryEnqueue(sentence);
-                this.agentMessageBuilder.Append(sentence).Append(' ');
-                drainedCount++;
-            }
-
-            // Then flush the remaining partial
-            var remaining = this.sentenceAccumulator.Flush();
-            if (remaining is not null)
-            {
-                var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
-                var gapMs = this.agentFirstAudioSignalled
-                    ? (int)System.Diagnostics.Stopwatch.GetElapsedTime(this.lastSentenceEnqueueTs, nowTs).TotalMilliseconds
-                    : 0;
-                this.lastSentenceEnqueueTs = nowTs;
-                this.LogSentenceEnqueued(remaining.Length, gapMs);
-                pipeline.TryEnqueue(remaining);
-                this.agentMessageBuilder.Append(remaining).Append(' ');
-                drainedCount++;
-            }
-
-            // Phase transition: a short answer with no sentence terminator
-            // reaches the user only via the flush — cover that path too so the
-            // Speaking transition fires exactly once per turn.
-            if (drainedCount > 0 && !this.agentFirstAudioSignalled)
-            {
-                this.agentFirstAudioSignalled = true;
-                this.turnArbiter?.OnAgentFirstAudio();
-            }
-
-            // The response stream is finalized: drop an in-band end-of-response
-            // marker after the last sentence. When playback reaches it,
-            // OnAgentFinished fires (Phase → Listening) so the user's next
-            // answer is a normal turn, not a spurious barge-in.
-            pipeline.MarkEndOfResponse();
-
-            this.LogFlushAccumulator(drainedCount);
-
-            // Snapshot the message text and reset the builder under the same
-            // lock that guards every accumulator mutation, so a subsequent
-            // turn's AcceptTextChunk does not race the detection read.
-            fullText = this.agentMessageBuilder.ToString().Trim();
-            this.agentMessageBuilder.Clear();
-        }
-
-        // Run language detection outside the accumulator lock — the detector
-        // is pure CPU work but takes microseconds-to-milliseconds and we do
-        // not want to block AcceptTextChunk on the next agent answer.
-        if (!string.IsNullOrEmpty(fullText)
-            && this.config.LanguageDetector is { } det
-            && this.config.LanguageStore is { } store)
-        {
-            var result = store.UpdateFromDetection(this.LanguageChannelKey, fullText, det, this.config.LanguageSwitchThresholds);
-            this.LogLangDetect("agent-out", this.LanguageChannelKey, result);
-        }
+        // Run language detection outside the stream lock — it must not block
+        // AcceptTextChunk on the next agent answer.
+        this.ObserveLanguage("agent-out", fullText);
     }
+
+    /// <summary>The agent's generation was aborted (legacy turn logic): nothing more of the reply is coming.</summary>
+    public void AbortReply() => this.turnArbiter.EndAbortedReply(this.voiceOut, this.replyStream);
 
     /// <summary>
     /// Hand a fully-formed text message to the voice-out pipeline.
@@ -1290,6 +1092,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     /// <param name="ct">Cancellation token (API-compat only — see remarks).</param>
     public Task SendVoiceAsync(string text, string? languageHint = null, CancellationToken ct = default)
     {
+        if (this.engine is { } dialog && dialog.TrySpeak(text, languageHint))
+        {
+            return Task.CompletedTask;
+        }
+
         if (this.voiceOut is not { } pipeline)
         {
             throw new VoiceNotConnectedException("Bot is not connected to a voice channel");
@@ -1324,8 +1131,8 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         this.pendingProactiveReplayHint = languageHint;
         Interlocked.Exchange(ref this.pendingProactiveReplayTicks, this.timeProvider.GetUtcNow().UtcTicks);
 
-        this.turnArbiter?.OnAgentFirstAudio();
         await this.SendVoiceAsync(text, languageHint, ct).ConfigureAwait(false);
+        this.turnArbiter?.OnAgentFirstAudio(); // after the enqueue: a segment marker played in between must not demote this audio
         this.voiceOut?.MarkEndOfResponse();
     }
 
@@ -1395,71 +1202,9 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
 
         this.watchdogCts.Dispose();
 
-        this.EndEnrollmentWizard();
+        this.enrollment.Dispose();
         await LeaveVoiceChannelAsync().ConfigureAwait(false);
         this.connectionGate.Dispose();
-    }
-
-    // ── Proactive ring callbacks ─────────────────────────────────────
-
-    private async Task<string> CreateVoiceInviteAsync(CancellationToken ct)
-    {
-        var guild = this.client.GetGuild(this.config.GuildId)
-            ?? throw new InvalidOperationException($"Guild {this.config.GuildId} not found");
-        var channel = guild.GetVoiceChannel(this.config.VoiceChannelId)
-            ?? throw new InvalidOperationException($"Voice channel {this.config.VoiceChannelId} not found");
-
-        var invite = await channel.CreateInviteAsync(
-            maxAge: (int)ProactiveRingTtl.TotalSeconds,
-            maxUses: 1,
-            isTemporary: false,
-            isUnique: true).ConfigureAwait(false);
-        return invite.Url;
-    }
-
-    private async Task SendRingDmAsync(string inviteUrl, CancellationToken ct)
-    {
-        var user = await this.client.GetUserAsync(this.config.LinkedUserId).ConfigureAwait(false);
-        if (user is null)
-        {
-            this.LogProactiveDmUserMissing(this.config.LinkedUserId);
-            return;
-        }
-
-        var dm = await user.CreateDMChannelAsync().ConfigureAwait(false);
-        await dm.SendMessageAsync(inviteUrl).ConfigureAwait(false);
-    }
-
-    private async Task SendVoiceMessageDmAsync(string text, CancellationToken ct)
-    {
-        var user = await this.client.GetUserAsync(this.config.LinkedUserId).ConfigureAwait(false);
-        if (user is null)
-        {
-            this.LogProactiveDmUserMissing(this.config.LinkedUserId);
-            return;
-        }
-
-        var dm = await user.CreateDMChannelAsync().ConfigureAwait(false);
-
-        byte[] oggData;
-        try
-        {
-            var pcm = await this.tts.SynthesizeAsync(
-                text,
-                languageHint: this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-                cancellationToken: ct).ConfigureAwait(false);
-            oggData = Cortex.Contained.Speech.AudioConverter.EncodeOggOpus(pcm, this.tts.OutputFormat.SampleRate);
-        }
-        catch (Exception ex)
-        {
-            this.LogProactiveVoiceDmSynthesisFailed(ex.Message);
-            // Fall back to plain-text DM so the message is still delivered.
-            await dm.SendMessageAsync(text).ConfigureAwait(false);
-            return;
-        }
-
-        using var stream = new MemoryStream(oggData);
-        await dm.SendFileAsync(stream, "proactive.ogg", text: text).ConfigureAwait(false);
     }
 
     // ── Voice channel lifecycle ──────────────────────────────────────
@@ -1504,28 +1249,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             this.sessionCts?.Dispose();
             this.sessionCts = new CancellationTokenSource();
 
-            // One pipeline per voice session. Disposed in LeaveVoiceChannelAsync.
-            var sink = new DiscordAudioOutSink(this.audioOutStream);
-            var voiceOutOptions = new VoiceOutOptions
-            {
-                OutputGain = this.config.OutputGain,
-                SourceSampleRate = this.tts.OutputFormat.SampleRate,
-            };
-            // onResponsePlaybackComplete fires when the in-band end-of-response
-            // marker reaches playback (i.e. the agent's whole answer has been
-            // spoken) and no barge-in superseded it → back to Listening. This
-            // is the per-answer "agent finished speaking" signal; without it
-            // Phase stayed Speaking and every normal answer was mis-read as a
-            // barge-in. turnArbiter is assigned just below; the callback only
-            // runs later, on the playback thread, by which time it is set.
-            this.voiceOut = new VoiceOutPipeline(
-                this.tts,
-                sink,
-                voiceOutOptions,
-                this.logger,
-                onResponsePlaybackComplete: () => this.turnArbiter?.OnAgentFinished(),
-                defaultLanguageHintProvider: () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-                noticeGender: this.config.VoiceGender);
+            // One pipeline per voice session. Disposed in LeaveVoiceChannelAsync. The sink is
+            // shared: with the Pipecat engine its reply audio is written to the same stream.
+            var sink = new SharedAudioOutSink(new DiscordAudioOutSink(this.audioOutStream));
+            this.voiceOut = this.CreateVoiceOut(sink);
 
             // One turn-arbiter per voice session — owns the conversation phase
             // and drives barge-in / hold-back via the pipeline + handler seams.
@@ -1567,10 +1294,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                 bargeInEnabled: this.config.EnableBargeIn,
                 logger: this.logger);
 
-            lock (this.accumulatorLock)
+            this.replyStream.Reset();
+            if (this.engine is { } dialog)
             {
-                this.sentenceAccumulator.Reset();
-                this.agentMessageBuilder.Clear();
+                await dialog.StartSessionAsync(sink, this.sessionCts.Token).ConfigureAwait(false);
             }
 
             // Fresh transport — clear any stale death/MLS suspicion so the watchdog
@@ -1633,8 +1360,63 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The session's voice-out pipeline. onResponsePlaybackComplete fires when the in-band
+    /// end-of-response marker reaches playback (the agent's whole answer has been spoken) and no
+    /// barge-in superseded it → back to Listening; without it Phase stayed Speaking and every
+    /// normal answer was mis-read as a barge-in. turnArbiter is assigned after this; the callback
+    /// only runs later, on the playback thread, by which time it is set.
+    /// </summary>
+    private VoiceOutPipeline CreateVoiceOut(IAudioOutSink sink)
+    {
+        var voiceOutOptions = new VoiceOutOptions
+        {
+            OutputGain = this.config.OutputGain,
+            SourceSampleRate = this.tts.OutputFormat.SampleRate,
+        };
+        return new VoiceOutPipeline(
+            this.tts,
+            sink,
+            voiceOutOptions,
+            this.logger,
+            onResponsePlaybackComplete: () => this.turnArbiter?.OnAgentFinished(),
+            defaultLanguageHintProvider: () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
+            noticeGender: this.config.VoiceGender) { SegmentPlaybackReached = this.replyStream.OnSegmentMarkerPlayed };
+    }
+
+    private string DisplayNameOf(ulong userId)
+        => this.client.GetUser(userId) is { } u
+            ? (u.GlobalName ?? u.Username)
+            : userId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>What the voice engine borrows from this handler: the wizard, local speech (notices), the channel language.</summary>
+    private VoiceEngineHooks EngineHooks() => new(
+        this.enrollment.TryCaptureAsync,
+        (text, language) => this.voiceOut.TrySpeakNotice(text, language),
+        () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
+        this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive, LocalSpeechDrained = () => this.voiceOut?.Drained ?? Task.CompletedTask, OwnerHeard = () => this.decryptBurstTracker.Reset(this.config.LinkedUserId, this.timeProvider.GetUtcNow().UtcTicks), Voices = () => (this.tts as IVoiceCatalog)?.VoiceReferences };
+
+    /// <summary>Updates the channel's sticky language from what the owner said.</summary>
+    private void ObserveUserLanguage(string? transcription) => this.ObserveLanguage("user-in", transcription);
+
+    private void ObserveLanguage(string source, string? text)
+    {
+        if (!string.IsNullOrWhiteSpace(text)
+            && this.config.LanguageDetector is { } detector
+            && this.config.LanguageStore is { } store)
+        {
+            var result = store.UpdateFromDetection(this.LanguageChannelKey, text, detector, this.config.LanguageSwitchThresholds);
+            this.LogLangDetect(source, this.LanguageChannelKey, result);
+        }
+    }
+
     private async Task LeaveVoiceChannelAsync()
     {
+        if (this.engine is { } dialog)
+        {
+            await dialog.StopSessionAsync().ConfigureAwait(false);
+        }
+
         // Dispose the pipeline first — it cancels its own CTS, awaits its loops,
         // disposes the sink (which owns audioOutStream), and drops queued sentences/audio.
         if (this.voiceOut is { } pipeline)
@@ -1703,6 +1485,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
 
     private async Task CleanupAfterJoinFailureAsync()
     {
+        if (this.engine is { } dialog)
+        {
+            await dialog.StopSessionAsync().ConfigureAwait(false);
+        }
+
         if (this.voiceOut is { } pipeline)
         {
             this.voiceOut = null;
@@ -1748,10 +1535,21 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     {
         this.LogAudioStreamCreated(userId);
 
+        var ct = this.sessionCts?.Token ?? CancellationToken.None;
+        if (this.engine is { } dialog)
+        {
+            // Pipecat hears only the owner; other speakers are ignored, as in the legacy owner filter.
+            if (userId == this.config.LinkedUserId)
+            {
+                _ = Task.Run(() => dialog.PumpOwnerAudioAsync(audioStream, ct), ct);
+            }
+
+            return Task.CompletedTask;
+        }
+
         var state = new UserAudioState(userId);
         this.userAudioStates[userId] = state;
 
-        var ct = this.sessionCts?.Token ?? CancellationToken.None;
         _ = Task.Run(() => ReceiveUserAudioAsync(userId, audioStream, state, ct), ct);
 
         return Task.CompletedTask;
@@ -1852,7 +1650,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                         // classifier (the arbiter serializes phase transitions
                         // itself and gates on EnableBargeIn internally).
                         if (!state.OnsetSignalledToArbiter
-                            && this.wizardSession is null
+                            && !this.enrollment.IsActive
                             && this.turnArbiter is { } arbiter
                             && state.SpeechStartTime is { } onsetStart
                             && (state.LastSpeechTime - onsetStart).TotalMilliseconds
@@ -2015,13 +1813,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
                             this.LogDecryptBurstEnded(fs.UserId, fs.FailureCount, fs.DurationMs, fs.ResultCode);
                         }
 
-                        // Phase transition fires only on a real dispatch — not on
-                        // a held tentative commit (which may be re-absorbed).
-                        this.agentFirstAudioSignalled = false;
+                        // Phase moves only on a real dispatch; a non-dispatched utterance is settled below.
+                        this.replyStream.BeginTurn();
                         this.turnArbiter?.OnUserCommit();
 
                         this.listeningState = ListeningState.Processing;
-                        await ProcessUserAudioAsync(state).ConfigureAwait(false);
+                        await UtteranceSettle.AfterAsync(this.turnArbiter, ProcessUserAudioAsync(state)).ConfigureAwait(false);
                         this.listeningState = ListeningState.Idle;
                     }
                 }
@@ -2133,10 +1930,10 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
         // Channel wizard lock: while the enrollment wizard owns this channel,
         // committed utterances feed capture only — the verify gate, STT,
         // recorder tap, and agent dispatch are all bypassed.
-        if (WizardLockDecision.Route(this.wizardSession is not null) == UtteranceRoute.EnrollmentCapture)
+        if (WizardLockDecision.Route(this.enrollment.IsActive) == UtteranceRoute.EnrollmentCapture)
         {
             this.sttCoordinator.DiscardUtterance(sttMark); // capture bypasses STT; drop its streamed frames
-            await this.HandleEnrollmentUtteranceAsync(pcm16kShorts).ConfigureAwait(false);
+            await this.enrollment.TryCaptureAsync(pcm16kShorts).ConfigureAwait(false);
             return;
         }
 
@@ -2167,24 +1964,12 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             // observing here is cheap.
             var gateDecision = await verifyTask.ConfigureAwait(false);
 
-            var displayName = this.client.GetUser(state.UserId) is { } u
-                ? (u.GlobalName ?? u.Username)
-                : state.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var displayName = this.DisplayNameOf(state.UserId);
 
             // Run language detection BEFORE dispatch so the agent's reply
             // (synthesized later via the TTS pipeline) reads the freshly
             // updated sticky current language from the store.
-            if (!string.IsNullOrWhiteSpace(transcription)
-                && this.config.LanguageDetector is { } userInDetector
-                && this.config.LanguageStore is { } userInStore)
-            {
-                var userInResult = userInStore.UpdateFromDetection(
-                    this.LanguageChannelKey,
-                    transcription,
-                    userInDetector,
-                    this.config.LanguageSwitchThresholds);
-                this.LogLangDetect("user-in", this.LanguageChannelKey, userInResult);
-            }
+            this.ObserveUserLanguage(transcription);
 
             var dispatchOutcome = await TryDispatchUtteranceAsync(
                 this.logger,
@@ -2249,72 +2034,16 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
             ReenqueueSentence = reenqueueSentence,
             Classify = classify,
 
-            // Hold-back actuator (phases Committed/Thinking): the user kept
-            // talking after the end-of-turn detector committed, so the
-            // premature LLM turn must be cancelled in the Agent Host (a separate
-            // process — no local per-turn CTS exists Bridge-side; sessionCts is
-            // session-wide and must not be touched here) before the re-absorbed
-            // audio re-runs end-of-turn detection as one continuous turn.
-            CancelGenerationAndReabsorb = async reason =>
-            {
-                LogStaticHoldBackCancel(logger, reason);
-                try
-                {
-                    await onAbortGeneration(conversationId).ConfigureAwait(false);
-                }
-#pragma warning disable CA1031 // best-effort cross-process abort; never throw out of the actuator
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        await onAbortGeneration(conversationId).ConfigureAwait(false);
-                    }
-                    catch (Exception retryEx)
-                    {
-                        LogStaticHoldBackAbortFailed(logger, conversationId, retryEx.Message);
-                        return;
-                    }
+            // Hold-back (phases Committed/Thinking): the user kept talking after the end-of-turn
+            // detector committed, so the premature LLM turn is cancelled in the Agent Host before
+            // the re-absorbed audio re-runs end-of-turn detection as one continuous turn.
+            CancelGenerationAndReabsorb = reason =>
+                VoiceAgentActions.AbortGenerationAsync(logger, conversationId, onAbortGeneration, reason),
 
-                    LogStaticHoldBackAbortRetried(logger, conversationId, ex.Message);
-                }
-#pragma warning restore CA1031
-            },
-
-            // Barge-in commit actuator (phase Speaking, classifier said Real):
-            // playback was already stopped; record what the user actually heard
-            // (playedText, already ending with "…") as the truncated assistant
-            // turn Agent-Host-side, then the interrupting utterance is taken as
-            // the next user turn.
-            CommitInterrupt = async progress =>
-            {
-                var playedText = PlaybackTruncation.BuildPlayedText(progress);
-                var notification = new TurnInterruptedNotification
-                {
-                    ConversationId = conversationId,
-                    PlayedText = playedText,
-                };
-                LogStaticBargeInCommitted(logger, playedText.Length);
-                try
-                {
-                    await onTurnInterrupted(notification).ConfigureAwait(false);
-                }
-#pragma warning disable CA1031 // best-effort; a lost notification only makes one turn's history optimistic
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        await onTurnInterrupted(notification).ConfigureAwait(false);
-                    }
-                    catch (Exception retryEx)
-                    {
-                        LogStaticBargeInSendFailed(logger, conversationId, retryEx.Message);
-                        return;
-                    }
-
-                    LogStaticBargeInSendRetried(logger, conversationId, ex.Message);
-                }
-#pragma warning restore CA1031
-            },
+            // Barge-in commit (phase Speaking, classifier said Real): playback was already stopped;
+            // record what the user actually heard as the truncated assistant turn.
+            CommitInterrupt = progress =>
+                VoiceAgentActions.CommitInterruptAsync(logger, conversationId, onTurnInterrupted, progress),
         };
     }
 
@@ -2444,12 +2173,6 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to join voice channel: {ErrorMessage}")]
     private partial void LogVoiceJoinFailed(string errorMessage);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Proactive DM skipped — Discord user {LinkedUserId} not found (not in a shared guild or blocked the bot)")]
-    private partial void LogProactiveDmUserMissing(ulong linkedUserId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Proactive voice-message TTS synthesis failed — falling back to plain-text DM: {ErrorMessage}")]
-    private partial void LogProactiveVoiceDmSynthesisFailed(string errorMessage);
-
     [LoggerMessage(Level = LogLevel.Information, Message = "Left voice channel")]
     private partial void LogVoiceLeft();
 
@@ -2495,59 +2218,11 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Warning, Message = "Voice greeting skipped: {Reason}")]
     private partial void LogVoiceGreetingSkipped(string reason);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sentence enqueued for TTS ({CharCount} chars, {GapMs} ms since previous sentence)")]
-    private partial void LogSentenceEnqueued(int charCount, int gapMs);
-
     [LoggerMessage(Level = LogLevel.Warning, Message = "Turn detector inference failed: {ErrorMessage}")]
     private partial void LogTurnDetectorFailed(string errorMessage);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: barge-in classifier mode HeuristicPlusLlm is configured but the LLM tier is unavailable on the Discord/Bridge path by architecture (the LLM client lives in the Agent Host container); running heuristic-only — Unsure resolves to Real (the safe default)")]
     private partial void LogBargeInLlmTierUnavailable();
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-enroll-wizard: started tenant={TenantId}")]
-    private partial void LogWizardStarted(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-enroll-wizard: completed tenant={TenantId}")]
-    private partial void LogWizardCompleted(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: timed out tenant={TenantId}")]
-    private partial void LogWizardTimedOut(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: unavailable (no embedder/submit) tenant={TenantId}")]
-    private partial void LogWizardUnavailable(string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-enroll-wizard: capture failed tenant={TenantId} error={Error}")]
-    private partial void LogWizardCaptureFailed(string tenantId, string error);
-
-    // ── Turn-arbitration actuator diagnostics ────────────────────────
-    //
-    // Static (take ILogger) so BuildArbiterCallbacks — itself static for
-    // testability, mirroring TryDispatchUtteranceAsync — can emit them.
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: hold-back cancel ({Reason}) — aborting in-flight Agent generation")]
-    private static partial void LogStaticHoldBackCancel(ILogger logger, string reason);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: hold-back abort retried after error conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticHoldBackAbortRetried(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: hold-back abort failed (both attempts) conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticHoldBackAbortFailed(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-in: barge-in committed, playedText={PlayedTextChars} chars — sending OnTurnInterrupted")]
-    private static partial void LogStaticBargeInCommitted(ILogger logger, int playedTextChars);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: OnTurnInterrupted retried after error conv={ConversationId}: {ErrorMessage}")]
-    private static partial void LogStaticBargeInSendRetried(ILogger logger, string conversationId, string errorMessage);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "voice-in: OnTurnInterrupted failed (both attempts) conv={ConversationId}: {ErrorMessage} — that turn's Agent history stays optimistic")]
-    private static partial void LogStaticBargeInSendFailed(ILogger logger, string conversationId, string errorMessage);
-
-    // ── Voice output diagnostics (temporary — tracking a silent-after-first-message bug) ──
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-out: AcceptTextChunk received {Chars} chars")]
-    private partial void LogAcceptTextChunk(int chars);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "voice-out: FlushAccumulator drained {DrainedCount} sentences")]
-    private partial void LogFlushAccumulator(int drainedCount);
 
     [LoggerMessage(Level = LogLevel.Information,
         Message = "lang-detect src={Source} channel={Channel} text_len={TextLength} top={Candidate} conf={ConfTop:F2} current_before={CurrentBefore} margin={Margin:F2} decision={Decision} current_after={CurrentAfter}")]

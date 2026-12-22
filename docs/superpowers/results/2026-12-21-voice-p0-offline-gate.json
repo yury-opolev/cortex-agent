@@ -1,0 +1,21 @@
+{
+  "clips": {
+    "speech": 58,
+    "nonSpeech": 12
+  },
+  "endOfSpeechToUserTurnMs": {
+    "n": 58,
+    "median": 1012,
+    "p90": 1627
+  },
+  "endOfSpeechToFirstAudioMs": {
+    "n": 58,
+    "median": 1064,
+    "p90": 1811
+  },
+  "legacyEndOfSpeechToTranscriptMs": 4456,
+  "gateTargetMs": 2674,
+  "lostTurns": [],
+  "falseTurns": [],
+  "gatePassed": true
+}

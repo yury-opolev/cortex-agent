@@ -19,6 +19,16 @@ public class SystemPromptConfigTests
     }
 
     [Fact]
+    public void VoiceMode_AddsSpeakBeforeToolsRuleToThePreviousDefault()
+    {
+        Assert.StartsWith(SystemPromptDefaults.PreviousVoiceMode, SystemPromptDefaults.VoiceMode, StringComparison.Ordinal);
+        Assert.Contains("7. SPEAK BEFORE TOOLS", SystemPromptDefaults.VoiceMode, StringComparison.Ordinal);
+        Assert.Contains("Logging that", SystemPromptDefaults.VoiceMode, StringComparison.Ordinal);
+        Assert.Contains("\"Sure!\"", SystemPromptDefaults.VoiceMode, StringComparison.Ordinal);
+        Assert.DoesNotContain("SPEAK BEFORE TOOLS", SystemPromptDefaults.PreviousVoiceMode, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MainTemplate_ContainsAllMainPlaceholders()
     {
         foreach (var name in SystemPromptPlaceholders.Main.Except(SystemPromptPlaceholders.MainDeprecated))

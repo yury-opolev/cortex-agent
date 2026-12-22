@@ -37,4 +37,10 @@ public sealed record OutboundMessage
     /// exactly what a later history query compares against.
     /// </summary>
     public DateTimeOffset? Timestamp { get; init; }
+
+    /// <summary>Correlation ID of the message this completion answers.</summary>
+    public string? CorrelationId { get; init; }
+
+    /// <summary>The generation was aborted: the completion only ends the reply it belongs to.</summary>
+    public bool IsAborted { get; init; }
 }

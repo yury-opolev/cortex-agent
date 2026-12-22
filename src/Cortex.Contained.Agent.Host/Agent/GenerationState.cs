@@ -89,13 +89,15 @@ internal sealed class GenerationState : IDisposable
 
     /// <summary>Sets <see cref="IsGenerating"/> to <see langword="false"/> and disposes
     /// the current <see cref="CancellationTokenSource"/>.</summary>
-    public void End()
+    /// <returns>The played text of an interrupted turn that never got a stored reply, or null.</returns>
+    public string? End()
     {
         lock (this.syncLock)
         {
             this.isGenerating = false;
             this.currentGenerationCts?.Dispose();
             this.currentGenerationCts = null;
+            return this.lastAssistantRecordId == 0 ? this.interruptedPlayedText : null;
         }
     }
 
@@ -113,11 +115,13 @@ internal sealed class GenerationState : IDisposable
     }
 
     /// <summary>Records the barge-in interruption marker for the current turn.</summary>
-    public void MarkInterrupted(string playedText)
+    /// <returns>True while a turn is generating: its end stores the reply if nothing else did.</returns>
+    public bool MarkInterrupted(string playedText)
     {
         lock (this.syncLock)
         {
             this.interruptedPlayedText = playedText;
+            return this.isGenerating;
         }
     }
 
