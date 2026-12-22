@@ -139,7 +139,7 @@ public sealed record VoiceHandlerConfig
     public LanguageSwitchThresholds LanguageSwitchThresholds { get; init; } = LanguageSwitchThresholds.Default;
 
     /// <summary>Which engine runs this handler's turn-taking (copied from <see cref="DiscordChannelOptions.VoiceEngine"/>).</summary>
-    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Legacy;
+    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Pipecat;
 
     /// <summary>cortex-dialog session endpoint (copied from <see cref="DiscordChannelOptions.DialogUri"/>).</summary>
     public Uri DialogUri { get; init; } = DiscordChannelOptions.DefaultDialogUri;

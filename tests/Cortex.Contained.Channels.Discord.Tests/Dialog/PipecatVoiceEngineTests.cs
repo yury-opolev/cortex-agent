@@ -21,6 +21,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     private Exception? connectError;
     private int failingConnections;
     private volatile bool enrolling;
+    private int ownerHeard;
     private readonly FixedVerifier verifier;
     private VerificationResult verification = new VerificationResult.Accept(0.9f);
     private PipecatVoiceEngine engine = null!;
@@ -52,6 +53,7 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
             SpeakLocally = (text, language) => { lock (this.spokenLocally) { this.spokenLocally.Add((text, language)); } return true; },
             CaptureEnrollment = _ => Task.FromResult(this.enrolling),
             IsEnrolling = () => this.enrolling,
+            OwnerHeard = () => Interlocked.Increment(ref this.ownerHeard),
         };
         var context = new VoiceEngineContext(config, this.logger, this.time, agent, _ => "Owner", hooks);
         this.engine = new PipecatVoiceEngine(context, this.NextSocket);
@@ -101,6 +103,15 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
         Assert.Equal("discord-voice-default", message.ConversationId);
         Assert.Equal("true", message.Properties!["voice"]);
         Assert.Equal("Owner", message.Sender.DisplayName);
+    }
+
+    [Fact]
+    public async Task UserTurn_TellsTheHandlerTheOwnerWasHeard()
+    {
+        // The handler ends its DAVE decrypt-failure run on this; without it failures add up until a forced rejoin.
+        await this.StartWithTurnAsync();
+
+        Assert.Equal(1, Volatile.Read(ref this.ownerHeard));
     }
 
     [Fact]
@@ -600,12 +611,12 @@ public sealed class PipecatVoiceEngineTests : IAsyncLifetime
     [Fact]
     public void Factory_BuildsTheEngineOnlyForPipecat()
     {
-        var legacy = new VoiceHandlerConfig { TenantId = "default", GuildId = 1, VoiceChannelId = 2, LinkedUserId = 42 };
+        var config = new VoiceHandlerConfig { TenantId = "default", GuildId = 1, VoiceChannelId = 2, LinkedUserId = 42 };
         var callbacks = new VoiceAgentCallbacks(_ => Task.CompletedTask, _ => Task.CompletedTask, _ => Task.CompletedTask);
 
-        Assert.Null(VoiceEngineFactory.Create(new VoiceEngineContext(legacy, this.logger, this.time, callbacks, _ => "x")));
-        Assert.IsType<PipecatVoiceEngine>(VoiceEngineFactory.Create(new VoiceEngineContext(
-            legacy with { VoiceEngine = VoiceEngineKind.Pipecat }, this.logger, this.time, callbacks, _ => "x")));
+        Assert.IsType<PipecatVoiceEngine>(VoiceEngineFactory.Create(new VoiceEngineContext(config, this.logger, this.time, callbacks, _ => "x")));
+        Assert.Null(VoiceEngineFactory.Create(new VoiceEngineContext(
+            config with { VoiceEngine = VoiceEngineKind.Legacy }, this.logger, this.time, callbacks, _ => "x")));
     }
 
     private sealed class FakeRecovery : IDialogRecovery

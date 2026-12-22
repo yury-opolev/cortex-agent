@@ -131,7 +131,17 @@ internal sealed partial class PipecatVoiceEngine : IVoiceEngine, IDialogHandler
         return true;
     }
 
-    public Task OnMessageAsync(DialogMessage message) => message switch
+    public Task OnMessageAsync(DialogMessage message)
+    {
+        if (message is UserTurnMessage)
+        {
+            this.context.Handler.OwnerHeard();
+        }
+
+        return this.HandleMessageAsync(message);
+    }
+
+    private Task HandleMessageAsync(DialogMessage message) => message switch
     {
         UserTurnMessage { Preemptive: true } candidate => this.preemption.OfferAsync(candidate, this.turns.WaitDiscardEndAsync().IsCompleted),
         UserTurnMessage turn => this.OnUserTurnAsync(turn),

@@ -139,7 +139,7 @@ scripts/
 - [Design reference](docs/design-reference.md) — design patterns and conventions
 - [Setup guide](docs/setup-guide.md) — installation and configuration
 - [Self-update](docs/self-update.md) — how to deploy a cortex change to the running install (MSIX + agent image), detached from a coda session
-- [Voice dialog engine](docs/voice-dialog-engine.md) — the Pipecat `cortex-dialog` sidecar behind `Discord:Voice:Engine=pipecat`: protocol, speaker gate/wizard/recorder on Pipecat turns, backchannel-aware interruptions, proactive `speak`, cues, sidecar recovery, gated preemption (held turns: `HubInboundMessage.Held`, `HeldTurnPrefetcher` — no tool, no trace until confirmed), `[voice-turn]` telemetry, offline harness and gates
+- [Voice dialog engine](docs/voice-dialog-engine.md) — the Pipecat `cortex-dialog` sidecar, the default Discord voice engine (`Discord:Voice:Engine=legacy` rolls back until P4b removes it): protocol, speaker gate/wizard/recorder on Pipecat turns, backchannel-aware interruptions, proactive `speak`, cues, sidecar recovery, gated preemption (held turns: `HubInboundMessage.Held`, `HeldTurnPrefetcher` — no tool, no trace until confirmed), `[voice-turn]` telemetry, offline harness and gates
 - [Reranker](docs/reranker.md) — the opt-in `cortex-reranker` sidecar after hybrid history/memory fusion: exposure, Bridge key, Self-Update coverage, Gate R workflow
 - [History locator](docs/history-locator.md) — episodic history search (`history_search`/`history_read`), journal + FTS5 index, erasure workflow, D10 memory quarantine, smoke eval and behaviour gate
 - [Event log and provenance](docs/event-log.md) — content-free events for messages, tools and sends; delivery reports; `event_get`; backfill; encryption at rest

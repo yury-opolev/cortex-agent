@@ -86,10 +86,10 @@ public sealed record DiscordChannelOptions
     public static readonly Uri DefaultDialogUri = new("ws://127.0.0.1:5400/v1/session");
 
     /// <summary>
-    /// Discord voice engine (<c>Discord:Voice:Engine</c> = <c>legacy</c> | <c>pipecat</c>). Restart-required.
+    /// Discord voice engine (<c>Discord:Voice:Engine</c> = <c>pipecat</c>, the default, | <c>legacy</c>). Restart-required.
     /// With <see cref="VoiceEngineKind.Pipecat"/> the legacy streaming STT and turn detector are never built.
     /// </summary>
-    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Legacy;
+    public VoiceEngineKind VoiceEngine { get; init; } = VoiceEngineKind.Pipecat;
 
     /// <summary>cortex-dialog session endpoint (<c>Discord:Voice:DialogUrl</c>), used with the Pipecat engine.</summary>
     public Uri DialogUri { get; init; } = DefaultDialogUri;

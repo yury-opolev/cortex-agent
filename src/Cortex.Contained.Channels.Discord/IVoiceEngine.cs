@@ -57,6 +57,9 @@ internal sealed record VoiceEngineHooks(
 
     /// <summary>The enrollment wizard is running: the owner's words are enrollment phrases, not turns.</summary>
     public Func<bool> IsEnrolling { get; init; } = static () => false;
+
+    /// <summary>The engine got a turn from the owner: inbound audio is getting through.</summary>
+    public Action OwnerHeard { get; init; } = static () => { };
 }
 
 /// <summary>What a voice engine needs from its handler.</summary>

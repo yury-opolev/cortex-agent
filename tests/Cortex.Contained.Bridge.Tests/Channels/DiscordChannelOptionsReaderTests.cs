@@ -20,8 +20,35 @@ public sealed class DiscordChannelOptionsReaderTests
         var options = Read();
 
         Assert.Equal(new DiscordChannelOptions { BotToken = "token" }, options);
-        Assert.Equal(VoiceEngineKind.Legacy, options.VoiceEngine);
+        Assert.Equal(VoiceEngineKind.Pipecat, options.VoiceEngine);
         Assert.Equal(new Uri("ws://127.0.0.1:5400/v1/session"), options.DialogUri);
+    }
+
+    [Theory]
+    [InlineData("", VoiceEngineKind.Pipecat)]
+    [InlineData("livekit", VoiceEngineKind.Pipecat)]
+    [InlineData("legacy", VoiceEngineKind.Legacy)]
+    [InlineData(" Legacy ", VoiceEngineKind.Legacy)]
+    public void Read_VoiceEngine_IsPipecatUnlessLegacyIsNamed(string value, VoiceEngineKind expected)
+    {
+        var options = Read(configuration: new Dictionary<string, string?> { ["Discord:Voice:Engine"] = value });
+
+        Assert.Equal(expected, options.VoiceEngine);
+    }
+
+    [Theory]
+    [InlineData("livekit", true)]
+    [InlineData("", false)]
+    [InlineData("legacy", false)]
+    [InlineData("pipecat", false)]
+    public void Read_UnknownVoiceEngine_IsReported(string value, bool reported)
+    {
+        var unknown = new List<string>();
+
+        DiscordChannelOptionsReader.Read(
+            new Dictionary<string, string> { ["VoiceEngine"] = value }, new ConfigurationBuilder().Build(), "token", unknown.Add);
+
+        Assert.Equal(reported ? [value] : [], unknown);
     }
 
     [Fact]

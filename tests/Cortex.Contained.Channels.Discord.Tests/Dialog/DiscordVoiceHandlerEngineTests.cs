@@ -87,6 +87,7 @@ public sealed class DiscordVoiceHandlerEngineTests : IAsyncLifetime
             GuildId = 1,
             VoiceChannelId = 2,
             LinkedUserId = 42,
+            VoiceEngine = VoiceEngineKind.Legacy,
             EngineFactory = engine is null ? null : _ => engine,
         };
         return new DiscordVoiceHandler(

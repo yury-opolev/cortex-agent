@@ -179,6 +179,7 @@ If headroom is still under 1 GB after P1, the reranker moves to CPU. It is not o
   - Only the selected engine is constructed. With `pipecat`, the Bridge loads none of the legacy pieces: no RMS VAD, no LiveKit turn-detector ONNX model, no background partial STT.
   - There is no automatic per-session fallback. If `cortex-dialog` is unhealthy at join or the socket drops, Emma plays a short pre-synthesized notice ("I can't hear you right now, give me a moment"). The Bridge then restarts the sidecar and reconnects the session.
   - The legacy `DiscordVoiceHandler` turn logic is removed after two stable weeks on `pipecat`, the same as the ambient-mode switches.
+  - 2026-12-22: `pipecat` is now the default (`legacy` stays as rollback); the removal list is "P4b" in `docs/voice-dialog-engine.md`.
 
 ### 4.3 Agent: speak before tools and gated preemption
 

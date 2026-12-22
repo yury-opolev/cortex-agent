@@ -1397,7 +1397,7 @@ internal sealed partial class DiscordVoiceHandler : IAsyncDisposable, IVoiceRepl
         this.enrollment.TryCaptureAsync,
         (text, language) => this.voiceOut?.TryEnqueue(text, language) == true,
         () => this.config.LanguageStore?.GetCurrent(this.LanguageChannelKey),
-        this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive };
+        this.ObserveUserLanguage) { IsEnrolling = () => this.enrollment.IsActive, OwnerHeard = () => this.decryptBurstTracker.Reset(this.config.LinkedUserId, this.timeProvider.GetUtcNow().UtcTicks) };
 
     /// <summary>Updates the channel's sticky language from what the owner said.</summary>
     private void ObserveUserLanguage(string? transcription)

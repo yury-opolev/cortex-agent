@@ -21,10 +21,20 @@ internal sealed class DiscordChannelOptionsReader
         this.configuration = configuration;
     }
 
+    /// <param name="settings">The channel's YAML settings.</param>
+    /// <param name="configuration">The <c>Discord:</c> fallback.</param>
+    /// <param name="botToken">The bot token.</param>
+    /// <param name="unknownVoiceEngine">Told a configured engine name that names no engine (default: a warning in the Bridge log).</param>
     public static DiscordChannelOptions Read(
-        IReadOnlyDictionary<string, string> settings, IConfiguration configuration, string botToken)
+        IReadOnlyDictionary<string, string> settings, IConfiguration configuration, string botToken, Action<string>? unknownVoiceEngine = null)
     {
         var reader = new DiscordChannelOptionsReader(settings, configuration);
+        var voiceEngine = reader.Raw("VoiceEngine", "Voice:Engine");
+        if (VoiceEngineOption.IsUnknown(voiceEngine))
+        {
+            (unknownVoiceEngine ?? WarnUnknownVoiceEngine)(voiceEngine!);
+        }
+
         return new DiscordChannelOptions
         {
             BotToken = botToken,
@@ -40,7 +50,7 @@ internal sealed class DiscordChannelOptionsReader
             BargeInClassifierMode = Enum.TryParse<BargeInClassifierMode>(reader.Raw("BargeInClassifierMode"), ignoreCase: true, out var mode)
                 ? mode
                 : BargeInClassifierMode.HeuristicPlusLlm,
-            VoiceEngine = VoiceEngineOption.Parse(reader.Raw("VoiceEngine", "Voice:Engine")),
+            VoiceEngine = VoiceEngineOption.Parse(voiceEngine),
             DialogUri = Uri.TryCreate(reader.Raw("DialogUrl", "Voice:DialogUrl"), UriKind.Absolute, out var dialogUri)
                 ? dialogUri
                 : DiscordChannelOptions.DefaultDialogUri,
@@ -56,6 +66,9 @@ internal sealed class DiscordChannelOptionsReader
         => engine == VoiceEngineKind.Legacy
             ? (services.GetService<IStreamingSpeechToText>(), services.GetService<ITurnDetector>())
             : (null, null);
+
+    private static void WarnUnknownVoiceEngine(string value)
+        => Serilog.Log.Warning("Unknown Discord voice engine {VoiceEngine} (expected pipecat or legacy); using pipecat", value);
 
     private string? Raw(string settingsKey, string? configurationKey = null)
         => this.settings.GetValueOrDefault(settingsKey) ?? this.configuration[$"Discord:{configurationKey ?? settingsKey}"];
