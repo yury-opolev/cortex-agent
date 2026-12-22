@@ -43,6 +43,18 @@ public sealed partial class AgentSessionStore
         return CheckIdleReset(session);
     }
 
+    /// <summary>Whether the next idle check will compact or clear <paramref name="session"/>. Changes nothing.</summary>
+    public bool IsIdleExpired(AgentSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        // Runtime override takes precedence over config-file value
+        var idleResetMinutes = this.settingsStore.IdleResetMinutes ?? this.config.IdleResetMinutes;
+        var alreadyHandled = session.IdleHandledAt is { } handledAt && handledAt >= session.LastMessageAt;
+        return idleResetMinutes > 0 && !alreadyHandled
+            && (DateTimeOffset.UtcNow - session.LastMessageAt).TotalMinutes > idleResetMinutes;
+    }
+
     /// <summary>Try to get an existing session.</summary>
     public bool TryGet(string conversationId, out AgentSession? session)
     {
@@ -137,18 +149,9 @@ public sealed partial class AgentSessionStore
 
     private AgentSession CheckIdleReset(AgentSession session)
     {
-        // Runtime override takes precedence over config-file value
-        var idleResetMinutes = this.settingsStore.IdleResetMinutes ?? this.config.IdleResetMinutes;
-
-        if (idleResetMinutes <= 0)
+        if (this.IsIdleExpired(session))
         {
-            return session;
-        }
-
-        var idleTime = DateTimeOffset.UtcNow - session.LastMessageAt;
-        var alreadyHandled = session.IdleHandledAt is { } handledAt && handledAt >= session.LastMessageAt;
-        if (idleTime.TotalMinutes > idleResetMinutes && !alreadyHandled)
-        {
+            var idleTime = DateTimeOffset.UtcNow - session.LastMessageAt;
             this.LogIdleReset(session.ConversationId, idleTime.TotalMinutes);
             session.IdleHandledAt = DateTimeOffset.UtcNow;
 

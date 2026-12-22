@@ -80,7 +80,8 @@ internal sealed partial class HeldTurnPrefetcher
     {
         var text = ContentSanitizer.Sanitize(message.Text);
         if (!this.sessions.TryGet(message.ConversationId, out var live) || live is null
-            || live.IsGenerating || live.PendingMessageCount > 0 || live.NeedsIdleCompaction || string.IsNullOrWhiteSpace(text))
+            || live.IsGenerating || live.PendingMessageCount > 0 || live.NeedsIdleCompaction || this.sessions.IsIdleExpired(live)
+            || string.IsNullOrWhiteSpace(text))
         {
             this.LogHoldSkipped(message.ConversationId, turnId);
             return;

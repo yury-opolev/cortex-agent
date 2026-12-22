@@ -97,6 +97,21 @@ public sealed class HeldTurnPrefetcherTests
         Assert.Equal(0, this.CallCount);
     }
 
+    [Fact]
+    public async Task NoHold_WhenTheConversationIsDueForIdleCompaction()
+    {
+        this.session.RestoreTimestamps(createdAt: null, DateTimeOffset.UtcNow.AddDays(-30));
+
+        await this.SendAsync(HeldTurnAction.Hold);
+        await Task.Delay(50);
+
+        Assert.Equal(0, this.CallCount);
+        // The check leaves the idle handling to the turn itself.
+        Assert.False(this.session.NeedsIdleCompaction);
+        Assert.Null(this.session.IdleHandledAt);
+        Assert.Equal(1, this.session.MessageCount);
+    }
+
     private int CallCount
     {
         get
